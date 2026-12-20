@@ -138,7 +138,6 @@ fn remove_leaf(node: &mut Node, target: usize) -> bool {
     }
 }
 
-#[cfg(test)]
 fn leaves(node: &Node) -> Vec<usize> {
     match node {
         Node::Leaf(id) => vec![*id],
@@ -146,6 +145,76 @@ fn leaves(node: &Node) -> Vec<usize> {
             let mut v = leaves(a);
             v.extend(leaves(b));
             v
+        }
+    }
+}
+
+fn layout_walk(
+    node: &Node,
+    widget: &gtk4::Widget,
+    terms: &[(usize, Rc<Term>)],
+) -> crate::session::Layout {
+    match node {
+        Node::Leaf(id) => {
+            let term = terms
+                .iter()
+                .find(|(tid, _)| tid == id)
+                .map(|(_, t)| t.clone());
+            let (cwd, title) = match term {
+                Some(t) => (t.cwd(), Some(t.title())),
+                None => (None, None),
+            };
+            crate::session::Layout::Pane {
+                cwd,
+                title,
+                scrollback: None,
+            }
+        }
+        Node::Split {
+            vertical_divider,
+            a,
+            b,
+        } => {
+            let paned = widget.clone().downcast::<Paned>().ok();
+            let (ratio, start_w, end_w) = match &paned {
+                Some(p) => {
+                    let size = if *vertical_divider {
+                        p.width()
+                    } else {
+                        p.height()
+                    };
+                    let pos = p.position();
+                    let ratio = if size > 0 {
+                        (pos as f64 / size as f64).clamp(0.1, 0.9)
+                    } else {
+                        0.5
+                    };
+                    (ratio, p.start_child(), p.end_child())
+                }
+                None => (0.5, None, None),
+            };
+            let first = match start_w {
+                Some(w) => layout_walk(a, &w, terms),
+                None => crate::session::Layout::Pane {
+                    cwd: None,
+                    title: None,
+                    scrollback: None,
+                },
+            };
+            let second = match end_w {
+                Some(w) => layout_walk(b, &w, terms),
+                None => crate::session::Layout::Pane {
+                    cwd: None,
+                    title: None,
+                    scrollback: None,
+                },
+            };
+            crate::session::Layout::Split {
+                vertical_divider: *vertical_divider,
+                ratio,
+                first: Box::new(first),
+                second: Box::new(second),
+            }
         }
     }
 }
@@ -211,7 +280,8 @@ fn first_leaf_widget(w: &gtk4::Widget) -> gtk4::Widget {
     w.clone()
 }
 
-fn set_half_position(paned: Paned, vertical_divider: bool) {
+fn set_ratio_position(paned: Paned, vertical_divider: bool, ratio: f64) {
+    let ratio = ratio.clamp(0.1, 0.9);
     let paned_c = paned.clone();
     glib::idle_add_local_once(move || {
         let size = if vertical_divider {
@@ -220,7 +290,7 @@ fn set_half_position(paned: Paned, vertical_divider: bool) {
             paned_c.height()
         };
         if size > 0 {
-            paned_c.set_position(size / 2);
+            paned_c.set_position((size as f64 * ratio) as i32);
         } else {
             let paned_c2 = paned_c.clone();
             glib::timeout_add_local_once(Duration::from_millis(30), move || {
@@ -230,7 +300,7 @@ fn set_half_position(paned: Paned, vertical_divider: bool) {
                     paned_c2.height()
                 };
                 if size > 0 {
-                    paned_c2.set_position(size / 2);
+                    paned_c2.set_position((size as f64 * ratio) as i32);
                 }
             });
         }
@@ -334,22 +404,99 @@ impl PaneTree {
     }
 
     pub fn terms(&self) -> Vec<Rc<Term>> {
-        self.terms.borrow().iter().map(|(_, t)| t.clone()).collect()
+        let tree = self.tree.borrow();
+        let terms = self.terms.borrow();
+        let ids = leaves(&tree);
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some((_, t)) = terms.iter().find(|(tid, _)| *tid == id) {
+                out.push(t.clone());
+            }
+        }
+        out
     }
 
     pub fn len(&self) -> usize {
         self.terms.borrow().len()
     }
 
+    pub fn active_index(&self) -> usize {
+        let tree = self.tree.borrow();
+        let ids = leaves(&tree);
+        let cur = self.active_id.get();
+        ids.iter().position(|id| *id == cur).unwrap_or(0)
+    }
+
+    pub fn set_active_index(&self, i: usize) {
+        let tree = self.tree.borrow();
+        let ids = leaves(&tree);
+        if ids.is_empty() {
+            return;
+        }
+        let idx = i.min(ids.len() - 1);
+        let id = ids[idx];
+        drop(tree);
+        self.active_id.set(id);
+        self.update_opacity();
+    }
+
+    pub fn layout(&self) -> crate::session::Layout {
+        let terms = self.terms.borrow();
+        let tree = self.tree.borrow();
+        let root_widget = match self.container.first_child() {
+            Some(w) => w,
+            None => {
+                return crate::session::Layout::Pane {
+                    cwd: None,
+                    title: None,
+                    scrollback: None,
+                }
+            }
+        };
+        layout_walk(&tree, &root_widget, &terms)
+    }
+
     pub fn split(&self, vertical_divider: bool, new_term: Rc<Term>) {
+        let idx = self.active_index();
+        self.split_at(idx, vertical_divider, new_term, 0.5);
+    }
+
+    pub fn split_at(
+        &self,
+        index: usize,
+        vertical_divider: bool,
+        new_term: Rc<Term>,
+        ratio: f64,
+    ) {
         let new_id = self.next_id.get();
         self.next_id.set(new_id + 1);
-        let target = self.active_id.get();
+        let target_id = {
+            let tree = self.tree.borrow();
+            let ids = leaves(&tree);
+            if ids.is_empty() {
+                return;
+            }
+            if index < ids.len() {
+                ids[index]
+            } else {
+                ids[ids.len() - 1]
+            }
+        };
         {
             let mut tree = self.tree.borrow_mut();
-            split_leaf(&mut tree, target, vertical_divider, new_id);
+            split_leaf(&mut tree, target_id, vertical_divider, new_id);
         }
-        let old_term = self.active();
+        let old_term = {
+            let terms = self.terms.borrow();
+            terms
+                .iter()
+                .find(|(id, _)| *id == target_id)
+                .map(|(_, t)| t.clone())
+        };
+        let old_term = match old_term {
+            Some(t) => t,
+            None => return,
+        };
         self.terms.borrow_mut().push((new_id, new_term.clone()));
         self.connect_commit_for(&new_term);
 
@@ -383,7 +530,7 @@ impl PaneTree {
         }
         paned.set_start_child(Some(&old_widget));
         paned.set_end_child(Some(&new_widget));
-        set_half_position(paned, vertical_divider);
+        set_ratio_position(paned, vertical_divider, ratio);
 
         self.active_id.set(new_id);
         self.update_opacity();

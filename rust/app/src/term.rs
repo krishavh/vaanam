@@ -1100,6 +1100,65 @@ impl Term {
         text.map(|s| s.to_string()).unwrap_or_default()
     }
 
+    /// Text of the scroll-back and the screen up to the cursor row, at most
+    /// the last `max_lines` rows. Empty when nothing was printed. (VTE 0.10
+    /// has no alternate-screen query, so the alternate screen is not tested.)
+    pub fn history_text(&self, max_lines: usize) -> String {
+        if max_lines == 0 {
+            return String::new();
+        }
+        let cols = self.term.column_count();
+        if cols <= 0 {
+            return String::new();
+        }
+        let (_col, cursor_row) = self.term.cursor_position();
+        if cursor_row < 0 {
+            return String::new();
+        }
+        let start_row = (cursor_row - max_lines as i64 + 1).max(0);
+        let end_row = cursor_row;
+        let (text, _len) = self.term.text_range_format(
+            vte4::Format::Text,
+            start_row,
+            0,
+            end_row,
+            cols,
+        );
+        text.map(|s| s.to_string()).unwrap_or_default()
+    }
+
+    /// Write restored screen text in a dim colour, then a banner line, then
+    /// reset attributes and start a new line. Call before `spawn`.
+    pub fn feed_restored(&self, text: &str, banner: &str) {
+        let mut clean = String::with_capacity(text.len());
+        for ch in text.chars() {
+            if ch == '\n' || ch == '\t' {
+                clean.push(ch);
+            } else if (ch as u32) < 0x20 || (ch as u32) == 0x7f {
+                continue;
+            } else {
+                clean.push(ch);
+            }
+        }
+        let mut payload = String::new();
+        payload.push_str("\x1b[2m");
+        for ch in clean.chars() {
+            if ch == '\n' {
+                payload.push_str("\r\n");
+            } else {
+                payload.push(ch);
+            }
+        }
+        if !payload.ends_with("\r\n") && !clean.is_empty() {
+            payload.push_str("\r\n");
+        }
+        payload.push_str("\u{2500}\u{2500} ");
+        payload.push_str(banner);
+        payload.push_str(" \u{2500}\u{2500}");
+        payload.push_str("\x1b[0m\r\n");
+        self.term.feed(payload.as_bytes());
+    }
+
     pub fn last_link(&self) -> Option<String> {
         let text = self.recent_text(40);
         last_link_in(&text)

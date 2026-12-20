@@ -34,6 +34,8 @@ pub struct Config {
     pub ai: AiConfig,
     pub ssh_command: String,
     pub restore_session: bool,
+    pub restore_scrollback: bool,
+    pub restore_lines: usize,
     pub coach: bool,
     pub voice: crate::voice::VoiceConfig,
 }
@@ -103,6 +105,8 @@ impl Default for Config {
             ai: AiConfig::default(),
             ssh_command: "ssh".to_string(),
             restore_session: true,
+            restore_scrollback: true,
+            restore_lines: 2000,
             coach: true,
             voice: crate::voice::VoiceConfig::defaults(crate::os::is_mac()),
         }
@@ -309,6 +313,12 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "restore_session") {
         cfg.restore_session = v;
+    }
+    if let Some(v) = get_bool(m, "restore_scrollback") {
+        cfg.restore_scrollback = v;
+    }
+    if let Some(v) = get_int(m, "restore_lines") {
+        cfg.restore_lines = v.max(0).min(20000) as usize;
     }
     if let Some(v) = get_bool(m, "coach") {
         cfg.coach = v;

@@ -149,6 +149,7 @@ build for macOS, and it will replace the Python window on Linux when it has ever
 | Ask AI for a command, explain the last output | yes | yes |
 | ssh picker (hosts from `~/.ssh/config`) | yes | yes |
 | Zen mode, broadcast, session restore, first-run hint | yes | yes |
+| Persistence: split layout, folder and last screen text of each pane come back | yes | tabs only |
 | Shortcut coach ("NEXT TIME · key" after a slow way; stops when learned) | yes | tip only |
 | Top bar: tab pills, sky name, buttons for ssh, palette, sky, side panel | yes | yes |
 | Takes over font, size, scrollback, cursor from your old terminal | yes | no |
@@ -163,7 +164,7 @@ core), and stands still after 3 minutes without activity (under 1 %; `still_afte
 `config.json`, 0 = never). A key or new output wakes it. It stops when the window is hidden or
 the screen is locked.
 
-Check everything in one go: `bash tools/rscheck.sh` (101 scripted checks, about 6 minutes).
+Check everything in one go: `bash tools/rscheck.sh` (115 scripted checks, about 7 minutes).
 
 Build on Linux:
 
@@ -339,6 +340,9 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `cursor_shape` | `"ibeam"` |
 | `cursor_blink` | `true` |
 | `restore_session` | `true` |
+| `restore_scrollback` (Rust window) | `true` |
+| `restore_lines` (Rust window) | `2000` |
+| `confirm_risky` (Rust window) | `true` |
 | `clusters_interval` | `10` |
 | `suggest.enabled` | `true` |
 | `suggest.plain_english` | `true` |
@@ -391,6 +395,13 @@ Config keys (defaults): `focus.sprint_minutes` 15, `focus.break_minutes` 2,
 No telemetry. The app talks only to the servers in your config. AI commands are inserted, not run.
 Voice can run window actions and start an ssh session to a host from your own ssh config, nothing
 else. Cluster checks are one TCP connect per interval.
+
+The Rust window saves the session to `session.json` in the config folder (mode 600): tabs, split
+layout, the folder of each pane and its last screen text (`restore_lines` rows, default 2000).
+Text that looks like a key, a token or a private key is replaced with `[hidden]` before it is
+written. This is a filter, not a promise: set `"restore_scrollback": false` to save no screen
+text, or `"restore_session": false` to save nothing. Shells do not keep running after the
+window closes (that step is not built yet); the restored text is shown dim, above a new prompt.
 
 ## Performance
 

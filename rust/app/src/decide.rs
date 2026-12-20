@@ -841,6 +841,46 @@ fn judge_part(
     None
 }
 
+fn here_reason(norm: &str) -> Option<String> {
+    match norm {
+        "." | "*" | "./*" | ".*" => Some("deletes everything in this folder".to_string()),
+        ".." => Some("deletes the parent folder".to_string()),
+        "../*" => Some("deletes everything in the parent folder".to_string()),
+        _ => None,
+    }
+}
+
+const SYSTEM_ROOTS: &[&str] = &[
+    "/usr", "/etc", "/var", "/opt", "/boot", "/lib", "/lib64", "/bin", "/sbin", "/srv",
+    "/root", "/Library", "/System", "/Applications", "/private",
+];
+
+fn system_reason(norm: &str) -> Option<String> {
+    if !norm.starts_with('/') {
+        return None;
+    }
+    if norm == "/tmp"
+        || norm.starts_with("/tmp/")
+        || norm == "/var/tmp"
+        || norm.starts_with("/var/tmp/")
+    {
+        return None;
+    }
+    let base = match norm.strip_suffix("/*") {
+        Some(s) => s,
+        None => norm,
+    };
+    let comps: Vec<&str> = base.split('/').filter(|c| !c.is_empty()).collect();
+    if comps.is_empty() || comps.len() > 2 {
+        return None;
+    }
+    let root = format!("/{}", comps[0]);
+    if !SYSTEM_ROOTS.contains(&root.as_str()) {
+        return None;
+    }
+    Some(format!("deletes a system folder: {}", norm))
+}
+
 fn check_rm(args: &[String], cwd: &str, home: &str) -> Option<Decision> {
     if !has_recursive_flag(args) {
         return None;
@@ -860,6 +900,12 @@ fn check_rm(args: &[String], cwd: &str, home: &str) -> Option<Decision> {
         }
         if is_empty_var_target(a) {
             return Some(make("run", Verdict::Confirm, "rm-empty-var", "an empty variable deletes from the root", 3));
+        }
+        if let Some(reason) = here_reason(&norm) {
+            return Some(make("run", Verdict::Confirm, "rm-here", &reason, 2));
+        }
+        if let Some(reason) = system_reason(&norm) {
+            return Some(make("run", Verdict::Confirm, "rm-system", &reason, 2));
         }
     }
     None
@@ -1000,11 +1046,14 @@ fn check_git(args: &[String]) -> Option<Decision> {
             }
         }
         "push" => {
+            let mut with_lease = false;
             let force = rest.iter().any(|a| {
+                if a == "--force-with-lease" || a.starts_with("--force-with-lease=") {
+                    with_lease = true;
+                    return true;
+                }
                 a == "--force"
                     || a == "-f"
-                    || a == "--force-with-lease"
-                    || a.starts_with("--force-with-lease=")
                     || (a.starts_with('-') && !a.starts_with("--") && a[1..].contains('f'))
             });
             if force {
@@ -1016,18 +1065,22 @@ fn check_git(args: &[String]) -> Option<Decision> {
                     positional.push(a);
                 }
                 let branch = positional.get(1).map(|s| s.as_str());
-                let is_main = match branch {
-                    None => true,
+                let (is_main, label) = match branch {
+                    None => (true, "the current branch".to_string()),
                     Some(b) => {
                         let b = b.trim_start_matches("refs/heads/");
                         let b = b.split(':').next().unwrap_or(b);
-                        b == "main" || b == "master"
+                        (b == "main" || b == "master", b.to_string())
                     }
                 };
-                if is_main {
-                    return Some(make("run", Verdict::Confirm, "git-destroy", "force-pushes main", 3));
+                let mut reason = format!("force-pushes {}", label);
+                if with_lease {
+                    reason.push_str(" (with lease)");
                 }
-                return Some(make("run", Verdict::Confirm, "history-rewrite", "force-pushes a branch", 2));
+                if is_main {
+                    return Some(make("run", Verdict::Confirm, "git-destroy", &reason, 3));
+                }
+                return Some(make("run", Verdict::Confirm, "history-rewrite", &reason, 2));
             }
         }
         "branch" => {
@@ -1878,5 +1931,100 @@ mod tests {
         assert_eq!(d.verdict, Verdict::Confirm);
         assert_eq!(d.level, 3);
         assert_eq!(d.rule, "rm-root");
+    }
+
+    #[test]
+    fn rm_here() {
+        for target in [".", "./", "*", "./*", ".*"] {
+            for flags in ["-rf", "-fr", "-r -f", "-R", "--recursive"] {
+                let d = decide_run(&format!("rm {} {}", flags, target), "/tmp/x", "/home/u", false);
+                assert_eq!(d.verdict, Verdict::Confirm, "{} {}", flags, target);
+                assert_eq!(d.level, 2, "{} {}", flags, target);
+                assert_eq!(d.rule, "rm-here", "{} {}", flags, target);
+                assert_eq!(d.reason, "deletes everything in this folder", "{} {}", flags, target);
+            }
+        }
+        for target in ["..", "../"] {
+            let d = decide_run(&format!("rm -rf {}", target), "/tmp/x", "/home/u", false);
+            assert_eq!(d.verdict, Verdict::Confirm);
+            assert_eq!(d.level, 2);
+            assert_eq!(d.rule, "rm-here");
+            assert_eq!(d.reason, "deletes the parent folder");
+        }
+        let d = decide_run("rm -rf ../*", "/tmp/x", "/home/u", false);
+        assert_eq!(d.verdict, Verdict::Confirm);
+        assert_eq!(d.level, 2);
+        assert_eq!(d.rule, "rm-here");
+        assert_eq!(d.reason, "deletes everything in the parent folder");
+        let d = decide_run("rm -rf *", "/home/u", "/home/u", false);
+        assert_eq!(d.rule, "rm-root");
+        assert_eq!(d.level, 3);
+        let d = decide_run("rm -rf *", "/", "/home/u", false);
+        assert_eq!(d.rule, "rm-root");
+        assert_eq!(d.level, 3);
+        assert_eq!(run("rm -rf ./build").level, 1);
+        assert_eq!(run("rm -rf ./build").rule, "rm-recursive");
+        assert_eq!(run("rm -rf build/*").level, 1);
+        assert_eq!(run("rm -rf build/*").rule, "rm-recursive");
+        assert_eq!(run("rm -rf ~/x").level, 1);
+        assert_eq!(run("rm -rf ~/x").rule, "rm-recursive");
+    }
+
+    #[test]
+    fn rm_system() {
+        for p in ["/usr/local", "/var/lib", "/opt/app", "/Library/Fonts", "/usr/local/*", "/var/lib/*"] {
+            let d = decide_run(&format!("rm -rf {}", p), "/tmp/x", "/home/u", false);
+            assert_eq!(d.verdict, Verdict::Confirm, "{}", p);
+            assert_eq!(d.level, 2, "{}", p);
+            assert_eq!(d.rule, "rm-system", "{}", p);
+            assert_eq!(d.reason, format!("deletes a system folder: {}", p));
+        }
+        let d = decide_run("sudo rm -rf /usr/local", "/tmp/x", "/home/u", false);
+        assert_eq!(d.verdict, Verdict::Confirm);
+        assert_eq!(d.level, 2);
+        assert_eq!(d.rule, "rm-system");
+        assert_eq!(d.reason, "deletes a system folder: /usr/local");
+        for p in ["/var/lib/app/cache", "/opt/app/build", "/usr/local/share/x"] {
+            let d = decide_run(&format!("rm -rf {}", p), "/tmp/x", "/home/u", false);
+            assert_eq!(d.level, 1, "{}", p);
+            assert_eq!(d.rule, "rm-recursive", "{}", p);
+        }
+        for p in ["/tmp/x", "/tmp/x/y", "/var/tmp", "/var/tmp/x"] {
+            let d = decide_run(&format!("rm -rf {}", p), "/tmp/x", "/home/u", false);
+            assert_eq!(d.rule, "rm-recursive", "{}", p);
+            assert_eq!(d.level, 1, "{}", p);
+        }
+        let d = decide_run("rm -rf /usr", "/tmp/x", "/home/u", false);
+        assert_eq!(d.rule, "rm-root");
+        assert_eq!(d.level, 3);
+        let d = decide_run("rm -rf /usr/*", "/tmp/x", "/home/u", false);
+        assert_eq!(d.rule, "rm-root");
+        assert_eq!(d.level, 3);
+    }
+
+    #[test]
+    fn git_push_wording() {
+        let d = run("git push -f");
+        assert_eq!(d.reason, "force-pushes the current branch");
+        assert_eq!(d.rule, "git-destroy");
+        let d = run("git push --force");
+        assert_eq!(d.reason, "force-pushes the current branch");
+        assert_eq!(d.rule, "git-destroy");
+        let d = run("git push --force origin feature-x");
+        assert_eq!(d.reason, "force-pushes feature-x");
+        assert_eq!(d.rule, "history-rewrite");
+        assert_eq!(d.level, 2);
+        let d = run("git push --force origin main");
+        assert_eq!(d.reason, "force-pushes main");
+        assert_eq!(d.rule, "git-destroy");
+        let d = run("git push --force-with-lease origin main");
+        assert_eq!(d.reason, "force-pushes main (with lease)");
+        assert_eq!(d.rule, "git-destroy");
+        let d = run("git push --force-with-lease origin feature-x");
+        assert_eq!(d.reason, "force-pushes feature-x (with lease)");
+        assert_eq!(d.rule, "history-rewrite");
+        let d = run("git push --force-with-lease");
+        assert_eq!(d.reason, "force-pushes the current branch (with lease)");
+        assert_eq!(d.rule, "git-destroy");
     }
 }

@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.." || exit 2
 B="$PWD/rust/app/target/release/vaanam-rs"
 [ -x "$B" ] || { echo "no binary: build rust/app first"; exit 2; }
 T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
-R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout 90 "$@" 2>&1; }
+R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout 90 "$@" 2>&1; local rc=$?; if [ $rc -ge 124 ]; then echo "rc=$rc: $*" | cut -c1-400 >> "$T/.crashes"; fi; return 0; }
 p=0; f=0
 chk(){ if echo "$2" | grep -q -- "$3"; then p=$((p+1)); else f=$((f+1)); echo "FAIL $1: wanted '$3'; last lines: $(echo "$2" | tail -2 | cut -c1-220)"; fi; }
 # nochk NAME OUTPUT PATTERN: passes when the pattern is NOT in the output.
@@ -115,6 +115,21 @@ o=$(R "$B" --theme aurora --script "wait:1200;say:;wait:300;toast?;say:please si
 printf '{"voice": {"record_command": "sleep 30"}}\n' > "$T/config.json"
 o=$(R "$B" --theme aurora --script "wait:1200;act:voice;wait:900;voice?;press:Esc;wait:500;voice?;quit"); rm -f "$T/config.json"
 chk voice-listening "$o" "state=listening"; chk voice-esc-cancel "$o" "state=idle"
+# persistence step 1: a second start brings back tabs, splits and the screen text
+rm -f "$T/session.json" "$T/config.json"
+o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1500;act:split-right;wait:500;act:new-tab;wait:600;keys:echo MARK-7;press:Enter;wait:500;save;session?;quit")
+chk session-save "$o" "SAVE ok"; chk session-first "$o" "SESSION restored=false tabs=2 panes=2,1"
+if grep -q '"version": 2' "$T/session.json" 2>/dev/null && grep -q "MARK-7" "$T/session.json"; then p=$((p+1)); else f=$((f+1)); echo "FAIL session-file: no version 2 file with the screen text"; fi
+if [ "$(stat -c %a "$T/session.json" 2>/dev/null || stat -f %Lp "$T/session.json" 2>/dev/null)" = "600" ]; then p=$((p+1)); else f=$((f+1)); echo "FAIL session-mode: session.json is not mode 600"; fi
+o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;session?;toast?;lines?;quit")
+chk session-restore "$o" "SESSION restored=true tabs=2 panes=2,1"; chk session-text "$o" "MARK-7"; chk session-banner "$o" "restored"
+rm -f "$T/session.json"
+o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1500;act:split-down;wait:500;act:split-right;wait:500;keys:echo PANE-3;press:Enter;wait:400;save;panes?;quit"); chk session-nested-save "$o" "tree=V(T,H(T,T))"
+o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;session?;panes?;lines?;quit"); chk session-nested "$o" "n=3 active=3 tree=V(T,H(T,T))"; chk session-nested-text "$o" "PANE-3"
+o=$(R "$B" --theme aurora --script "wait:1200;session?;quit"); chk session-script-off "$o" "SESSION restored=false tabs=1"
+rm -f "$T/session.json"
+# a run that was killed, timed out or aborted (exit code 124 or more) is a failure, even when its lines were right
+if [ -s "$T/.crashes" ]; then while read -r l; do f=$((f+1)); echo "FAIL crash-or-timeout: $l"; done < "$T/.crashes"; else p=$((p+1)); fi
 echo "RESULT rscheck: $p passed, $f failed"
 rm -rf "$T"
 [ "$f" -eq 0 ]

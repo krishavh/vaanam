@@ -23,6 +23,94 @@ pub fn default_font() -> &'static str {
     }
 }
 
+/// The PATH value a GUI-started app should use on the Mac: `current` with each of
+/// `/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `$HOME/.local/bin`,
+/// `$HOME/.cargo/bin` appended when `exists(dir)` is true and the folder is not in
+/// `current` yet (compare whole entries, a trailing `/` is the same folder). Order as
+/// listed. None when nothing was added. An empty `current` gives
+/// `/usr/bin:/bin:/usr/sbin:/sbin` followed by the found folders, so system
+/// folders stay first.
+pub fn mac_path_fix(current: &str, home: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
+    let norm = |e: &str| e.trim_end_matches('/').to_string();
+    let mut seen: Vec<String> = Vec::new();
+    for e in current.split(':') {
+        if e.is_empty() {
+            continue;
+        }
+        let n = norm(e);
+        if !n.is_empty() && !seen.contains(&n) {
+            seen.push(n);
+        }
+    }
+    let candidates = [
+        "/opt/homebrew/bin".to_string(),
+        "/opt/homebrew/sbin".to_string(),
+        "/usr/local/bin".to_string(),
+        format!("{}/.local/bin", home),
+        format!("{}/.cargo/bin", home),
+    ];
+    let mut added: Vec<String> = Vec::new();
+    for c in candidates.iter() {
+        if !exists(c) {
+            continue;
+        }
+        let n = norm(c);
+        if seen.contains(&n) {
+            continue;
+        }
+        seen.push(n);
+        added.push(c.clone());
+    }
+    if added.is_empty() {
+        return None;
+    }
+    let mut out: Vec<String> = if current.trim().is_empty() {
+        vec![
+            "/usr/bin".to_string(),
+            "/bin".to_string(),
+            "/usr/sbin".to_string(),
+            "/sbin".to_string(),
+        ]
+    } else {
+        current
+            .split(':')
+            .filter(|e| !e.is_empty())
+            .map(|e| e.to_string())
+            .collect()
+    };
+    out.extend(added);
+    Some(out.join(":"))
+}
+
+/// Calls `mac_path_fix` with the real PATH, HOME and file system when `is_mac()`, and sets
+/// PATH for this process. Returns the folders added (for one log line). Does nothing on
+/// Linux.
+pub fn fix_gui_path() -> Vec<String> {
+    if !is_mac() {
+        return Vec::new();
+    }
+    let current = std::env::var("PATH").unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let exists = |p: &str| Path::new(p).is_dir();
+    let fixed = match mac_path_fix(&current, &home, &exists) {
+        Some(f) => f,
+        None => return Vec::new(),
+    };
+    let cur_norm: Vec<String> = current
+        .split(':')
+        .filter(|e| !e.is_empty())
+        .map(|e| e.trim_end_matches('/').to_string())
+        .collect();
+    let added: Vec<String> = fixed
+        .split(':')
+        .filter(|e| !e.is_empty())
+        .filter(|e| !cur_norm.contains(&e.trim_end_matches('/').to_string()))
+        .map(|e| e.to_string())
+        .collect();
+    std::env::set_var("PATH", &fixed);
+    added
+}
+
 // ------------------------------------------------------------------ Linux
 
 fn foreground_name_linux(pid: i32) -> Option<String> {
@@ -269,5 +357,58 @@ mod tests {
         assert_eq!(nofile_target(256, u64::MAX, true), None);
         assert_eq!(nofile_target(1048576, 4096, true), Some(4096));
         assert_eq!(nofile_target(1048576, u64::MAX, false), None);
+    }
+
+    #[test]
+    fn mac_path_fix_dock_path_adds_homebrew() {
+        let exists = |p: &str| p == "/opt/homebrew/bin" || p == "/opt/homebrew/sbin";
+        let got = mac_path_fix("/usr/bin:/bin:/usr/sbin:/sbin", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some(
+                "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/opt/homebrew/sbin".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn mac_path_fix_already_present_none() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("/opt/homebrew/bin:/usr/bin", "/Users/u", &exists);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn mac_path_fix_trailing_slash_same() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("/opt/homebrew/bin/:/usr/bin", "/Users/u", &exists);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn mac_path_fix_empty_path() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin".to_string())
+        );
+    }
+
+    #[test]
+    fn mac_path_fix_nothing_exists_none() {
+        let exists = |_p: &str| false;
+        let got = mac_path_fix("/usr/bin:/bin", "/Users/u", &exists);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn mac_path_fix_home_dirs() {
+        let exists = |p: &str| p == "/Users/u/.local/bin" || p == "/Users/u/.cargo/bin";
+        let got = mac_path_fix("/usr/bin", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some("/usr/bin:/Users/u/.local/bin:/Users/u/.cargo/bin".to_string())
+        );
     }
 }

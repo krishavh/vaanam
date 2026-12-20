@@ -180,10 +180,10 @@ fn usage() {
     println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
     println!("          [--decide JSON|-] [--decide-run LINE] [--version] [--help]");
     println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
-    println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text?");
+    println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text? lines?");
     println!("              shot:PATH hud? focus? state keys? toast? shortcuts find:TEXT find?");
     println!("              ask:TEXT ask? ssh ssh:TEXT ssh? explain filter:TEXT act:ID");
-    println!("              actvia:HOW:ID coach? combo:TEXT risk? quit wait:MS");
+    println!("              actvia:HOW:ID coach? combo:TEXT risk? session? save quit wait:MS");
 }
 
 fn shader_dir() -> PathBuf {
@@ -268,6 +268,9 @@ struct State {
     voice_last_intent: String,
     voice_pill: Cell<bool>,
     voice_level_at: Cell<Instant>,
+    session_restored: Cell<bool>,
+    session_last_text: RefCell<String>,
+    session_last_bytes: Cell<usize>,
 }
 
 fn apply_css(provider: &CssProvider, theme: &Theme) {
@@ -421,12 +424,28 @@ fn make_term(
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> Rc<Term> {
+    make_term_restored(state, cwd, exec, None, None)
+}
+
+fn make_term_restored(
+    state: &Rc<RefCell<State>>,
+    cwd: Option<&str>,
+    exec: Option<&str>,
+    pre_text: Option<&str>,
+    banner: Option<&str>,
+) -> Rc<Term> {
     let (theme, engine, cfg) = {
         let st = state.borrow();
         (st.theme, st.engine.clone(), st.cfg.clone())
     };
     let term = Term::new(&cfg, theme, engine);
     term.apply_theme(theme);
+    if let Some(text) = pre_text {
+        if !text.is_empty() {
+            let b = banner.unwrap_or("");
+            term.feed_restored(text, b);
+        }
+    }
     term.spawn(cwd, exec);
     if state.borrow().input_locked.get() {
         term.set_input_enabled(false);
@@ -523,7 +542,17 @@ fn add_tab(
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> usize {
-    let term = make_term(state, cwd, exec);
+    add_tab_restored(state, cwd, exec, None, None)
+}
+
+fn add_tab_restored(
+    state: &Rc<RefCell<State>>,
+    cwd: Option<&str>,
+    exec: Option<&str>,
+    pre_text: Option<&str>,
+    banner: Option<&str>,
+) -> usize {
+    let term = make_term_restored(state, cwd, exec, pre_text, banner);
     let panes = PaneTree::new(term.clone());
 
     let id = {
@@ -793,7 +822,8 @@ fn action_zoom_out(state: &Rc<RefCell<State>>) {
 fn action_zoom_reset(state: &Rc<RefCell<State>>) {
     println!("ACTION zoom_reset");
     let mut s = state.borrow_mut();
-    s.font_scale = 1.0;
+    let target = s.cfg.font_scale.clamp(0.5, 3.0);
+    s.font_scale = target;
     if let Some(t) = active_tab(&*s) {
         for term in t.panes.terms() {
             term.zoom_reset();
@@ -2042,67 +2072,6 @@ fn config_file_exists() -> bool {
     config_dir_path().join("config.json").is_file()
 }
 
-fn session_to_json(tabs: &[Option<String>], active: usize) -> String {
-    let mut out = String::from("{\"tabs\":[");
-    for (i, t) in tabs.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        match t {
-            Some(p) => {
-                let mut esc = String::new();
-                for ch in p.chars() {
-                    match ch {
-                        '"' => esc.push_str("\\\""),
-                        '\\' => esc.push_str("\\\\"),
-                        '\n' => esc.push_str("\\n"),
-                        '\r' => esc.push_str("\\r"),
-                        '\t' => esc.push_str("\\t"),
-                        c if (c as u32) < 0x20 => {
-                            esc.push_str(&format!("\\u{:04x}", c as u32));
-                        }
-                        c => esc.push(c),
-                    }
-                }
-                out.push('"');
-                out.push_str(&esc);
-                out.push('"');
-            }
-            None => out.push_str("null"),
-        }
-    }
-    out.push_str("],\"active\":");
-    out.push_str(&active.to_string());
-    out.push('}');
-    out
-}
-
-fn session_from_json(text: &str) -> Option<(Vec<Option<String>>, usize)> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let obj = v.as_object()?;
-    let arr = obj.get("tabs")?.as_array()?;
-    let mut tabs: Vec<Option<String>> = Vec::new();
-    for item in arr.iter().take(12) {
-        match item {
-            serde_json::Value::Null => tabs.push(None),
-            serde_json::Value::String(s) => tabs.push(Some(s.clone())),
-            _ => return None,
-        }
-    }
-    let active = obj
-        .get("active")
-        .and_then(|x| x.as_u64())
-        .unwrap_or(0) as usize;
-    let active = if tabs.is_empty() {
-        0
-    } else if active >= tabs.len() {
-        tabs.len() - 1
-    } else {
-        active
-    };
-    Some((tabs, active))
-}
-
 fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
     match std::env::var("VAANAM_RESTORE").ok().as_deref() {
         Some("1") => true,
@@ -2119,35 +2088,257 @@ fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
     }
 }
 
-fn save_session(state: &Rc<RefCell<State>>) {
-    let tabs: Vec<Option<String>> = {
+fn session_now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn fill_pane_scrollback(
+    layout: &mut session::Layout,
+    texts: &[Option<String>],
+    idx: &mut usize,
+) {
+    match layout {
+        session::Layout::Pane { scrollback, .. } => {
+            if let Some(t) = texts.get(*idx) {
+                *scrollback = t.clone();
+            }
+            *idx += 1;
+        }
+        session::Layout::Split { first, second, .. } => {
+            fill_pane_scrollback(first, texts, idx);
+            fill_pane_scrollback(second, texts, idx);
+        }
+    }
+}
+
+fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
+    let (tabs, active_tab, width, height, maximized, theme, font_scale, restore_sb, restore_lines) = {
         let s = state.borrow();
-        s.tabs.iter().map(|t| t.panes.active().cwd()).collect()
-    };
-    let active = {
-        let s = state.borrow();
-        s.tabs
+        let restore_sb = s.cfg.restore_scrollback;
+        let restore_lines = s.cfg.restore_lines;
+        let mut tabs: Vec<session::TabState> = Vec::new();
+        for t in s.tabs.iter() {
+            let mut layout = t.panes.layout();
+            let texts: Vec<Option<String>> = if restore_sb {
+                t.panes
+                    .terms()
+                    .iter()
+                    .map(|term| {
+                        let raw = term.history_text(restore_lines);
+                        if raw.trim().is_empty() {
+                            None
+                        } else {
+                            let trimmed =
+                                session::trim_scrollback(&raw, restore_lines, 65536);
+                            if trimmed.is_empty() {
+                                None
+                            } else {
+                                Some(session::redact_scrollback(&trimmed))
+                            }
+                        }
+                    })
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let mut idx = 0usize;
+            fill_pane_scrollback(&mut layout, &texts, &mut idx);
+            let active_pane = t.panes.active_index();
+            tabs.push(session::TabState {
+                layout,
+                active_pane,
+            });
+        }
+        let active_tab = s
+            .tabs
             .iter()
             .position(|t| t.id == s.active_id)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        let width = s.window.default_width();
+        let height = s.window.default_height();
+        let maximized = s.window.is_maximized();
+        let theme = s.theme.name.to_string();
+        let font_scale = s.font_scale;
+        (
+            tabs,
+            active_tab,
+            width,
+            height,
+            maximized,
+            theme,
+            font_scale,
+            restore_sb,
+            restore_lines,
+        )
     };
-    let text = session_to_json(&tabs, active);
+    let _ = (restore_sb, restore_lines);
+    session::Session {
+        version: 2,
+        tabs,
+        active_tab,
+        width: Some(width),
+        height: Some(height),
+        maximized,
+        theme: Some(theme),
+        font_scale: Some(font_scale),
+        saved_at: session_now_secs(),
+    }
+}
+
+fn save_session(state: &Rc<RefCell<State>>) {
+    let sess = build_session(state);
+    let text = session::to_json(&sess);
     let path = session_path();
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
-    if std::fs::write(&tmp, text.as_bytes()).is_ok() {
-        let _ = std::fs::rename(&tmp, &path);
-    } else {
-        let _ = std::fs::remove_file(&tmp);
+    match session::save_atomic(&path, &text) {
+        Ok(()) => {
+            let bytes = text.len();
+            let s = state.borrow();
+            *s.session_last_text.borrow_mut() = text;
+            s.session_last_bytes.set(bytes);
+        }
+        Err(e) => {
+            eprintln!("vaanam-rs: save session: {}", e);
+        }
     }
 }
 
-fn load_session() -> Option<(Vec<Option<String>>, usize)> {
-    let path = session_path();
-    let text = std::fs::read_to_string(&path).ok()?;
-    session_from_json(&text)
+fn session_text_without_saved_at(text: &str) -> String {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(mut v) => {
+            if let Some(obj) = v.as_object_mut() {
+                obj.remove("saved_at");
+            }
+            serde_json::to_string(&v).unwrap_or_else(|_| text.to_string())
+        }
+        Err(_) => text.to_string(),
+    }
+}
+
+fn session_changed(state: &Rc<RefCell<State>>) -> bool {
+    let sess = build_session(state);
+    let text = session::to_json(&sess);
+    let new_cmp = session_text_without_saved_at(&text);
+    let s = state.borrow();
+    let last = s.session_last_text.borrow();
+    if last.is_empty() {
+        return true;
+    }
+    session_text_without_saved_at(&last) != new_cmp
+}
+
+fn session_timer_tick(state: &Rc<RefCell<State>>) {
+    if !state.borrow().session_save_ok {
+        return;
+    }
+    if !session_changed(state) {
+        return;
+    }
+    save_session(state);
+}
+
+fn schedule_session_timer(state: &Rc<RefCell<State>>) {
+    let st = state.clone();
+    glib::timeout_add_local(Duration::from_secs(60), move || {
+        session_timer_tick(&st);
+        glib::ControlFlow::Continue
+    });
+}
+
+fn pane_texts_from_layout(layout: &session::Layout) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    collect_pane_texts(layout, &mut out);
+    out
+}
+
+fn collect_pane_texts(layout: &session::Layout, out: &mut Vec<Option<String>>) {
+    match layout {
+        session::Layout::Pane { scrollback, .. } => out.push(scrollback.clone()),
+        session::Layout::Split { first, second, .. } => {
+            collect_pane_texts(first, out);
+            collect_pane_texts(second, out);
+        }
+    }
+}
+
+fn pane_cwds_from_layout(layout: &session::Layout) -> Vec<Option<String>> {
+    let mut out = Vec::new();
+    collect_pane_cwds(layout, &mut out);
+    out
+}
+
+fn collect_pane_cwds(layout: &session::Layout, out: &mut Vec<Option<String>>) {
+    match layout {
+        session::Layout::Pane { cwd, .. } => out.push(cwd.clone()),
+        session::Layout::Split { first, second, .. } => {
+            collect_pane_cwds(first, out);
+            collect_pane_cwds(second, out);
+        }
+    }
+}
+
+fn restore_tab(
+    state: &Rc<RefCell<State>>,
+    tab: &session::TabState,
+    saved_at: i64,
+    now: i64,
+) -> Option<usize> {
+    let steps = tab.layout.build_steps();
+    let cwds = pane_cwds_from_layout(&tab.layout);
+    let texts = pane_texts_from_layout(&tab.layout);
+    let restore_sb = state.borrow().cfg.restore_scrollback;
+    let banner = session::restore_banner(saved_at, now);
+    let first_cwd = cwds
+        .first()
+        .and_then(|c| c.clone())
+        .filter(|d| std::path::Path::new(d).is_dir());
+    let first_text = if restore_sb {
+        texts.first().and_then(|t| t.clone())
+    } else {
+        None
+    };
+    let tab_id = add_tab_restored(
+        state,
+        first_cwd.as_deref(),
+        None,
+        first_text.as_deref(),
+        Some(&banner),
+    );
+    let panes = {
+        let s = state.borrow();
+        match find_tab_index(&s, tab_id) {
+            Some(i) => s.tabs[i].panes.clone(),
+            None => return Some(tab_id),
+        }
+    };
+    for (step_i, (idx, vertical, ratio)) in steps.iter().enumerate() {
+        let pane_index = step_i + 1;
+        let cwd = cwds
+            .get(pane_index)
+            .and_then(|c| c.clone())
+            .filter(|d| std::path::Path::new(d).is_dir());
+        let text = if restore_sb {
+            texts.get(pane_index).and_then(|t| t.clone())
+        } else {
+            None
+        };
+        let term = make_term_restored(
+            state,
+            cwd.as_deref(),
+            None,
+            text.as_deref(),
+            Some(&banner),
+        );
+        wire_term(state, &term, tab_id, &panes);
+        panes.split_at(*idx, *vertical, term, *ratio);
+    }
+    panes.set_active_index(tab.active_pane);
+    Some(tab_id)
 }
 
 fn first_run_hint_text() -> String {
@@ -2884,6 +3075,24 @@ fn run_script_step(
                 println!("TEXT pane={} {}", i + 1, last);
             }
         }
+    } else if step == "lines?" {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&s) {
+            let terms = t.panes.terms();
+            for (i, term) in terms.iter().enumerate() {
+                let text = term.history_text(200);
+                let lines: Vec<&str> = text
+                    .lines()
+                    .map(|l| l.trim_end())
+                    .filter(|l| !l.trim().is_empty())
+                    .collect();
+                println!("LINES pane={} n={}", i + 1, lines.len());
+                let start = lines.len().saturating_sub(12);
+                for l in &lines[start..] {
+                    println!("| {}", l);
+                }
+            }
+        }
     } else if let Some(path) = step.strip_prefix("shot:") {
         let s = state.borrow();
         take_shot(&s.overlay, &s.window, std::path::Path::new(path));
@@ -3070,6 +3279,31 @@ fn run_script_step(
             "VOICE enabled={} available={} state={} last={} intent={}",
             enabled, available, state_name, last, intent
         );
+    } else if step == "session?" {
+        let (restored, tabs, panes, save_ok, last_bytes) = {
+            let s = state.borrow();
+            let restored = s.session_restored.get();
+            let tabs = s.tabs.len();
+            let panes: Vec<String> = s
+                .tabs
+                .iter()
+                .map(|t| t.panes.len().to_string())
+                .collect();
+            let save_ok = s.session_save_ok;
+            let last_bytes = s.session_last_bytes.get();
+            (restored, tabs, panes.join(","), save_ok, last_bytes)
+        };
+        println!(
+            "SESSION restored={} tabs={} panes={} save_ok={} last_bytes={}",
+            restored, tabs, panes, save_ok, last_bytes
+        );
+    } else if step == "save" {
+        if state.borrow().session_save_ok {
+            save_session(state);
+            println!("SAVE ok");
+        } else {
+            println!("SAVE off");
+        }
     } else if step == "quit" {
         if state.borrow().session_save_ok {
             save_session(state);
@@ -3291,6 +3525,8 @@ fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'static str> 
     if old.ai.api_key != new.ai.api_key { out.push("ai.api_key"); }
     if old.ssh_command != new.ssh_command { out.push("ssh.command"); }
     if old.restore_session != new.restore_session { out.push("restore_session"); }
+    if old.restore_scrollback != new.restore_scrollback { out.push("restore_scrollback"); }
+    if old.restore_lines != new.restore_lines { out.push("restore_lines"); }
     if old.coach != new.coach { out.push("coach"); }
     out
 }
@@ -3340,6 +3576,10 @@ fn reload_config(state: &Rc<RefCell<State>>) {
     }
     let new_rc = Rc::new(new);
     state.borrow_mut().cfg = new_rc.clone();
+    if changed.contains(&"font_scale") {
+        let scale = new_rc.font_scale.clamp(0.5, 3.0);
+        state.borrow_mut().font_scale = scale;
+    }
     let count = state.borrow().config_reloads.get() + 1;
     state.borrow().config_reloads.set(count);
     let terms = all_terms(state);
@@ -3368,7 +3608,7 @@ fn reload_config(state: &Rc<RefCell<State>>) {
     let live = [
         "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
         "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
-        "confirm_close",
+        "confirm_close", "restore_scrollback", "restore_lines",
     ];
     let restart: Vec<&str> = changed
         .iter()
@@ -3504,46 +3744,7 @@ mod cli_tests {
 
 #[cfg(test)]
 mod session_tests {
-    use super::{new_window_args, session_from_json, session_to_json};
-
-    #[test]
-    fn roundtrip() {
-        let tabs = vec![Some("/tmp".to_string()), None, Some("/a b".to_string())];
-        let s = session_to_json(&tabs, 1);
-        let (t2, a2) = session_from_json(&s).unwrap();
-        assert_eq!(t2, tabs);
-        assert_eq!(a2, 1);
-    }
-
-    #[test]
-    fn bad_json() {
-        assert!(session_from_json("{not json").is_none());
-    }
-
-    #[test]
-    fn wrong_types() {
-        assert!(session_from_json(r#"{"tabs":"x","active":0}"#).is_none());
-        assert!(session_from_json(r#"{"tabs":[1,2],"active":0}"#).is_none());
-    }
-
-    #[test]
-    fn active_clamped() {
-        let (_, a) = session_from_json(r#"{"tabs":["/a","/b"],"active":9}"#).unwrap();
-        assert_eq!(a, 1);
-        let (_, a) = session_from_json(r#"{"tabs":[],"active":3}"#).unwrap();
-        assert_eq!(a, 0);
-    }
-
-    #[test]
-    fn max_twelve() {
-        let mut tabs = Vec::new();
-        for i in 0..20 {
-            tabs.push(Some(format!("/p{}", i)));
-        }
-        let s = session_to_json(&tabs, 0);
-        let (t2, _) = session_from_json(&s).unwrap();
-        assert_eq!(t2.len(), 12);
-    }
+    use super::new_window_args;
 
     #[test]
     fn new_window_args_with_cwd() {
@@ -3611,6 +3812,131 @@ mod session_tests {
     }
 
     #[test]
+    fn session_text_without_saved_at_ignores_timestamp() {
+        let a = r#"{"version":2,"saved_at":100,"tabs":[]}"#;
+        let b = r#"{"version":2,"saved_at":999,"tabs":[]}"#;
+        assert_eq!(
+            super::session_text_without_saved_at(a),
+            super::session_text_without_saved_at(b)
+        );
+    }
+
+    #[test]
+    fn session_text_without_saved_at_detects_change() {
+        let a = r#"{"version":2,"saved_at":100,"tabs":[]}"#;
+        let b = r#"{"version":2,"saved_at":100,"tabs":[1]}"#;
+        assert_ne!(
+            super::session_text_without_saved_at(a),
+            super::session_text_without_saved_at(b)
+        );
+    }
+
+    #[test]
+    fn session_text_without_saved_at_bad_json() {
+        assert_eq!(
+            super::session_text_without_saved_at("not json"),
+            "not json"
+        );
+    }
+
+    #[test]
+    fn pane_cwds_depth_first() {
+        use crate::session::Layout;
+        let l = Layout::Split {
+            vertical_divider: true,
+            ratio: 0.5,
+            first: Box::new(Layout::Pane {
+                cwd: Some("/a".into()),
+                title: None,
+                scrollback: None,
+            }),
+            second: Box::new(Layout::Split {
+                vertical_divider: false,
+                ratio: 0.3,
+                first: Box::new(Layout::Pane {
+                    cwd: Some("/b".into()),
+                    title: None,
+                    scrollback: None,
+                }),
+                second: Box::new(Layout::Pane {
+                    cwd: None,
+                    title: None,
+                    scrollback: None,
+                }),
+            }),
+        };
+        let cwds = super::pane_cwds_from_layout(&l);
+        assert_eq!(
+            cwds,
+            vec![Some("/a".to_string()), Some("/b".to_string()), None]
+        );
+    }
+
+    #[test]
+    fn pane_texts_depth_first() {
+        use crate::session::Layout;
+        let l = Layout::Split {
+            vertical_divider: true,
+            ratio: 0.5,
+            first: Box::new(Layout::Pane {
+                cwd: None,
+                title: None,
+                scrollback: Some("one".into()),
+            }),
+            second: Box::new(Layout::Pane {
+                cwd: None,
+                title: None,
+                scrollback: Some("two".into()),
+            }),
+        };
+        let texts = super::pane_texts_from_layout(&l);
+        assert_eq!(
+            texts,
+            vec![Some("one".to_string()), Some("two".to_string())]
+        );
+    }
+
+    #[test]
+    fn fill_pane_scrollback_pairs_in_order() {
+        use crate::session::Layout;
+        let mut l = Layout::Split {
+            vertical_divider: true,
+            ratio: 0.5,
+            first: Box::new(Layout::Pane {
+                cwd: None,
+                title: None,
+                scrollback: None,
+            }),
+            second: Box::new(Layout::Pane {
+                cwd: None,
+                title: None,
+                scrollback: None,
+            }),
+        };
+        let texts = vec![Some("a".to_string()), Some("b".to_string())];
+        let mut idx = 0usize;
+        super::fill_pane_scrollback(&mut l, &texts, &mut idx);
+        assert_eq!(idx, 2);
+        match &l {
+            Layout::Split { first, second, .. } => {
+                match first.as_ref() {
+                    Layout::Pane { scrollback, .. } => {
+                        assert_eq!(scrollback.as_deref(), Some("a"))
+                    }
+                    _ => panic!("expected pane"),
+                }
+                match second.as_ref() {
+                    Layout::Pane { scrollback, .. } => {
+                        assert_eq!(scrollback.as_deref(), Some("b"))
+                    }
+                    _ => panic!("expected pane"),
+                }
+            }
+            _ => panic!("expected split"),
+        }
+    }
+
+    #[test]
     fn spoken_plan_variants() {
         use super::SpokenPlan;
         use crate::intents::Intent;
@@ -3672,6 +3998,10 @@ mod session_tests {
 }
 
 fn main() -> glib::ExitCode {
+    let added = os::fix_gui_path();
+    if !added.is_empty() {
+        eprintln!("vaanam-rs: PATH + {}", added.join(":"));
+    }
     let proc_start = Instant::now();
     if let Some((old, new)) = os::clamp_nofile() {
         eprintln!("vaanam-rs: open-file limit {} -> {}", old, new);
@@ -4022,6 +4352,9 @@ fn main() -> glib::ExitCode {
             voice_last_intent: String::new(),
             voice_pill: Cell::new(false),
             voice_level_at: Cell::new(Instant::now()),
+            session_restored: Cell::new(false),
+            session_last_text: RefCell::new(String::new()),
+            session_last_bytes: Cell::new(0),
         }));
 
         {
@@ -4236,29 +4569,42 @@ fn main() -> glib::ExitCode {
         };
         let mut restored = false;
         if want_restore {
-            if let Some((tabs, active)) = load_session() {
-                if tabs.len() >= 2 {
+            if let Some(sess) = session::load(&session_path()) {
+                if session::worth_restoring(&sess) {
+                    let now = session_now_secs();
                     let mut opened = 0usize;
                     let mut active_id: Option<usize> = None;
-                    for (i, t) in tabs.iter().enumerate() {
+                    let mut total_panes = 0usize;
+                    for (i, tab) in sess.tabs.iter().enumerate() {
                         if opened >= 12 {
                             break;
                         }
-                        let dir = match t {
-                            Some(p) if std::path::Path::new(p).is_dir() => Some(p.as_str()),
-                            _ => continue,
-                        };
-                        let id = add_tab(&state, dir, None);
-                        if i == active {
-                            active_id = Some(id);
+                        if let Some(id) = restore_tab(&state, tab, sess.saved_at, now) {
+                            total_panes += tab.layout.pane_count();
+                            if i == sess.active_tab {
+                                active_id = Some(id);
+                            }
+                            opened += 1;
                         }
-                        opened += 1;
                     }
                     if opened > 0 {
                         restored = true;
+                        state.borrow().session_restored.set(true);
                         if let Some(id) = active_id {
                             switch_to_tab(&state, id);
                         }
+                        if sess.maximized {
+                            state.borrow().window.maximize();
+                        } else if let (Some(w), Some(h)) = (sess.width, sess.height) {
+                            if (320..=10000).contains(&w) && (320..=10000).contains(&h) {
+                                state.borrow().window.set_default_size(w, h);
+                            }
+                        }
+                        let text = format!(
+                            "RESTORED  \u{00b7}  {} TABS  \u{00b7}  {} PANES",
+                            opened, total_panes
+                        );
+                        toast(&state, &text, 3500);
                     }
                 }
             }
@@ -4735,6 +5081,11 @@ fn main() -> glib::ExitCode {
                     Err(e) => eprintln!("vaanam-rs: config monitor: {}", e),
                 }
             }
+        }
+
+        // Periodic session save.
+        if state.borrow().session_save_ok {
+            schedule_session_timer(&state);
         }
 
         // First-run hint.
