@@ -3421,10 +3421,25 @@ fn run_import(
     }
     if old_exists {
         let bak = cfg_dir.join("config.json.bak");
-        if !bak.exists() {
-            if let Err(e) = std::fs::copy(&path, &bak) {
-                eprintln!("vaanam-rs: backup config: {}", e);
-                return (String::new(), 1);
+        if bak.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) =
+                std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600))
+            {
+                eprintln!("vaanam-rs: chmod backup config: {}", e);
+            }
+        } else {
+            match std::fs::read_to_string(&path) {
+                Ok(text) => {
+                    if let Err(e) = config::write_private(&bak, &text) {
+                        eprintln!("vaanam-rs: backup config: {}", e);
+                        return (String::new(), 1);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("vaanam-rs: read config for backup: {}", e);
+                    return (String::new(), 1);
+                }
             }
         }
     }
@@ -3702,6 +3717,13 @@ mod cli_tests {
         );
         let old = r#"{"font":"Old Font"}"#;
         let _ = fs::write(cfg.join("config.json"), old);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(
+                cfg.join("config.json"),
+                fs::Permissions::from_mode(0o644),
+            );
+        }
         let (out, code) = run_import(&home, &cfg, false, false);
         assert_eq!(code, 0);
         assert!(out.contains("kept font"));
@@ -3714,6 +3736,58 @@ mod cli_tests {
         assert!(text.contains("JetBrains Mono"));
         let bak = fs::read_to_string(cfg.join("config.json.bak")).unwrap_or_default();
         assert_eq!(bak, old);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let cfg_mode = fs::metadata(cfg.join("config.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let bak_mode = fs::metadata(cfg.join("config.json.bak"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(cfg_mode, 0o600);
+            assert_eq!(bak_mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn import_existing_bak_gets_mode_600() {
+        let home = tmp_dir("home4");
+        let cfg = tmp_dir("cfg4");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\n",
+        );
+        let old = r#"{"font":"Old Font"}"#;
+        let _ = fs::write(cfg.join("config.json"), old);
+        let old_bak = r#"{"font":"Older Backup"}"#;
+        let bak_path = cfg.join("config.json.bak");
+        let _ = fs::write(&bak_path, old_bak);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&bak_path, fs::Permissions::from_mode(0o644));
+        }
+        let (out, code) = run_import(&home, &cfg, false, true);
+        assert_eq!(code, 0);
+        assert!(out.contains("set font = JetBrains Mono"));
+        let bak = fs::read_to_string(&bak_path).unwrap_or_default();
+        assert_eq!(bak, old_bak);
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bak_mode = fs::metadata(&bak_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(bak_mode, 0o600);
+        }
         let _ = fs::remove_dir_all(&home);
         let _ = fs::remove_dir_all(&cfg);
     }
