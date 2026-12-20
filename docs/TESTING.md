@@ -39,10 +39,19 @@ All of them in one go (about 6 minutes): `bash tools/checkall.sh`
 ## Rust
 
 All scripted checks of the Rust window in one go (opens windows, locks the keyboard for them,
-works on a locked screen): `bash tools/rscheck.sh` → `RESULT rscheck: 70 passed, 0 failed`
+works on a locked screen): `bash tools/rscheck.sh` → `RESULT rscheck: 113 passed, 0 failed`
 (2 more with `VAANAM_AI_URL=http://host:port/v1` set: a real answer from the AI endpoint).
-Add a `chk` line there for every new feature.
-Each check opens a real Vaanam window for 1 to 3 s (about 70 windows in a run). They use a temp
+Add a `chk` line there for every new feature. A run that crashes or times out is a FAIL line of
+its own (`crash-or-timeout`), also when its output lines were right.
+
+Script steps for the newer parts (each prints one line that a `chk` can match):
+`topbar?`, `risk?` (lines held by the destructive-command gate), `cfg?` (live config, `reloads=`),
+`voice?`, `say:TEXT` (gives TEXT to the voice rules, no microphone), `save` and `session?`
+(persistence; a scripted run saves only with `VAANAM_RESTORE=1`), `lines?` (the last 12 lines of
+each pane, to see restored text). A script splits on `;`: never put `;` inside a `keys:` step
+(use `||` or `&&` to chain shell commands). To test the microphone path without a microphone,
+set `{"voice": {"record_command": "sleep 30"}}` in the temp config.
+Each check opens a real Vaanam window for 1 to 3 s (about 90 windows in a run). They use a temp
 HOME and touch no real file, but they take the keyboard focus: do not run this, or the Python
 window tests, while a person works at the machine. Ask first.
 

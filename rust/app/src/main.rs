@@ -31,6 +31,7 @@ mod topbar;
 mod voice;
 mod session;
 mod keeper;
+mod shellmarks;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
