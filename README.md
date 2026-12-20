@@ -6,10 +6,17 @@ Vaanam means sky in Tamil. A GPU-drawn sky fills the whole window, and a real VT
 frosted glass above it. The backdrop reacts to typing, output and the bell. It is built for people who
 live in SSH sessions and talk to local AI servers.
 
+The main build is the **Rust window** (`rust/app`: Rust, GTK 4, VTE; Linux and macOS). The first
+version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the repository. The table under
+"Rust window" shows what each one has.
+
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](site/img/hero.png)
 
 ## What it does
 
+- Focus mode, made for ADHD (Ctrl+Shift+G): 15 minute sprints with a calm time bar, stand-up
+  breaks, one pinned goal split into small steps, one key to park a stray thought, and "where was
+  I" when you come back. See "Focus mode" below.
 - Live sky: the default theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
   and stars). Seven more scenes: Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
   at dusk, with colossal walking machines, a gear moon and a glowing hex floor).
@@ -38,6 +45,25 @@ live in SSH sessions and talk to local AI servers.
 
 ## Install
 
+### Rust window (Linux)
+
+It needs a Rust toolchain and the GTK 4 and VTE headers (Debian / Ubuntu: `libgtk-4-dev
+libvte-2.91-gtk4-dev`). `./install.sh --rust` installs only the Rust window, next to a Python
+window if you have one.
+
+```
+git clone https://github.com/krishavh/vaanam && cd vaanam
+cd rust/app && cargo build --release && cd ../..
+./install.sh --rust     # installs vaanam-rs and takes over font and shell from your current terminal
+vaanam-rs
+```
+
+### Rust window (macOS)
+
+See "macOS" below: `./install-mac.sh` builds it and installs `Vaanam.app`.
+
+### Python window (Linux)
+
 | Distro | Packages |
 | --- | --- |
 | Debian / Ubuntu | `python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 python3-cairo libepoxy0` |
@@ -45,7 +71,6 @@ live in SSH sessions and talk to local AI servers.
 | Arch | `python-gobject gtk3 vte3 python-cairo libepoxy` |
 
 ```
-git clone <repo-url> && cd vaanam
 ./install.sh            # copies the app to ~/.local/share/vaanam, adds a launcher and a menu entry
 vaanam --doctor         # shows which optional features work on this machine
 ```
@@ -53,16 +78,8 @@ vaanam --doctor         # shows which optional features work on this machine
 `./install.sh --link` is developer mode (the installed launcher points at the checkout).
 `./install.sh --uninstall` removes the app again but keeps your focus notes (`focus.json` and
 `parking-lot.md` in `~/.local/share/vaanam`). `./install.sh --uninstall --purge` removes those too.
-To run without installing: `./bin/vaanam`.
-
-The Rust window (faster, and where new features land first) installs beside it as `vaanam-rs`.
-It needs a Rust toolchain and the GTK 4 and VTE headers (Debian / Ubuntu: `libgtk-4-dev
-libvte-2.91-gtk4-dev`):
-
-```
-cd rust/app && cargo build --release && cd ../..
-./install.sh --rust     # installs vaanam-rs and takes over font and shell from your current terminal
-```
+To run without installing: `./bin/vaanam`. `--no-import` keeps the installer from reading your
+current terminal's settings.
 
 ## Quick links
 

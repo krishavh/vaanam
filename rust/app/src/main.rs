@@ -2132,8 +2132,9 @@ fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
                         if raw.trim().is_empty() {
                             None
                         } else {
+                            let cleaned = session::strip_restored(&raw);
                             let trimmed =
-                                session::trim_scrollback(&raw, restore_lines, 65536);
+                                session::trim_scrollback(&cleaned, restore_lines, 65536);
                             if trimmed.is_empty() {
                                 None
                             } else {
@@ -3431,24 +3432,9 @@ fn run_import(
         eprintln!("vaanam-rs: create config dir: {}", e);
         return (String::new(), 1);
     }
-    let tmp = cfg_dir.join(format!(".config-{}.tmp", std::process::id()));
-    let write_result = (|| -> std::io::Result<()> {
-        let mut f = std::fs::File::create(&tmp)?;
-        use std::io::Write;
-        f.write_all(new_text.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.flush()?;
-        Ok(())
-    })();
-    if write_result.is_ok() {
-        if let Err(e) = std::fs::rename(&tmp, &path) {
-            let _ = std::fs::remove_file(&tmp);
-            eprintln!("vaanam-rs: write config: {}", e);
-            return (String::new(), 1);
-        }
-    } else {
-        let _ = std::fs::remove_file(&tmp);
-        eprintln!("vaanam-rs: write config: {}", write_result.err().map(|e| e.to_string()).unwrap_or_default());
+    let payload = format!("{}\n", new_text);
+    if let Err(e) = config::write_private(&path, &payload) {
+        eprintln!("vaanam-rs: write config: {}", e);
         return (String::new(), 1);
     }
     (out, 0)

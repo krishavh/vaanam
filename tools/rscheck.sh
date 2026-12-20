@@ -126,6 +126,10 @@ chk session-restore "$o" "SESSION restored=true tabs=2 panes=2,1"; chk session-t
 rm -f "$T/session.json"
 o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1500;act:split-down;wait:500;act:split-right;wait:500;keys:echo PANE-3;press:Enter;wait:400;save;panes?;quit"); chk session-nested-save "$o" "tree=V(T,H(T,T))"
 o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;session?;panes?;lines?;quit"); chk session-nested "$o" "n=3 active=3 tree=V(T,H(T,T))"; chk session-nested-text "$o" "PANE-3"
+# a third and a fourth start must not stack banners (each start saves on quit)
+R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;quit" >/dev/null
+o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;lines?;quit")
+n=$(echo "$o" | sed -n '/LINES pane=3/,$p' | grep -c "restored ·"); if [ "$n" = "1" ]; then p=$((p+1)); else f=$((f+1)); echo "FAIL session-banner-once: $n banners in pane 3 after 4 starts"; fi
 o=$(R "$B" --theme aurora --script "wait:1200;session?;quit"); chk session-script-off "$o" "SESSION restored=false tabs=1"
 rm -f "$T/session.json"
 # a run that was killed, timed out or aborted (exit code 124 or more) is a failure, even when its lines were right

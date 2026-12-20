@@ -447,6 +447,55 @@ pub fn redact_scrollback(text: &str) -> String {
     lines.join("\n")
 }
 
+/// The banner line as it appears on screen: `── <banner> ──`.
+pub fn banner_line(banner: &str) -> String {
+    format!("\u{2500}\u{2500} {} \u{2500}\u{2500}", banner)
+}
+
+fn is_banner_line(line: &str) -> bool {
+    let t = line.trim();
+    t.starts_with("\u{2500}\u{2500} restored") && t.ends_with("\u{2500}\u{2500}")
+}
+
+/// Removes what an earlier restore put on the screen, so a save does not keep it:
+/// every banner line (a line that, trimmed, starts with "── restored" and ends with "──"),
+/// and the line directly before a banner when it is equal (compared trimmed at the end) to the
+/// next line after the banner that is not empty (the old empty prompt and the new empty prompt
+/// are the same line twice). Works for several banners in one text, also banners that follow
+/// each other. Text without a banner comes back unchanged.
+pub fn strip_restored(text: &str) -> String {
+    if !text.contains("\u{2500}\u{2500} restored") {
+        return text.to_string();
+    }
+    let lines: Vec<&str> = text.split('\n').collect();
+    let n = lines.len();
+    let mut remove = vec![false; n];
+    for i in 0..n {
+        if !is_banner_line(lines[i]) {
+            continue;
+        }
+        remove[i] = true;
+        let mut j = i + 1;
+        while j < n && lines[j].trim().is_empty() {
+            j += 1;
+        }
+        if i > 0 && j < n {
+            let before = lines[i - 1].trim_end();
+            let after = lines[j].trim_end();
+            if before == after {
+                remove[i - 1] = true;
+            }
+        }
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(n);
+    for (i, line) in lines.iter().enumerate() {
+        if !remove[i] {
+            out.push(line);
+        }
+    }
+    out.join("\n")
+}
+
 #[allow(dead_code)]
 pub fn restore_banner(saved_at: i64, now: i64) -> String {
     let diff = (now - saved_at).max(0);
@@ -809,6 +858,66 @@ mod tests {
             let ids = replay(&steps);
             assert_eq!(ids.len(), t.pane_count());
         }
+    }
+
+    #[test]
+    fn strip_restored_evidence() {
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let text = format!(
+            "user@host dir % echo PANE-3\nPANE-3\nuser@host dir %\n{}\nuser@host dir %\n{}\nuser@host dir %\n{}\nuser@host dir %",
+            banner, banner, banner
+        );
+        let got = strip_restored(&text);
+        assert_eq!(
+            got,
+            "user@host dir % echo PANE-3\nPANE-3\nuser@host dir %"
+        );
+    }
+
+    #[test]
+    fn strip_restored_round_trip() {
+        let t = "user@host dir % echo PANE-3\nPANE-3\nuser@host dir %";
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let p = "user@host dir %";
+        let mut cur = t.to_string();
+        for _ in 0..3 {
+            let screen = format!("{}\n{}\n{}", cur, banner, p);
+            cur = strip_restored(&screen);
+            assert_eq!(cur, t);
+        }
+    }
+
+    #[test]
+    fn strip_restored_typed_after() {
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let p = "user@host dir %";
+        let text = format!(
+            "{}\n{}\n{} ls\nout\n{}",
+            p, banner, p, p
+        );
+        let got = strip_restored(&text);
+        assert_eq!(got, format!("{}\n{} ls\nout\n{}", p, p, p));
+    }
+
+    #[test]
+    fn strip_restored_no_banner() {
+        let t = "a\nb\nc";
+        assert_eq!(strip_restored(t), t);
+    }
+
+    #[test]
+    fn strip_restored_banner_first() {
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let text = format!("{}\nuser@host dir %", banner);
+        assert_eq!(strip_restored(&text), "user@host dir %");
+    }
+
+    #[test]
+    fn strip_restored_non_ascii_prompt() {
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let p = "\u{00e9}@host dir %";
+        let text = format!("{}\n{}\n{}", p, banner, p);
+        assert_eq!(strip_restored(&text), p);
     }
 
     #[test]

@@ -1152,9 +1152,7 @@ impl Term {
         if !payload.ends_with("\r\n") && !clean.is_empty() {
             payload.push_str("\r\n");
         }
-        payload.push_str("\u{2500}\u{2500} ");
-        payload.push_str(banner);
-        payload.push_str(" \u{2500}\u{2500}");
+        payload.push_str(&crate::session::banner_line(banner));
         payload.push_str("\x1b[0m\r\n");
         self.term.feed(payload.as_bytes());
     }

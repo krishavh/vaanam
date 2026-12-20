@@ -343,6 +343,39 @@ pub fn load_from(dir: &Path) -> Config {
     cfg
 }
 
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "config.json".to_string());
+    let tmp = dir.join(format!(".{}-{}.tmp", name, std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let write_result = (|| -> std::io::Result<()> {
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)?;
+        f.write_all(text.as_bytes())?;
+        f.flush()?;
+        Ok(())
+    })();
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
 pub fn save_theme(name: &str) {
     let dir = config_dir();
     let path = dir.join("config.json");
@@ -356,19 +389,8 @@ pub fn save_theme(name: &str) {
         Ok(t) => t,
         Err(_) => return,
     };
-    let tmp = dir.join(format!(".config-{}.tmp", std::process::id()));
-    let write_result = (|| -> std::io::Result<()> {
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(text.as_bytes())?;
-        f.write_all(b"\n")?;
-        f.flush()?;
-        Ok(())
-    })();
-    if write_result.is_ok() {
-        let _ = fs::rename(&tmp, &path);
-    } else {
-        let _ = fs::remove_file(&tmp);
-    }
+    let text = format!("{}\n", text);
+    let _ = write_private(&path, &text);
 }
 
 #[cfg(test)]
@@ -698,6 +720,25 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"ssh":{"command":""}}"#);
         let c = load_from(&d);
         assert_eq!(c.ssh_command, "ssh");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_private_sets_mode_600() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp_dir("priv");
+        let path = d.join("config.json");
+        write_private(&path, "{}\n").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        write_private(&path, "{\"a\":1}\n").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&path, "{\"b\":2}\n").unwrap();
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&d);
     }
 }
