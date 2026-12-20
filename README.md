@@ -55,6 +55,15 @@ vaanam --doctor         # shows which optional features work on this machine
 `parking-lot.md` in `~/.local/share/vaanam`). `./install.sh --uninstall --purge` removes those too.
 To run without installing: `./bin/vaanam`.
 
+The Rust window (faster, and where new features land first) installs beside it as `vaanam-rs`.
+It needs a Rust toolchain and the GTK 4 and VTE headers (Debian / Ubuntu: `libgtk-4-dev
+libvte-2.91-gtk4-dev`):
+
+```
+cd rust/app && cargo build --release && cd ../..
+./install.sh --rust     # installs vaanam-rs and takes over font and shell from your current terminal
+```
+
 ## Quick links
 
 Start straight into a session from the command line or the dock icon (right-click):
@@ -134,14 +143,19 @@ build for macOS, and it will replace the Python window on Linux when it has ever
 | Shortcuts overlay (F1): type, Enter runs the action | yes (with arrow keys) | yes |
 | Plain English: rules, recipes, on-device model | yes | yes |
 | Side panel (CPU, memory, disk, network) | yes | yes |
-| Focus mode (sprints, breaks, parked thoughts) | yes (no speech or sound yet) | yes |
+| Focus mode (sprints, breaks, parked thoughts) | yes (no sound yet) | yes |
 | "Press again to close" when a program runs | yes | not yet |
 | Find in scrollback, Ctrl+click links | yes | yes |
 | Ask AI for a command, explain the last output | yes | yes |
 | ssh picker (hosts from `~/.ssh/config`) | yes | yes |
 | Zen mode, broadcast, session restore, first-run hint | yes | yes |
 | Shortcut coach ("NEXT TIME · key" after a slow way; stops when learned) | yes | tip only |
-| Voice | not yet | yes |
+| Top bar: tab pills, sky name, buttons for ssh, palette, sky, side panel | yes | yes |
+| Takes over font, size, scrollback, cursor from your old terminal | yes | no |
+| Quick decisions (`--decide`): is this command destructive? | yes | no |
+| Voice commands (local speech to text; a spoken command is typed, never run) | yes | yes |
+| Asks before a destructive command runs ("Enter again to run") | yes | no |
+| Reloads `config.json` when it changes | yes | no |
 
 Cost on Linux (Iris Xe, 1320x783 window, aurora sky, side panel on): first frame after about
 220 ms. The sky draws 30 frames a second while you type, 12 after 8 s of rest (about 2 % of one
@@ -149,7 +163,7 @@ core), and stands still after 3 minutes without activity (under 1 %; `still_afte
 `config.json`, 0 = never). A key or new output wakes it. It stops when the window is hidden or
 the screen is locked.
 
-Check everything in one go: `bash tools/rscheck.sh` (72 scripted checks, about 4 minutes).
+Check everything in one go: `bash tools/rscheck.sh` (101 scripted checks, about 6 minutes).
 
 Build on Linux:
 
@@ -165,6 +179,36 @@ exported from the Python sources: run `python3 tools/gen_rust_data.py` after you
 `vaanam/keymap.py`, `vaanam/recipes.py` or the command table (`--check` only compares).
 
 `rust/router` is the helper for the on-device model.
+
+### Bring your terminal with you
+
+Vaanam can read the settings of the terminal you use today: font, text size, scrollback,
+cursor shape and blink, shell. It reads GNOME Terminal, Ptyxis, kitty, Alacritty, Ghostty,
+WezTerm, foot and Konsole on Linux, and iTerm2, Ghostty, WezTerm, kitty and Alacritty on macOS.
+It reads local files only; nothing leaves your computer.
+
+```
+vaanam-rs --discover            # shows what it found; changes nothing
+vaanam-rs --import-terminals    # writes them to config.json, only keys you have not set
+vaanam-rs --import-terminals --force   # also replaces keys you set (the old file stays as config.json.bak)
+```
+
+### Quick decisions
+
+One small rule engine answers the yes / no questions a terminal meets all day, in a few
+microseconds, with no model and no network: is this command destructive, is this paste safe,
+does this text hold a secret, does this output look like an error, does a program still run.
+Other programs can ask it too (a script, or a coding agent before it runs a shell command):
+
+```
+vaanam-rs --decide-run "rm -rf ~"        # prints: confirm rm-root: deletes your home folder (exit code 3)
+vaanam-rs --decide-run "ls -la"          # prints: allow (exit code 0)
+echo '{"kind":"run","line":"git push --force origin main","strict":true}' | vaanam-rs --decide -
+echo '{"kind":"share","text":"export TOKEN=..."}' | vaanam-rs --decide -     # byte ranges to hide
+```
+
+Kinds: `run` (levels: 0 none, 1 note, 2 risky, 3 destructive), `paste`, `share`, `output`,
+`close`. `"strict": true` turns level 3 into `block`. The rules are in `rust/app/src/decide.rs`.
 
 ## macOS
 

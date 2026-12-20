@@ -228,13 +228,12 @@ pub struct Sky {
     shader_dir: PathBuf,
     render_scale: f32,
     sky_max_pixels: u32,
-    fps: u32,
-    idle_fps: u32,
-    calm_fps: u32,
-    calm_after: f64,
-    still_after: f64,
-    #[allow(dead_code)]
-    reactive: bool,
+    fps: Cell<u32>,
+    idle_fps: Cell<u32>,
+    calm_fps: Cell<u32>,
+    calm_after: Cell<f64>,
+    still_after: Cell<f64>,
+    reactive: Cell<bool>,
     sky_time: Option<f32>,
 
     theme: RefCell<Option<&'static Theme>>,
@@ -330,12 +329,12 @@ impl Sky {
             shader_dir,
             render_scale: cfg.render_scale,
             sky_max_pixels: cfg.sky_max_pixels,
-            fps: cfg.fps,
-            idle_fps: cfg.idle_fps,
-            calm_fps: cfg.calm_fps,
-            calm_after: cfg.calm_after,
-            still_after,
-            reactive: cfg.reactive,
+            fps: Cell::new(cfg.fps),
+            idle_fps: Cell::new(cfg.idle_fps),
+            calm_fps: Cell::new(cfg.calm_fps),
+            calm_after: Cell::new(cfg.calm_after),
+            still_after: Cell::new(still_after),
+            reactive: Cell::new(cfg.reactive),
             sky_time: cfg.sky_time,
             theme: RefCell::new(None),
             pending_theme: RefCell::new(None),
@@ -553,6 +552,44 @@ impl Sky {
         } else {
             self.apply_pacing();
         }
+    }
+
+    fn kick_pacing(&self) {
+        if let Ok(guard) = self.weak_self.try_borrow() {
+            if let Some(weak) = guard.as_ref() {
+                if let Some(sky) = weak.upgrade() {
+                    sky.apply_pacing();
+                }
+            }
+        }
+    }
+
+    pub fn set_fps(&self, fps: u32) {
+        self.fps.set(fps);
+        self.kick_pacing();
+    }
+
+    pub fn set_calm_fps(&self, fps: u32) {
+        self.calm_fps.set(fps);
+        self.kick_pacing();
+    }
+
+    pub fn set_calm_after(&self, secs: f64) {
+        self.calm_after.set(secs);
+        self.kick_pacing();
+    }
+
+    pub fn set_still_after(&self, secs: f64) {
+        self.still_after.set(secs);
+        self.kick_pacing();
+    }
+
+    pub fn set_dim(&self, dim: Option<f32>) {
+        self.dim_override.set(dim);
+    }
+
+    pub fn set_reactive(&self, on: bool) {
+        self.reactive.set(on);
     }
 
     #[allow(dead_code)]
@@ -893,11 +930,11 @@ impl Sky {
             self.paused.get(),
             self.focused.get(),
             secs_since,
-            self.fps,
-            self.idle_fps,
-            self.calm_fps,
-            self.calm_after,
-            self.still_after,
+            self.fps.get(),
+            self.idle_fps.get(),
+            self.calm_fps.get(),
+            self.calm_after.get(),
+            self.still_after.get(),
         )
     }
 
@@ -925,7 +962,7 @@ impl Sky {
         }
         self.still.set(false);
         let target_u = target.round() as u32;
-        let kind = pacing_kind(target, self.fps);
+        let kind = pacing_kind(target, self.fps.get());
         if kind == "clock" {
             let weak = Rc::downgrade(self);
             let id = self.area.add_tick_callback(move |area, clock| {
@@ -1020,7 +1057,7 @@ impl Sky {
         }
         self.pacing_dirty.set(false);
         let target = self.current_target_fps();
-        if target <= 0.0 || target >= self.fps as f64 || self.target_fps.get() != target {
+        if target <= 0.0 || target >= self.fps.get() as f64 || self.target_fps.get() != target {
             self.timer_id.set(None);
             self.apply_pacing();
             return glib::ControlFlow::Break;

@@ -12,6 +12,7 @@ mod focusbar;
 mod ghost;
 mod hud;
 mod importer;
+mod intents;
 mod os;
 mod keymap;
 mod keys_overlay;
@@ -26,6 +27,10 @@ mod suggest;
 mod sysinfo;
 mod term;
 mod themes;
+mod topbar;
+mod voice;
+mod session;
+mod keeper;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -67,6 +72,11 @@ struct Opts {
     help: bool,
     script: Option<String>,
     nl: Option<String>,
+    discover: bool,
+    import_terminals: bool,
+    force: bool,
+    decide: Option<String>,
+    decide_run: Option<String>,
 }
 
 fn parse_args() -> Opts {
@@ -84,6 +94,11 @@ fn parse_args() -> Opts {
         help: false,
         script: None,
         nl: None,
+        discover: false,
+        import_terminals: false,
+        force: false,
+        decide: None,
+        decide_run: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -138,6 +153,20 @@ fn parse_args() -> Opts {
                     o.nl = Some(v);
                 }
             }
+            "--discover" => o.discover = true,
+            "--import-terminals" => o.import_terminals = true,
+            "--force" => o.force = true,
+            "--decide" => {
+                match it.next() {
+                    Some(v) => o.decide = Some(v),
+                    None => o.decide = Some("-".to_string()),
+                }
+            }
+            "--decide-run" => {
+                if let Some(v) = it.next() {
+                    o.decide_run = Some(v);
+                }
+            }
             "-h" | "--help" => o.help = true,
             other => eprintln!("vaanam-rs: unknown option: {}", other),
         }
@@ -148,7 +177,13 @@ fn parse_args() -> Opts {
 fn usage() {
     println!("vaanam-rs [--theme NAME] [--exec CMD] [--cwd DIR] [--no-sky] [--no-hud] [--seconds N]");
     println!("          [--shot PATH] [--shot-at S] [--self-test] [--script STEPS]");
-    println!("          [--nl TEXT] [--version] [--help]");
+    println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
+    println!("          [--decide JSON|-] [--decide-run LINE] [--version] [--help]");
+    println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
+    println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text?");
+    println!("              shot:PATH hud? focus? state keys? toast? shortcuts find:TEXT find?");
+    println!("              ask:TEXT ask? ssh ssh:TEXT ssh? explain filter:TEXT act:ID");
+    println!("              actvia:HOW:ID coach? combo:TEXT risk? quit wait:MS");
 }
 
 fn shader_dir() -> PathBuf {
@@ -185,6 +220,7 @@ struct State {
     overlay: Overlay,
     stack: Stack,
     strip: GtkBox,
+    topbar: Rc<topbar::TopBar>,
     tabs_box: GtkBox,
     tabs: Vec<Tab>,
     active_id: usize,
@@ -221,6 +257,17 @@ struct State {
     ai_request: RefCell<Option<ai::AiRequest>>,
     sshpick: Rc<SshPick>,
     coach: coach::Coach,
+    cfg: Rc<config::Config>,
+    config_monitor: Option<gio::FileMonitor>,
+    config_reload_source: Rc<Cell<Option<glib::SourceId>>>,
+    config_reloads: Cell<u64>,
+    config_invalid_toasted: Cell<bool>,
+    voice: Option<Rc<RefCell<voice::Voice>>>,
+    voice_timer: Option<glib::SourceId>,
+    voice_last: String,
+    voice_last_intent: String,
+    voice_pill: Cell<bool>,
+    voice_level_at: Cell<Instant>,
 }
 
 fn apply_css(provider: &CssProvider, theme: &Theme) {
@@ -307,7 +354,7 @@ fn find_tab_index(state: &State, id: usize) -> Option<usize> {
 }
 
 fn update_tab_strip(state: &mut State) {
-    state.strip.set_visible(state.tabs.len() > 1);
+    state.strip.set_visible(!state.zen.get());
 }
 
 fn set_active_tab(state: &mut State, id: usize) {
@@ -371,15 +418,14 @@ fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
 
 fn make_term(
     state: &Rc<RefCell<State>>,
-    cfg: &config::Config,
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> Rc<Term> {
-    let (theme, engine) = {
+    let (theme, engine, cfg) = {
         let st = state.borrow();
-        (st.theme, st.engine.clone())
+        (st.theme, st.engine.clone(), st.cfg.clone())
     };
-    let term = Term::new(cfg, theme, engine);
+    let term = Term::new(&cfg, theme, engine);
     term.apply_theme(theme);
     term.spawn(cwd, exec);
     if state.borrow().input_locked.get() {
@@ -436,6 +482,13 @@ fn wire_term(
 
     {
         let st = state.clone();
+        term.connect_risk(move |text| {
+            toast(&st, text, 6000);
+        });
+    }
+
+    {
+        let st = state.clone();
         term.connect_intent(move |name, query| {
             if name != "shortcuts" {
                 return;
@@ -467,11 +520,10 @@ fn wire_term(
 
 fn add_tab(
     state: &Rc<RefCell<State>>,
-    cfg: &config::Config,
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> usize {
-    let term = make_term(state, cfg, cwd, exec);
+    let term = make_term(state, cwd, exec);
     let panes = PaneTree::new(term.clone());
 
     let id = {
@@ -558,6 +610,7 @@ fn next_theme(state: &Rc<RefCell<State>>) {
     let next = themes::next(st.theme.name);
     st.theme = next;
     st.hud.set_theme(next);
+    st.topbar.set_theme(next);
     st.sshpick.set_accent(next.accent);
     if let Some(s) = &st.sky {
         s.set_theme(next, true);
@@ -571,11 +624,12 @@ fn next_theme(state: &Rc<RefCell<State>>) {
     config::save_theme(next.name);
 }
 
-fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
+fn apply_theme_by_name(state: &Rc<RefCell<State>>, name: &str, save: bool) {
     let next = themes::get(name);
     let mut st = state.borrow_mut();
     st.theme = next;
     st.hud.set_theme(next);
+    st.topbar.set_theme(next);
     st.sshpick.set_accent(next.accent);
     if let Some(s) = &st.sky {
         s.set_theme(next, true);
@@ -586,18 +640,24 @@ fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
         }
     }
     apply_css(&st.css, next);
-    config::save_theme(next.name);
+    if save {
+        config::save_theme(next.name);
+    }
+}
+
+fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
+    apply_theme_by_name(state, name, true);
 }
 
 // ------------------------------------------------------------------ actions
 
-fn action_new_tab(state: &Rc<RefCell<State>>, cfg: &config::Config) {
+fn action_new_tab(state: &Rc<RefCell<State>>) {
     println!("ACTION new_tab");
     let cwd = {
         let s = state.borrow();
         active_tab(&*s).and_then(|t| t.panes.active().cwd())
     };
-    add_tab(state, cfg, cwd.as_deref(), None);
+    add_tab(state, cwd.as_deref(), None);
 }
 
 fn action_close_tab(state: &Rc<RefCell<State>>) {
@@ -933,7 +993,6 @@ fn coach_after(state: &Rc<RefCell<State>>, id: &str, via: coach::Via) {
 
 fn run_action(
     state: &Rc<RefCell<State>>,
-    cfg: &config::Config,
     id: &str,
     digit: Option<usize>,
     via: coach::Via,
@@ -942,7 +1001,7 @@ fn run_action(
         focus_jot_text(state, text);
         return true;
     }
-    let ran = run_action_inner(state, cfg, id, digit);
+    let ran = run_action_inner(state, id, digit);
     if ran {
         coach_after(state, id, via);
     }
@@ -951,21 +1010,20 @@ fn run_action(
 
 fn run_action_inner(
     state: &Rc<RefCell<State>>,
-    cfg: &config::Config,
     id: &str,
     digit: Option<usize>,
 ) -> bool {
     match id {
         "focus-start-15" => {
-            focus_action_start(state, cfg, 15.0);
+            focus_action_start(state, 15.0);
             true
         }
         "focus-start-25" => {
-            focus_action_start(state, cfg, 25.0);
+            focus_action_start(state, 25.0);
             true
         }
         "focus-start-45" => {
-            focus_action_start(state, cfg, 45.0);
+            focus_action_start(state, 45.0);
             true
         }
         "focus-break" => {
@@ -1018,7 +1076,7 @@ fn run_action_inner(
             true
         }
         "new-tab" => {
-            action_new_tab(state, cfg);
+            action_new_tab(state);
             true
         }
         "close-pane" => {
@@ -1102,11 +1160,11 @@ fn run_action_inner(
             true
         }
         "split-right" => {
-            action_split(state, cfg, true);
+            action_split(state, true);
             true
         }
         "split-down" => {
-            action_split(state, cfg, false);
+            action_split(state, false);
             true
         }
         "next-pane" => {
@@ -1145,11 +1203,415 @@ fn run_action_inner(
             action_quit(state);
             true
         }
+        "voice" => {
+            action_voice(state);
+            true
+        }
         _ => false,
     }
 }
 
-fn action_split(state: &Rc<RefCell<State>>, cfg: &config::Config, vertical_divider: bool) {
+fn action_voice(state: &Rc<RefCell<State>>) {
+    println!("ACTION voice");
+    let voice = {
+        let s = state.borrow();
+        s.voice.clone()
+    };
+    let v = match voice {
+        Some(v) => v,
+        None => {
+            toast(state, "VOICE IS OFF", 3000);
+            return;
+        }
+    };
+    let avail = v.borrow().available();
+    if let Err(e) = avail {
+        toast(state, &e, 6000);
+        return;
+    }
+    let res = v.borrow_mut().toggle();
+    if let Err(e) = res {
+        toast(state, &e, 6000);
+        return;
+    }
+    let is_idle = v.borrow().state() == "idle";
+    if !is_idle {
+        ensure_voice_timer(state);
+    }
+}
+
+fn ensure_voice_timer(state: &Rc<RefCell<State>>) {
+    if state.borrow().voice_timer.is_some() {
+        return;
+    }
+    let st = state.clone();
+    let id = glib::timeout_add_local(Duration::from_millis(50), move || {
+        let (events, is_idle) = {
+            let s = st.borrow();
+            let voice = match &s.voice {
+                Some(v) => v.clone(),
+                None => return glib::ControlFlow::Break,
+            };
+            let mut v = voice.borrow_mut();
+            let events = v.poll();
+            let is_idle = v.state() == "idle";
+            (events, is_idle)
+        };
+        for ev in events {
+            handle_voice_event(&st, ev);
+        }
+        if is_idle {
+            st.borrow_mut().voice_timer = None;
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+    state.borrow_mut().voice_timer = Some(id);
+}
+
+fn voice_pill(state: &Rc<RefCell<State>>, text: &str) {
+    let (label, src) = {
+        let s = state.borrow();
+        (s.toast_label.clone(), s.toast_source.clone())
+    };
+    if let Some(id) = src.take() {
+        id.remove();
+    }
+    label.set_text(text);
+    label.set_visible(true);
+    state.borrow().voice_pill.set(true);
+}
+
+fn voice_pill_clear(state: &Rc<RefCell<State>>) {
+    if !state.borrow().voice_pill.get() {
+        return;
+    }
+    state.borrow().voice_pill.set(false);
+    let label = state.borrow().toast_label.clone();
+    label.set_visible(false);
+}
+
+fn voice_cancel_if_active(state: &Rc<RefCell<State>>) -> bool {
+    let voice = {
+        let s = state.borrow();
+        s.voice.clone()
+    };
+    let v = match voice {
+        Some(v) => v,
+        None => return false,
+    };
+    let state_name = v.borrow().state().to_string();
+    if state_name != "listening" && state_name != "thinking" {
+        return false;
+    }
+    v.borrow_mut().cancel();
+    true
+}
+
+fn level_bars(x: f32) -> &'static str {
+    let v = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
+    let n = (v * 8.0).round() as usize;
+    let n = n.min(8);
+    match n {
+        0 => "",
+        1 => "\u{2581}",
+        2 => "\u{2581}\u{2582}",
+        3 => "\u{2581}\u{2582}\u{2583}",
+        4 => "\u{2581}\u{2582}\u{2583}\u{2584}",
+        5 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}",
+        6 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}",
+        7 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}",
+        _ => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588}",
+    }
+}
+
+fn handle_voice_event(state: &Rc<RefCell<State>>, ev: voice::VoiceEvent) {
+    match ev {
+        voice::VoiceEvent::State(s) => match s {
+            "listening" => {
+                let mac = crate::os::is_mac();
+                let key = keymap::pretty(&keymap::first_key("voice", mac), mac);
+                let text = format!(
+                    "\u{25cf} LISTENING  \u{00b7}  {} TO STOP  \u{00b7}  ESC TO CANCEL",
+                    key
+                );
+                voice_pill(state, &text);
+            }
+            "thinking" => {
+                voice_pill(state, "\u{2026} THINKING");
+            }
+            "speaking" => {}
+            "idle" => {
+                voice_pill_clear(state);
+            }
+            _ => {}
+        },
+        voice::VoiceEvent::Level(x) => {
+            let listening = {
+                let s = state.borrow();
+                match &s.voice {
+                    Some(v) => v.borrow().state() == "listening",
+                    None => false,
+                }
+            };
+            if !listening {
+                return;
+            }
+            let now = Instant::now();
+            let last = state.borrow().voice_level_at.get();
+            if now.duration_since(last) < Duration::from_millis(100) {
+                return;
+            }
+            state.borrow().voice_level_at.set(now);
+            let mac = crate::os::is_mac();
+            let key = keymap::pretty(&keymap::first_key("voice", mac), mac);
+            let bars = level_bars(x);
+            let text = format!(
+                "\u{25cf} LISTENING {}  \u{00b7}  {} TO STOP  \u{00b7}  ESC TO CANCEL",
+                bars, key
+            );
+            voice_pill(state, &text);
+        }
+        voice::VoiceEvent::Error(text) => {
+            toast(state, &text, 5000);
+        }
+        voice::VoiceEvent::Text(sentence) => {
+            handle_spoken(state, &sentence);
+        }
+    }
+}
+
+fn valid_host(h: &str) -> bool {
+    if h.is_empty() || h.len() > 253 {
+        return false;
+    }
+    h.chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
+}
+
+fn ssh_hosts() -> Vec<String> {
+    let data_dir = focus_data_dir();
+    let path = std::env::var("VAANAM_SSH_CONFIG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let hosts = sshpick::load_hosts(path.as_deref());
+    let recent = sshpick::recent_aliases(&data_dir);
+    let sorted = sshpick::sorted_hosts(hosts, &recent);
+    sorted.into_iter().map(|h| h.alias).collect()
+}
+
+fn type_into_terminal(state: &Rc<RefCell<State>>, text: &str) {
+    let s = state.borrow();
+    if let Some(t) = active_tab(&s) {
+        t.panes.active().set_prompt_text(text);
+    }
+}
+
+fn speak_answer(state: &Rc<RefCell<State>>, text: &str) {
+    let (voice, speak) = {
+        let s = state.borrow();
+        (s.voice.clone(), s.cfg.voice.speak)
+    };
+    if !speak {
+        return;
+    }
+    if let Some(v) = voice {
+        v.borrow_mut().speak(text);
+    }
+}
+
+fn handle_focus_intent(
+    state: &Rc<RefCell<State>>,
+    cmd: &str,
+    minutes: Option<u32>,
+    text: Option<&str>,
+) {
+    match cmd {
+        "start" => {
+            let m = minutes.map(|v| v as f64).unwrap_or(25.0);
+            focus_action_start(state, m);
+            toast(state, "VOICE \u{00b7} FOCUS START", 2500);
+            speak_answer(state, "focus started");
+        }
+        "break" => {
+            focus_action_break(state);
+            toast(state, "VOICE \u{00b7} BREAK", 2500);
+            speak_answer(state, "break");
+        }
+        "stop" => {
+            focus_action_stop(state);
+            toast(state, "VOICE \u{00b7} FOCUS STOP", 2500);
+            speak_answer(state, "focus stopped");
+        }
+        "skip" => {
+            focus_action_break(state);
+            toast(state, "VOICE \u{00b7} SKIP BREAK", 2500);
+            speak_answer(state, "back to work");
+        }
+        "where" => {
+            let line = focus_where_line(state);
+            toast(state, &line, 4000);
+            speak_answer(state, "where you were");
+        }
+        "next" => {
+            focus_action_start(state, 15.0);
+            toast(state, "VOICE \u{00b7} NEXT STEP", 2500);
+            speak_answer(state, "next step");
+        }
+        "jot" => {
+            if let Some(t) = text {
+                focus_jot_text(state, t);
+                toast(state, "VOICE \u{00b7} PARKED", 2500);
+                speak_answer(state, "parked");
+            }
+        }
+        _ => {
+            toast(state, &format!("NOT UNDERSTOOD \u{00b7} \"{}\"", cmd), 3000);
+        }
+    }
+}
+
+fn handle_fallback(state: &Rc<RefCell<State>>, sentence: &str) {
+    let trimmed = sentence.trim();
+    if trimmed.is_empty() {
+        toast(state, "I HEARD NOTHING", 2500);
+        return;
+    }
+    let router = nl::Router::new();
+    if let Some(a) = router.resolve(trimmed) {
+        if a.confident && !a.command.is_empty() {
+            type_into_terminal(state, &a.command);
+            toast(state, &format!("VOICE \u{00b7} {}", a.command), 2500);
+            return;
+        }
+    }
+    let ai_on = {
+        let s = state.borrow();
+        s.ai_client.enabled()
+    };
+    if ai_on {
+        action_ask_query(state, trimmed);
+    } else {
+        toast(state, &format!("NOT UNDERSTOOD \u{00b7} \"{}\"", trimmed), 3000);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum SpokenPlan {
+    RunAction(String),
+    SetTheme(String),
+    NextTheme,
+    OpenSsh(String),
+    TypeLine(String),
+    Focus { cmd: String, minutes: Option<u32>, text: Option<String> },
+    Fallback(String),
+    Nothing,
+}
+
+fn spoken_plan(intent: &intents::Intent, known_action: bool) -> SpokenPlan {
+    match intent {
+        intents::Intent::None => SpokenPlan::Nothing,
+        intents::Intent::Action(id) => {
+            if known_action {
+                SpokenPlan::RunAction(id.clone())
+            } else {
+                SpokenPlan::Fallback(id.clone())
+            }
+        }
+        intents::Intent::Theme(name) => {
+            if name == "next" {
+                SpokenPlan::NextTheme
+            } else {
+                SpokenPlan::SetTheme(name.clone())
+            }
+        }
+        intents::Intent::Ssh(host) => SpokenPlan::OpenSsh(host.clone()),
+        intents::Intent::Ping(target) => {
+            if target == "all" {
+                SpokenPlan::Fallback("ping all".to_string())
+            } else if valid_host(target) {
+                SpokenPlan::TypeLine(format!("ping -c 4 {}", target))
+            } else {
+                SpokenPlan::Fallback(target.clone())
+            }
+        }
+        intents::Intent::Focus { cmd, minutes, text } => match cmd.as_str() {
+            "start" | "break" | "stop" | "skip" | "where" | "next" | "jot" => {
+                SpokenPlan::Focus {
+                    cmd: cmd.clone(),
+                    minutes: *minutes,
+                    text: text.clone(),
+                }
+            }
+            _ => SpokenPlan::Fallback(cmd.clone()),
+        },
+        intents::Intent::Unknown(s) => SpokenPlan::Fallback(s.clone()),
+    }
+}
+
+fn handle_spoken(state: &Rc<RefCell<State>>, sentence: &str) {
+    let clusters: Vec<(String, Vec<String>)> = Vec::new();
+    let hosts = ssh_hosts();
+    let themes: Vec<String> = themes::ORDER.iter().map(|s| s.to_string()).collect();
+    let intent = intents::parse(sentence, &clusters, &hosts, &themes);
+    {
+        let mut s = state.borrow_mut();
+        s.voice_last = sentence.to_string();
+        s.voice_last_intent = format!("{:?}", intent);
+    }
+    let known = match &intent {
+        intents::Intent::Action(id) => keymap::get(id).is_some(),
+        _ => false,
+    };
+    let plan = spoken_plan(&intent, known);
+    match plan {
+        SpokenPlan::RunAction(id) => {
+            run_action(state, &id, None, coach::Via::Typed);
+            let label = keymap::get(&id).map(|sc| sc.label.clone()).unwrap_or_default();
+            toast(state, &format!("VOICE \u{00b7} {}", label), 2500);
+            speak_answer(state, &label);
+        }
+        SpokenPlan::SetTheme(name) => {
+            set_theme_by_name(state, &name);
+            toast(state, &format!("VOICE \u{00b7} {} SKY", name.to_uppercase()), 2500);
+            speak_answer(state, &format!("{} sky", name));
+        }
+        SpokenPlan::NextTheme => {
+            run_action(state, "next-sky", None, coach::Via::Typed);
+            toast(state, "VOICE \u{00b7} NEXT SKY", 2500);
+            speak_answer(state, "next sky");
+        }
+        SpokenPlan::OpenSsh(host) => {
+            let sp = state.borrow().sshpick.clone();
+            if !sp.is_open() {
+                action_ssh(state);
+            }
+            sp.set_filter(&host);
+            toast(state, &format!("VOICE \u{00b7} SSH {}", host), 2500);
+            speak_answer(state, &format!("ssh {}", host));
+        }
+        SpokenPlan::TypeLine(line) => {
+            type_into_terminal(state, &line);
+            toast(state, &format!("VOICE \u{00b7} {}", line), 2500);
+        }
+        SpokenPlan::Focus { cmd, minutes, text } => {
+            handle_focus_intent(state, &cmd, minutes, text.as_deref());
+        }
+        SpokenPlan::Fallback(s) => {
+            if s == "ping all" {
+                toast(state, "PING ALL NEEDS CLUSTERS \u{00b7} NOT IN THIS BUILD", 3000);
+            } else {
+                handle_fallback(state, &s);
+            }
+        }
+        SpokenPlan::Nothing => {
+            toast(state, "I HEARD NOTHING", 2500);
+        }
+    }
+}
+
+fn action_split(state: &Rc<RefCell<State>>, vertical_divider: bool) {
     println!("ACTION split");
     let (panes, cwd) = {
         let s = state.borrow();
@@ -1158,7 +1620,7 @@ fn action_split(state: &Rc<RefCell<State>>, cfg: &config::Config, vertical_divid
             None => return,
         }
     };
-    let term = make_term(state, cfg, cwd.as_deref(), None);
+    let term = make_term(state, cwd.as_deref(), None);
     let tab_id = {
         let s = state.borrow();
         s.active_id
@@ -1496,6 +1958,7 @@ fn toast(state: &Rc<RefCell<State>>, text: &str, ms: u64) {
     }
     label.set_text(text);
     label.set_visible(true);
+    state.borrow().voice_pill.set(false);
     let src_c = src.clone();
     let label_c = label.clone();
     let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
@@ -1761,12 +2224,13 @@ fn focus_focus_terminal(state: &Rc<RefCell<State>>) {
     }
 }
 
-fn focus_calm_on(state: &Rc<RefCell<State>>, cfg: &config::Config) {
-    if !focus_cfg_bool(cfg, "focus.calm", true) {
+fn focus_calm_on(state: &Rc<RefCell<State>>) {
+    let cfg = state.borrow().cfg.clone();
+    if !focus_cfg_bool(&cfg, "focus.calm", true) {
         return;
     }
     state.borrow().focus_calm.set(true);
-    if !focus_cfg_bool(cfg, "focus.hide_hud", true) {
+    if !focus_cfg_bool(&cfg, "focus.hide_hud", true) {
         return;
     }
     let (hud, shown) = {
@@ -1852,13 +2316,14 @@ fn focus_handle_event(state: &Rc<RefCell<State>>, ev: &focus::Event) {
     }
 }
 
-fn focus_ensure_tick(state: &Rc<RefCell<State>>, cfg: &config::Config) {
+fn focus_ensure_tick(state: &Rc<RefCell<State>>) {
     if state.borrow().focus_tick.get() {
         return;
     }
     state.borrow().focus_tick.set(true);
     let st = state.clone();
-    let interval = focus_interval_ms(cfg);
+    let cfg = state.borrow().cfg.clone();
+    let interval = focus_interval_ms(&cfg);
     glib::timeout_add_local(Duration::from_millis(interval), move || {
         let (events, snap, is_off) = {
             let s = st.borrow();
@@ -1884,7 +2349,7 @@ fn focus_ensure_tick(state: &Rc<RefCell<State>>, cfg: &config::Config) {
     });
 }
 
-fn focus_action_start(state: &Rc<RefCell<State>>, cfg: &config::Config, minutes: f64) {
+fn focus_action_start(state: &Rc<RefCell<State>>, minutes: f64) {
     let state_name = {
         let s = state.borrow();
         let sess = s.focus.borrow();
@@ -1915,8 +2380,8 @@ fn focus_action_start(state: &Rc<RefCell<State>>, cfg: &config::Config, minutes:
         let s = state.borrow();
         s.focus.borrow_mut().start(None, Some(minutes));
     }
-    focus_calm_on(state, cfg);
-    focus_ensure_tick(state, cfg);
+    focus_calm_on(state);
+    focus_ensure_tick(state);
     focus_update_bar(state);
 }
 
@@ -2188,14 +2653,13 @@ fn print_state(state: &Rc<RefCell<State>>) {
 fn run_script_step(
     step: &str,
     state: &Rc<RefCell<State>>,
-    cfg: &config::Config,
 ) -> bool {
     let step = step.trim();
     if step.is_empty() {
         return false;
     }
     if step == "newtab" {
-        action_new_tab(state, cfg);
+        action_new_tab(state);
     } else if step == "closetab" {
         action_close_tab(state);
     } else if step == "next" {
@@ -2237,6 +2701,9 @@ fn run_script_step(
             term.feed_text(text);
         }
     } else if let Some(name) = step.strip_prefix("press:") {
+        if name == "Esc" && voice_cancel_if_active(state) {
+            return false;
+        }
         let fb = state.borrow().findbar.clone();
         let ab = state.borrow().askbar.clone();
         let ov = state.borrow().keys_overlay.clone();
@@ -2291,6 +2758,24 @@ fn run_script_step(
             } else {
                 None
             };
+            if name == "Enter" {
+                let held = {
+                    let s = state.borrow();
+                    match active_tab(&s) {
+                        Some(t) => {
+                            let term = t.panes.active();
+                            match &typed_before {
+                                Some(line) if !line.is_empty() => term.check_risk(line),
+                                _ => false,
+                            }
+                        }
+                        None => false,
+                    }
+                };
+                if held {
+                    return false;
+                }
+            }
             let consumed = ghost_key(state, name);
             if name == "Enter" {
                 let s = state.borrow();
@@ -2309,6 +2794,24 @@ fn run_script_step(
             }
             let _ = consumed;
         }
+    } else if step == "risk?" {
+        let (held, last) = {
+            let s = state.borrow();
+            let mut held = 0usize;
+            let mut last = String::new();
+            for t in s.tabs.iter() {
+                for term in t.panes.terms() {
+                    let (n, rule) = term.risk_debug();
+                    held += n;
+                    if !rule.is_empty() {
+                        last = rule;
+                    }
+                }
+            }
+            (held, last)
+        };
+        let last_s = if last.is_empty() { "-".to_string() } else { last };
+        println!("RISK held={} last={}", held, last_s);
     } else if step == "nl?" {
         let (shown, kind, cmd, source) = {
             let s = state.borrow();
@@ -2362,6 +2865,9 @@ fn run_script_step(
         if let Some(t) = active_tab(&s) {
             println!("{}", t.panes.dump());
         }
+    } else if step == "topbar?" {
+        let line = state.borrow().topbar.state_line();
+        println!("{}", line);
     } else if step == "text?" {
         let s = state.borrow();
         if let Some(t) = active_tab(&s) {
@@ -2467,7 +2973,7 @@ fn run_script_step(
         let ov = state.borrow().keys_overlay.clone();
         ov.set_filter(text);
     } else if let Some(id) = step.strip_prefix("act:") {
-        run_action(state, cfg, id, None, coach::Via::Script);
+        run_action(state, id, None, coach::Via::Script);
     } else if let Some(rest) = step.strip_prefix("actvia:") {
         let mut parts = rest.splitn(2, ':');
         let how = parts.next().unwrap_or("");
@@ -2482,7 +2988,7 @@ fn run_script_step(
         };
         match via {
             Some(v) if !id.is_empty() => {
-                run_action(state, cfg, id, None, v);
+                run_action(state, id, None, v);
             }
             _ => println!("SCRIPT bad step {}", step),
         }
@@ -2507,7 +3013,7 @@ fn run_script_step(
                 };
                 match keymap::action_for(c.ctrl, shift, c.alt, c.cmd, &c.key, mac, &is_supported) {
                     Some(id) => {
-                        run_action(state, cfg, id, digit, coach::Via::Script);
+                        run_action(state, id, digit, coach::Via::Script);
                         Some(id)
                     }
                     None => None,
@@ -2519,6 +3025,51 @@ fn run_script_step(
             Some(id) => println!("COMBO {} -> {}", text, id),
             None => println!("COMBO {} -> none", text),
         }
+    } else if step == "reload" {
+        reload_config(state);
+    } else if step == "cfg?" {
+        let s = state.borrow();
+        let cfg = s.cfg.clone();
+        let reloads = s.config_reloads.get();
+        println!(
+            "CFG font={} scale={:.2} scrollback={} cursor={} blink={} theme={} reloads={}",
+            cfg.font,
+            cfg.font_scale,
+            cfg.scrollback,
+            cfg.cursor_shape,
+            cfg.cursor_blink,
+            cfg.theme,
+            reloads
+        );
+    } else if let Some(text) = step.strip_prefix("say:") {
+        handle_spoken(state, text);
+    } else if step == "voice?" {
+        let (enabled, available, state_name, last, intent) = {
+            let s = state.borrow();
+            let enabled = s.cfg.voice.enabled;
+            let (available, state_name) = match &s.voice {
+                Some(v) => {
+                    let v = v.borrow();
+                    (v.available().is_ok(), v.state().to_string())
+                }
+                None => (false, "idle".to_string()),
+            };
+            let last = if s.voice_last.is_empty() {
+                "-".to_string()
+            } else {
+                s.voice_last.clone()
+            };
+            let intent = if s.voice_last_intent.is_empty() {
+                "-".to_string()
+            } else {
+                s.voice_last_intent.clone()
+            };
+            (enabled, available, state_name, last, intent)
+        };
+        println!(
+            "VOICE enabled={} available={} state={} last={} intent={}",
+            enabled, available, state_name, last, intent
+        );
     } else if step == "quit" {
         if state.borrow().session_save_ok {
             save_session(state);
@@ -2534,7 +3085,6 @@ fn schedule_script(
     steps: Rc<Vec<String>>,
     idx: Rc<RefCell<usize>>,
     state: Rc<RefCell<State>>,
-    cfg: Rc<config::Config>,
     delay_ms: u64,
 ) {
     glib::timeout_add_local(Duration::from_millis(delay_ms), move || {
@@ -2552,7 +3102,7 @@ fn schedule_script(
                 Err(_) => println!("SCRIPT bad step {}", step),
             }
         } else {
-            let quit = run_script_step(&step, &state, &cfg);
+            let quit = run_script_step(&step, &state);
             if quit {
                 std::process::exit(0);
             }
@@ -2561,15 +3111,285 @@ fn schedule_script(
         if *idx.borrow() >= steps.len() {
             std::process::exit(0);
         }
-        schedule_script(steps.clone(), idx.clone(), state.clone(), cfg.clone(), next_delay);
+        schedule_script(steps.clone(), idx.clone(), state.clone(), next_delay);
         glib::ControlFlow::Break
     });
+}
+
+fn run_discover(home: &std::path::Path, mac: bool) -> (String, i32) {
+    let found = importer::discover(home, mac);
+    let merged = importer::merge(&found);
+    (importer::report(&found, &merged), 0)
+}
+
+fn import_source_for(found: &[importer::Found], key: &str) -> String {
+    for f in found {
+        let has = match key {
+            "font" => f.font.is_some(),
+            "font_scale" => f.font_size.is_some(),
+            "scrollback" => f.scrollback.is_some(),
+            "cursor_shape" => f.cursor_shape.is_some(),
+            "cursor_blink" => f.cursor_blink.is_some(),
+            "shell" => f.shell.is_some(),
+            "opacity" => f.opacity.is_some(),
+            _ => false,
+        };
+        if has {
+            return f.source.clone();
+        }
+    }
+    "unknown".to_string()
+}
+
+fn value_display(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn run_import(
+    home: &std::path::Path,
+    cfg_dir: &std::path::Path,
+    mac: bool,
+    force: bool,
+) -> (String, i32) {
+    let found = importer::discover(home, mac);
+    let merged = importer::merge(&found);
+    let patch = importer::to_config_patch(&merged);
+    let empty = patch
+        .as_object()
+        .map(|m| m.is_empty())
+        .unwrap_or(true);
+    if empty {
+        return ("nothing found\n".to_string(), 0);
+    }
+    let path = cfg_dir.join("config.json");
+    let old_exists = path.is_file();
+    let old_text = std::fs::read_to_string(&path).unwrap_or_default();
+    let (new_text, applied, kept) = importer::apply_patch(&old_text, &patch, force);
+    let mut out = String::new();
+    for key in &applied {
+        let val = patch
+            .get(key)
+            .map(value_display)
+            .unwrap_or_default();
+        let src = import_source_for(&found, key);
+        out.push_str(&format!("set {} = {} (from {})\n", key, val, src));
+    }
+    for key in &kept {
+        out.push_str(&format!("kept {} (your own setting)\n", key));
+    }
+    if applied.is_empty() {
+        return (out, 0);
+    }
+    if old_exists {
+        let bak = cfg_dir.join("config.json.bak");
+        if !bak.exists() {
+            if let Err(e) = std::fs::copy(&path, &bak) {
+                eprintln!("vaanam-rs: backup config: {}", e);
+                return (String::new(), 1);
+            }
+        }
+    }
+    if let Err(e) = std::fs::create_dir_all(cfg_dir) {
+        eprintln!("vaanam-rs: create config dir: {}", e);
+        return (String::new(), 1);
+    }
+    let tmp = cfg_dir.join(format!(".config-{}.tmp", std::process::id()));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        use std::io::Write;
+        f.write_all(new_text.as_bytes())?;
+        f.write_all(b"\n")?;
+        f.flush()?;
+        Ok(())
+    })();
+    if write_result.is_ok() {
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("vaanam-rs: write config: {}", e);
+            return (String::new(), 1);
+        }
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!("vaanam-rs: write config: {}", write_result.err().map(|e| e.to_string()).unwrap_or_default());
+        return (String::new(), 1);
+    }
+    (out, 0)
+}
+
+fn run_decide(json: &str) -> (String, i32) {
+    (format!("{}\n", decide::decide_json(json)), 0)
+}
+
+fn run_decide_run(line: &str, cwd: &str, home: &str) -> (String, i32) {
+    let d = decide::decide_run(line, cwd, home, false);
+    match d.verdict {
+        decide::Verdict::Allow => ("allow\n".to_string(), 0),
+        _ => (format!("confirm {}: {}\n", d.rule, d.reason), 3),
+    }
+}
+
+fn read_stdin_limited(max: usize) -> Result<String, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    let stdin = std::io::stdin();
+    let mut handle = stdin.lock();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match handle.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                if buf.len() + n > max {
+                    return Err("stdin too large".to_string());
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Err(e) => return Err(format!("stdin: {}", e)),
+        }
+    }
+    String::from_utf8(buf).map_err(|e| format!("stdin: {}", e))
+}
+
+fn config_text_ok(text: &str) -> bool {
+    match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(v) => v.is_object(),
+        Err(_) => false,
+    }
+}
+
+fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if old.theme != new.theme { out.push("theme"); }
+    if old.font != new.font { out.push("font"); }
+    if old.font_scale != new.font_scale { out.push("font_scale"); }
+    if old.fps != new.fps { out.push("fps"); }
+    if old.idle_fps != new.idle_fps { out.push("idle_fps"); }
+    if old.calm_fps != new.calm_fps { out.push("calm_fps"); }
+    if old.calm_after != new.calm_after { out.push("calm_after"); }
+    if old.still_after != new.still_after { out.push("still_after"); }
+    if old.render_scale != new.render_scale { out.push("render_scale"); }
+    if old.sky_max_pixels != new.sky_max_pixels { out.push("sky_max_pixels"); }
+    if old.dim != new.dim { out.push("dim"); }
+    if old.opacity != new.opacity { out.push("opacity"); }
+    if old.reactive != new.reactive { out.push("reactive"); }
+    if old.hud != new.hud { out.push("hud"); }
+    if old.confirm_close != new.confirm_close { out.push("confirm_close"); }
+    if old.confirm_risky != new.confirm_risky { out.push("confirm_risky"); }
+    if old.scrollback != new.scrollback { out.push("scrollback"); }
+    if old.shell != new.shell { out.push("shell"); }
+    if old.cursor_shape != new.cursor_shape { out.push("cursor_shape"); }
+    if old.cursor_blink != new.cursor_blink { out.push("cursor_blink"); }
+    if old.width != new.width { out.push("window.width"); }
+    if old.height != new.height { out.push("window.height"); }
+    if old.sky_time != new.sky_time { out.push("sky_time"); }
+    if old.focus != new.focus { out.push("focus"); }
+    if old.ai.enabled != new.ai.enabled { out.push("ai.enabled"); }
+    if old.ai.base_url != new.ai.base_url { out.push("ai.base_url"); }
+    if old.ai.model != new.ai.model { out.push("ai.model"); }
+    if old.ai.api_key != new.ai.api_key { out.push("ai.api_key"); }
+    if old.ssh_command != new.ssh_command { out.push("ssh.command"); }
+    if old.restore_session != new.restore_session { out.push("restore_session"); }
+    if old.coach != new.coach { out.push("coach"); }
+    out
+}
+
+fn schedule_config_reload(state: &Rc<RefCell<State>>) {
+    let src = state.borrow().config_reload_source.clone();
+    if let Some(old) = src.take() {
+        old.remove();
+    }
+    let st = state.clone();
+    let src_c = src.clone();
+    let id = glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        src_c.set(None);
+        reload_config(&st);
+    });
+    src.set(Some(id));
+}
+
+fn reload_config(state: &Rc<RefCell<State>>) {
+    let path = config_dir_path().join("config.json");
+    if path.is_file() {
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                if !config_text_ok(&text) {
+                    let already = state.borrow().config_invalid_toasted.get();
+                    if !already {
+                        state.borrow().config_invalid_toasted.set(true);
+                        toast(state, "CONFIG NOT VALID \u{00b7} KEPT THE OLD ONE", 2500);
+                    }
+                    return;
+                }
+                state.borrow().config_invalid_toasted.set(false);
+            }
+            Err(e) => {
+                eprintln!("vaanam-rs: read config: {}", e);
+                return;
+            }
+        }
+    } else {
+        state.borrow().config_invalid_toasted.set(false);
+    }
+    let new = config::load();
+    let old = state.borrow().cfg.clone();
+    let changed = config_diff(&old, &new);
+    if changed.is_empty() {
+        return;
+    }
+    let new_rc = Rc::new(new);
+    state.borrow_mut().cfg = new_rc.clone();
+    let count = state.borrow().config_reloads.get() + 1;
+    state.borrow().config_reloads.set(count);
+    let terms = all_terms(state);
+    for t in &terms {
+        t.apply_config(&new_rc);
+    }
+    if changed.contains(&"theme") {
+        apply_theme_by_name(state, &new_rc.theme, false);
+    }
+    if changed.contains(&"hud") {
+        let hud = state.borrow().hud.clone();
+        hud.set_shown(new_rc.hud);
+        sync_findbar_margin(state);
+    }
+    if changed.contains(&"confirm_close") {
+        state.borrow_mut().confirm_close = new_rc.confirm_close;
+    }
+    if let Some(sky) = state.borrow().sky.clone() {
+        if changed.contains(&"fps") { sky.set_fps(new_rc.fps); }
+        if changed.contains(&"calm_fps") { sky.set_calm_fps(new_rc.calm_fps); }
+        if changed.contains(&"calm_after") { sky.set_calm_after(new_rc.calm_after); }
+        if changed.contains(&"still_after") { sky.set_still_after(new_rc.still_after); }
+        if changed.contains(&"dim") { sky.set_dim(new_rc.dim); }
+        if changed.contains(&"reactive") { sky.set_reactive(new_rc.reactive); }
+    }
+    let live = [
+        "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
+        "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
+        "confirm_close",
+    ];
+    let restart: Vec<&str> = changed
+        .iter()
+        .filter(|k| !live.contains(k))
+        .cloned()
+        .collect();
+    if restart.is_empty() {
+        toast(state, "CONFIG RELOADED", 2000);
+    } else {
+        let keys = restart.join(", ");
+        toast(
+            state,
+            &format!("CONFIG RELOADED \u{00b7} RESTART FOR: {}", keys),
+            2500,
+        );
+    }
 }
 
 fn run_script(
     script: &str,
     state: Rc<RefCell<State>>,
-    cfg: Rc<config::Config>,
 ) {
     let steps: Vec<String> = script
         .split(';')
@@ -2581,7 +3401,105 @@ fn run_script(
     }
     let steps = Rc::new(steps);
     let idx = Rc::new(RefCell::new(0usize));
-    schedule_script(steps, idx, state, cfg, 600);
+    schedule_script(steps, idx, state, 600);
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::{run_decide_run, run_import};
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "vaanam-cli-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn import_into_empty_config() {
+        let home = tmp_dir("home");
+        let cfg = tmp_dir("cfg");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\n",
+        );
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("set font = JetBrains Mono"));
+        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
+        assert!(text.contains("\"font\""));
+        assert!(text.contains("JetBrains Mono"));
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn import_second_run_keeps() {
+        let home = tmp_dir("home2");
+        let cfg = tmp_dir("cfg2");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\n",
+        );
+        let _ = run_import(&home, &cfg, false, false);
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("kept font"));
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn import_force_replaces_and_backs_up() {
+        let home = tmp_dir("home3");
+        let cfg = tmp_dir("cfg3");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\n",
+        );
+        let old = r#"{"font":"Old Font"}"#;
+        let _ = fs::write(cfg.join("config.json"), old);
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("kept font"));
+        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
+        assert!(text.contains("Old Font"));
+        let (out, code) = run_import(&home, &cfg, false, true);
+        assert_eq!(code, 0);
+        assert!(out.contains("set font = JetBrains Mono"));
+        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
+        assert!(text.contains("JetBrains Mono"));
+        let bak = fs::read_to_string(cfg.join("config.json.bak")).unwrap_or_default();
+        assert_eq!(bak, old);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
+    fn decide_run_confirm_and_allow() {
+        let (out, code) = run_decide_run("rm -rf /", "/home/u", "/home/u");
+        assert_eq!(code, 3);
+        assert!(out.starts_with("confirm rm-root"));
+        let (out, code) = run_decide_run("ls", "/home/u", "/home/u");
+        assert_eq!(code, 0);
+        assert_eq!(out.trim(), "allow");
+    }
 }
 
 #[cfg(test)]
@@ -2640,6 +3558,117 @@ mod session_tests {
         assert!(new_window_args(None).is_empty());
         assert!(new_window_args(Some("")).is_empty());
     }
+
+    #[test]
+    fn config_text_ok_accepts_object() {
+        assert!(super::config_text_ok(r#"{"theme":"sky"}"#));
+        assert!(super::config_text_ok("{}"));
+    }
+
+    #[test]
+    fn config_text_ok_rejects_bad() {
+        assert!(!super::config_text_ok("{not json"));
+        assert!(!super::config_text_ok(""));
+        assert!(!super::config_text_ok("[1,2]"));
+        assert!(!super::config_text_ok("123"));
+    }
+
+    #[test]
+    fn config_diff_none() {
+        let a = crate::config::Config::default();
+        let b = crate::config::Config::default();
+        assert!(super::config_diff(&a, &b).is_empty());
+    }
+
+    #[test]
+    fn config_diff_one_key() {
+        let a = crate::config::Config::default();
+        let mut b = crate::config::Config::default();
+        b.theme = "ember".to_string();
+        assert_eq!(super::config_diff(&a, &b), vec!["theme"]);
+    }
+
+    #[test]
+    fn config_diff_several_keys() {
+        let a = crate::config::Config::default();
+        let mut b = crate::config::Config::default();
+        b.theme = "ember".to_string();
+        b.fps = 60;
+        b.font = "Mono".to_string();
+        let mut got = super::config_diff(&a, &b);
+        got.sort();
+        assert_eq!(got, vec!["font", "fps", "theme"]);
+    }
+
+    #[test]
+    fn level_bars_range() {
+        assert_eq!(super::level_bars(0.0), "");
+        assert_eq!(super::level_bars(1.0).chars().count(), 8);
+        assert_eq!(super::level_bars(0.5).chars().count(), 4);
+        assert_eq!(super::level_bars(-1.0), "");
+        assert_eq!(super::level_bars(2.0).chars().count(), 8);
+        assert_eq!(super::level_bars(f32::NAN), "");
+    }
+
+    #[test]
+    fn spoken_plan_variants() {
+        use super::SpokenPlan;
+        use crate::intents::Intent;
+        assert_eq!(
+            super::spoken_plan(&Intent::None, false),
+            SpokenPlan::Nothing
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Action("split-right".into()), true),
+            SpokenPlan::RunAction("split-right".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Action("nope".into()), false),
+            SpokenPlan::Fallback("nope".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Theme("ember".into()), false),
+            SpokenPlan::SetTheme("ember".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Theme("next".into()), false),
+            SpokenPlan::NextTheme
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Ssh("nas".into()), false),
+            SpokenPlan::OpenSsh("nas".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Ping("nas".into()), false),
+            SpokenPlan::TypeLine("ping -c 4 nas".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Ping("all".into()), false),
+            SpokenPlan::Fallback("ping all".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Ping("bad host!".into()), false),
+            SpokenPlan::Fallback("bad host!".into())
+        );
+        assert_eq!(
+            super::spoken_plan(
+                &Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None },
+                false
+            ),
+            SpokenPlan::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            super::spoken_plan(
+                &Intent::Focus { cmd: "bogus".into(), minutes: None, text: None },
+                false
+            ),
+            SpokenPlan::Fallback("bogus".into())
+        );
+        assert_eq!(
+            super::spoken_plan(&Intent::Unknown("hello".into()), false),
+            SpokenPlan::Fallback("hello".into())
+        );
+    }
 }
 
 fn main() -> glib::ExitCode {
@@ -2655,6 +3684,68 @@ fn main() -> glib::ExitCode {
     }
     if opts.version {
         println!("vaanam-rs {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if opts.discover {
+        let home = match std::env::var("HOME") {
+            Ok(v) if !v.is_empty() => PathBuf::from(v),
+            _ => {
+                eprintln!("vaanam-rs: HOME is not set");
+                std::process::exit(1);
+            }
+        };
+        let (out, code) = run_discover(&home, crate::os::is_mac());
+        print!("{}", out);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+    if opts.import_terminals {
+        let home = match std::env::var("HOME") {
+            Ok(v) if !v.is_empty() => PathBuf::from(v),
+            _ => {
+                eprintln!("vaanam-rs: HOME is not set");
+                std::process::exit(1);
+            }
+        };
+        let cfg_dir = config_dir_path();
+        let (out, code) = run_import(&home, &cfg_dir, crate::os::is_mac(), opts.force);
+        print!("{}", out);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(json) = opts.decide.clone() {
+        let text = if json == "-" {
+            match read_stdin_limited(1024 * 1024) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("vaanam-rs: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        } else {
+            json
+        };
+        let (out, code) = run_decide(&text);
+        print!("{}", out);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(line) = opts.decide_run.clone() {
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let (out, code) = run_decide_run(&line, &cwd, &home);
+        print!("{}", out);
+        if code != 0 {
+            std::process::exit(code);
+        }
         return glib::ExitCode::SUCCESS;
     }
     if let Some(text) = opts.nl.clone() {
@@ -2740,6 +3831,8 @@ fn main() -> glib::ExitCode {
         plus_button.set_has_frame(false);
         strip.append(&tabs_box);
         strip.append(&plus_button);
+        let topbar = topbar::TopBar::new(theme);
+        topbar.set_left(&strip);
 
         let stack = Stack::new();
         stack.set_hexpand(true);
@@ -2747,7 +3840,7 @@ fn main() -> glib::ExitCode {
         stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
         stack.set_transition_duration(120);
 
-        content.append(&strip);
+        content.append(&topbar.widget());
         content.append(&stack);
 
         let hud = Hud::new(theme);
@@ -2866,11 +3959,22 @@ fn main() -> glib::ExitCode {
         let ai_base_for_test = ai_settings.base_url.clone();
         let ai_client = Rc::new(ai::AiClient::new(ai_settings));
 
+        let voice_data_dir = focus_data_dir();
+        let voice = if cfg_for_activate.voice.enabled {
+            Some(Rc::new(RefCell::new(voice::Voice::new(
+                cfg_for_activate.voice.clone(),
+                voice_data_dir,
+            ))))
+        } else {
+            None
+        };
+
         let state = Rc::new(RefCell::new(State {
             window: win.clone(),
             overlay: overlay.clone(),
             stack,
-            strip,
+            strip: topbar.widget(),
+            topbar: topbar.clone(),
             tabs_box,
             tabs: Vec::new(),
             active_id: 0,
@@ -2907,6 +4011,17 @@ fn main() -> glib::ExitCode {
             ai_request: RefCell::new(None),
             sshpick: sshpick.clone(),
             coach: coach::Coach::load(&focus_data_dir(), cfg_for_activate.coach),
+            cfg: cfg_for_activate.clone(),
+            config_monitor: None,
+            config_reload_source: Rc::new(Cell::new(None)),
+            config_reloads: Cell::new(0),
+            config_invalid_toasted: Cell::new(false),
+            voice,
+            voice_timer: None,
+            voice_last: String::new(),
+            voice_last_intent: String::new(),
+            voice_pill: Cell::new(false),
+            voice_level_at: Cell::new(Instant::now()),
         }));
 
         {
@@ -3027,9 +4142,8 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            let cfg_run = cfg_for_activate.clone();
             keys_overlay.connect_run(move |id| {
-                run_action(&st, &cfg_run, id, None, coach::Via::Overlay)
+                run_action(&st, id, None, coach::Via::Overlay)
             });
         }
         {
@@ -3046,18 +4160,18 @@ fn main() -> glib::ExitCode {
         }
         {
             let st = state.clone();
-            let cfg_pick = cfg_for_activate.clone();
             sshpick.connect_pick(move |alias| {
                 let data_dir = focus_data_dir();
                 sshpick::remember(&data_dir, alias);
-                let cmd = match sshpick::ssh_command(&cfg_pick.ssh_command, alias) {
+                let ssh_command = st.borrow().cfg.ssh_command.clone();
+                let cmd = match sshpick::ssh_command(&ssh_command, alias) {
                     Some(c) => c,
                     None => {
                         toast(&st, "NOT A VALID HOST NAME", 2500);
                         return;
                     }
                 };
-                add_tab(&st, &cfg_pick, None, Some(&cmd));
+                add_tab(&st, None, Some(&cmd));
                 coach_after(&st, "ssh", coach::Via::Click);
             });
         }
@@ -3076,7 +4190,6 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            let cfg_plus = cfg_for_activate.clone();
             plus_button.connect_clicked(move |_| {
                 let cwd = {
                     let s = st.borrow();
@@ -3088,9 +4201,21 @@ fn main() -> glib::ExitCode {
                         None => None,
                     }
                 };
-                add_tab(&st, &cfg_plus, cwd.as_deref(), None);
+                add_tab(&st, cwd.as_deref(), None);
                 coach_after(&st, "new-tab", coach::Via::Click);
             });
+        }
+
+        {
+            let st = state.clone();
+            let bar = state.borrow().topbar.clone();
+            bar.connect_action(move |id| {
+                let _ = run_action(&st, id, None, coach::Via::Click);
+            });
+        }
+        if state.borrow().voice.is_some() {
+            let bar = state.borrow().topbar.clone();
+            bar.set_voice_visible(true);
         }
 
         let restore_env = std::env::var("VAANAM_RESTORE").ok();
@@ -3123,7 +4248,7 @@ fn main() -> glib::ExitCode {
                             Some(p) if std::path::Path::new(p).is_dir() => Some(p.as_str()),
                             _ => continue,
                         };
-                        let id = add_tab(&state, &cfg_for_activate, dir, None);
+                        let id = add_tab(&state, dir, None);
                         if i == active {
                             active_id = Some(id);
                         }
@@ -3141,7 +4266,6 @@ fn main() -> glib::ExitCode {
         if !restored {
             add_tab(
                 &state,
-                &cfg_for_activate,
                 opts_for_activate.cwd.as_deref(),
                 opts_for_activate.exec.as_deref(),
             );
@@ -3170,10 +4294,14 @@ fn main() -> glib::ExitCode {
         key.set_propagation_phase(gtk4::PropagationPhase::Capture);
         {
             let st = state.clone();
-            let cfg_key = cfg_for_activate.clone();
             key.connect_key_pressed(move |_controller, keyval, _keycode, mods| {
                 if st.borrow().input_locked.get() {
                     return glib::Propagation::Stop;
+                }
+                if keyval != gdk::Key::Return && keyval != gdk::Key::KP_Enter {
+                    if let Some(t) = active_term(&st) {
+                        t.clear_risk();
+                    }
                 }
                 let jot_entry = st.borrow().focus_jot_entry.clone();
                 if gtk4::prelude::WidgetExt::is_visible(&jot_entry) {
@@ -3185,6 +4313,13 @@ fn main() -> glib::ExitCode {
                 let alt = mods.contains(gdk::ModifierType::ALT_MASK);
                 let cmd = mods.contains(gdk::ModifierType::SUPER_MASK)
                     || mods.contains(gdk::ModifierType::META_MASK);
+
+                // Voice cancel on Esc while listening or thinking.
+                if keyval == gdk::Key::Escape {
+                    if voice_cancel_if_active(&st) {
+                        return glib::Propagation::Stop;
+                    }
+                }
 
                 // Overlay open: Esc closes, everything else goes to the entry.
                 {
@@ -3253,10 +4388,24 @@ fn main() -> glib::ExitCode {
                         return glib::Propagation::Proceed;
                     }
                     if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
-                        let line = {
+                        let (line, term) = {
                             let s = st.borrow();
-                            active_tab(&s).and_then(|t| t.panes.active().ghost().typed())
+                            match active_tab(&s) {
+                                Some(t) => {
+                                    let term = t.panes.active();
+                                    let line = term.ghost().typed();
+                                    (line, Some(term))
+                                }
+                                None => (None, None),
+                            }
                         };
+                        if !cmd {
+                            if let (Some(line), Some(term)) = (&line, &term) {
+                                if !line.is_empty() && term.check_risk(line) {
+                                    return glib::Propagation::Stop;
+                                }
+                            }
+                        }
                         let consumed = ghost_key(&st, "Enter");
                         if !consumed {
                             if let Some(line) = line {
@@ -3286,6 +4435,17 @@ fn main() -> glib::ExitCode {
                         return glib::Propagation::Stop;
                     }
                     return glib::Propagation::Proceed;
+                }
+                if crate::os::is_mac()
+                    && shift
+                    && !ctrl
+                    && !alt
+                    && !cmd
+                    && (keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter)
+                {
+                    if ghost_key(&st, "CtrlEnter") {
+                        return glib::Propagation::Stop;
+                    }
                 }
 
                 // Alt+Arrow pane navigation.
@@ -3324,7 +4484,7 @@ fn main() -> glib::ExitCode {
                 if let Some(id) =
                     keymap::action_for(ctrl, shift_eff, alt, cmd, &key_name, mac, &is_supported)
                 {
-                    run_action(&st, &cfg_key, id, digit, coach::Via::Key);
+                    run_action(&st, id, digit, coach::Via::Key);
                     return glib::Propagation::Stop;
                 }
 
@@ -3504,7 +4664,6 @@ fn main() -> glib::ExitCode {
         // Scripted run: steps executed on a glib timeout after the first frame.
         if let Some(script) = opts_for_activate.script.clone() {
             let st_script = state.clone();
-            let cfg_script = cfg_for_activate.clone();
             let started = Instant::now();
             glib::timeout_add_local(Duration::from_millis(5), move || {
                 let ready = match &st_script.borrow().sky {
@@ -3512,12 +4671,12 @@ fn main() -> glib::ExitCode {
                     None => true,
                 };
                 if ready {
-                    run_script(&script, st_script.clone(), cfg_script.clone());
+                    run_script(&script, st_script.clone());
                     return glib::ControlFlow::Break;
                 }
                 if started.elapsed() >= Duration::from_millis(1500) {
                     eprintln!("vaanam-rs: script starts without a sky frame");
-                    run_script(&script, st_script.clone(), cfg_script.clone());
+                    run_script(&script, st_script.clone());
                     return glib::ControlFlow::Break;
                 }
                 glib::ControlFlow::Continue
@@ -3553,6 +4712,29 @@ fn main() -> glib::ExitCode {
 
         if let Some(s) = &sky {
             s.play_intro();
+        }
+
+        // Config file monitor.
+        {
+            let watch_off = std::env::var("VAANAM_CONFIG_WATCH")
+                .map(|v| v == "off")
+                .unwrap_or(false);
+            if !watch_off {
+                let dir = config_dir_path();
+                let _ = std::fs::create_dir_all(&dir);
+                let path = dir.join("config.json");
+                let file = gio::File::for_path(&path);
+                match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+                    Ok(mon) => {
+                        let st = state.clone();
+                        mon.connect_changed(move |_m, _f, _o, _e| {
+                            schedule_config_reload(&st);
+                        });
+                        state.borrow_mut().config_monitor = Some(mon);
+                    }
+                    Err(e) => eprintln!("vaanam-rs: config monitor: {}", e),
+                }
+            }
         }
 
         // First-run hint.

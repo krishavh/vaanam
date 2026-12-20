@@ -61,7 +61,7 @@ SHORTCUTS = (
              "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter takes it."),
     Shortcut("resolve", "Type-ahead and plain English",
              "Take the command for your words",
-             "Ctrl+Enter", "",
+             "Ctrl+Enter", "Shift+Enter or Ctrl+Enter",
              "Nothing runs until you press Enter."),
     Shortcut("copy", "Copy, find, zoom", "Copy",
              "Ctrl+Shift+C", "Cmd+C or Ctrl+Shift+C", ""),

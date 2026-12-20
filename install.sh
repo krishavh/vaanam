@@ -37,6 +37,7 @@ Usage: $0 [--link | --uninstall] [--no-router]
   (no arguments)   install Vaanam into ~/.local (self-contained copy)
   --link           developer mode: launcher points at the source folder
   --no-router      do not install the on-device router model
+  --no-import      do not take over settings from your current terminal
   --rust           also install the Rust window as a second app (vaanam-rs)
   --rust --dry-run print the Rust install steps without changing anything
   --uninstall      remove the installed launcher, icon, desktop entry, package
@@ -211,6 +212,14 @@ install_router() {
     echo "router: binary $bsize, model $msize in $DATA_DIR"
 }
 
+config_path() {
+    if [ -n "${VAANAM_CONFIG_DIR:-}" ]; then
+        printf '%s/config.json' "$VAANAM_CONFIG_DIR"
+    else
+        printf '%s/vaanam/config.json' "${XDG_CONFIG_HOME:-$HOME/.config}"
+    fi
+}
+
 install_rust() {
     local dry="${1:-0}"
     if [ ! -x "$RUST_BIN_SRC" ]; then
@@ -226,6 +235,9 @@ install_rust() {
             echo "would: install router helper and model into $DATA_DIR"
         fi
         echo "would: run $RUST_BIN_DST --version"
+        if [ "${NO_IMPORT:-0}" -eq 0 ]; then
+            echo "would: run $RUST_BIN_DST --import-terminals"
+        fi
         return 0
     fi
 
@@ -277,7 +289,18 @@ EOF
     local ver
     ver="$("$RUST_BIN_DST" --version 2>&1 || true)"
     echo "ok version: $ver"
+    if [ "${NO_IMPORT:-0}" -eq 0 ]; then
+        local imp_out=""
+        imp_out="$("$RUST_BIN_DST" --import-terminals 2>&1 || true)"
+        if [ -n "$imp_out" ]; then
+            echo "your terminal settings:"
+            printf '%s\n' "$imp_out" | sed 's/^/  /'
+        else
+            echo "your terminal settings: nothing taken over"
+        fi
+    fi
     echo "installed: vaanam-rs (Rust window). Start it with: vaanam-rs"
+    echo "change them any time in $(config_path); the window reloads the file"
 }
 
 do_rust() {
@@ -399,6 +422,7 @@ do_uninstall() {
 }
 
 NO_ROUTER=0
+NO_IMPORT=0
 MODE="install"
 PURGE=0
 DRY_RUN=0
@@ -406,6 +430,9 @@ for arg in "$@"; do
     case "$arg" in
         --no-router)
             NO_ROUTER=1
+            ;;
+        --no-import)
+            NO_IMPORT=1
             ;;
         --link)
             MODE="link"

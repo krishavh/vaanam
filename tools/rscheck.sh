@@ -80,6 +80,41 @@ if R "$B" --self-test | grep -q "^MODEL on"; then o=$(R "$B" --nl "what is eatin
 o=$(VAANAM_TEST_OS=macos R "$B" --nl "who is using port 8080"); chk mac-nl "$o" "lsof -nP -iTCP:8080"
 o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;panes?;combo:Cmd+Shift+D;panes?;combo:Cmd+];panes?;combo:Alt+Right;quit")
 chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> none"
+# top bar, risk gate, command-line doors (2026-12-20)
+o=$(R "$B" --theme aurora --script "wait:1200;topbar?;act:next-sky;wait:300;topbar?;act:zen;wait:300;topbar?;act:zen;wait:300;topbar?;state;quit")
+chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=ssh,voice,palette,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
+# `git reset --hard` outside a repository is harmless if the gate ever fails. The `touch` after `||` shows whether the line ran (no `;` in a script step).
+o=$(R "$B" --theme aurora --script "wait:1500;keys:git reset --hard || touch risk-ran.txt;wait:500;press:Enter;wait:600;risk?;toast?;quit")
+chk risk-hold "$o" "RISK held=1 last=git-destroy"; chk risk-toast "$o" "ENTER AGAIN TO RUN"
+if [ -e "$T/risk-ran.txt" ]; then f=$((f+1)); echo "FAIL risk-held-line-ran: the held line ran after ONE Enter"; else p=$((p+1)); fi
+o=$(R "$B" --theme aurora --script "wait:1500;keys:git reset --hard || touch risk-ran.txt;wait:500;press:Enter;wait:500;press:Enter;wait:900;risk?;keys:echo fine;wait:300;press:Enter;wait:400;risk?;quit")
+if [ -e "$T/risk-ran.txt" ]; then p=$((p+1)); else f=$((f+1)); echo "FAIL risk-second-enter: the line did not run after the second Enter"; fi
+nochk risk-plain "$o" "RISK held=2"; rm -f "$T/risk-ran.txt"
+mkdir -p "$T/.config/kitty"; printf 'font_family Fira Code\nfont_size 14.0\nscrollback_lines 20000\n' > "$T/.config/kitty/kitty.conf"
+o=$(R "$B" --discover); chk discover "$o" "kitty"; chk discover-font "$o" "Fira Code"
+o=$(R "$B" --import-terminals); chk import "$o" "set font = Fira Code (from kitty)"; o=$(R "$B" --import-terminals); chk import-again "$o" "kept font"
+rm -f "$T/config.json" "$T/config.json.bak"; rm -rf "$T/.config/kitty"
+o=$(R "$B" --decide-run "rm -rf /"); chk decide-run "$o" "confirm rm-root"; o=$(R "$B" --decide-run "ls -la"); chk decide-allow "$o" "^allow"
+o=$(R "$B" --decide '{"kind":"paste","text":"a\nb\n","at_prompt":true}'); chk decide-json "$o" '"rule":"paste-multiline"'
+# live config reload: the file changes while the window is open
+rm -f "$T/config.json"
+( sleep 3; printf '{"font_scale": 1.3, "scrollback": 4242, "cursor_shape": "block"}\n' > "$T/config.json.new"; mv "$T/config.json.new" "$T/config.json" ) &
+o=$(R "$B" --theme aurora --script "wait:1200;cfg?;wait:3600;cfg?;toast?;quit"); wait
+chk reload "$o" "scale=1.30 scrollback=4242 cursor=block"; chk reload-count "$o" "reloads=1"; chk reload-toast "$o" "CONFIG RELOADED"
+( sleep 3; printf '{"font_scale": 1.9, bad' > "$T/config.json" ) &
+o=$(R "$B" --theme aurora --script "wait:1200;cfg?;wait:3600;cfg?;toast?;quit"); wait
+chk reload-bad-kept "$o" "scale=1.30 scrollback=4242"; chk reload-bad-toast "$o" "CONFIG NOT VALID"; nochk reload-bad "$o" "scale=1.90"
+rm -f "$T/config.json"
+# voice without a microphone: the `say:` step gives the sentence straight to the intent rules
+o=$(R "$B" --theme aurora --script "wait:1200;voice?;say:split right;wait:500;panes?;say:new tab;wait:400;state;say:switch to ember;wait:400;state;voice?;quit")
+chk voice-state "$o" "VOICE enabled=true"; chk voice-split "$o" "PANES n=2"; chk voice-tab "$o" "STATE tabs=2"; chk voice-theme "$o" "theme=ember"; chk voice-last "$o" 'last=switch to ember'
+o=$(R "$B" --theme aurora --script "wait:1500;say:who is using port 8080;wait:900;ghost;risk?;quit")
+chk voice-nl-typed "$o" "typed=sudo ss -ltnp"; chk voice-no-enter "$o" "RISK held=0"
+o=$(R "$B" --theme aurora --script "wait:1200;say:;wait:300;toast?;say:please sing a song about turnips;wait:600;toast?;quit"); chk voice-nothing "$o" "I HEARD NOTHING"
+# voice cancel with a fake recorder (`sleep`), so the check never opens the microphone
+printf '{"voice": {"record_command": "sleep 30"}}\n' > "$T/config.json"
+o=$(R "$B" --theme aurora --script "wait:1200;act:voice;wait:900;voice?;press:Esc;wait:500;voice?;quit"); rm -f "$T/config.json"
+chk voice-listening "$o" "state=listening"; chk voice-esc-cancel "$o" "state=idle"
 echo "RESULT rscheck: $p passed, $f failed"
 rm -rf "$T"
 [ "$f" -eq 0 ]

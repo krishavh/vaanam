@@ -158,7 +158,7 @@
    "group": "Type-ahead and plain English",
    "label": "Take the command for your words",
    "keys": "Ctrl+Enter",
-   "mac_keys": "",
+   "mac_keys": "Shift+Enter or Ctrl+Enter",
    "note": "Nothing runs until you press Enter."
   },
   {

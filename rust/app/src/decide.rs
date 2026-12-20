@@ -606,7 +606,6 @@ fn short_flags(args: &[String]) -> String {
 // ---------------------------------------------------------------------------
 // decide_run
 
-#[allow(dead_code)]
 pub fn decide_run(line: &str, cwd: &str, home: &str, remote: bool) -> Decision {
     let mut candidates: Vec<Decision> = Vec::new();
 
@@ -1420,7 +1419,6 @@ pub fn decide_close(programs: &[&str]) -> Decision {
 // ---------------------------------------------------------------------------
 // confirm_text
 
-#[allow(dead_code)]
 pub fn confirm_text(d: &Decision) -> String {
     if d.verdict != Verdict::Confirm {
         return String::new();
@@ -1457,7 +1455,6 @@ fn err_json(msg: &str) -> String {
     serde_json::json!({ "error": msg }).to_string()
 }
 
-#[allow(dead_code)]
 pub fn decide_json(input: &str) -> String {
     let v: Value = match serde_json::from_str(input) {
         Ok(v) => v,

@@ -22,6 +22,7 @@ pub struct Config {
     pub reactive: bool,
     pub hud: bool,
     pub confirm_close: bool,
+    pub confirm_risky: bool,
     pub scrollback: i64,
     pub shell: Option<String>,
     pub cursor_shape: String,
@@ -34,6 +35,7 @@ pub struct Config {
     pub ssh_command: String,
     pub restore_session: bool,
     pub coach: bool,
+    pub voice: crate::voice::VoiceConfig,
 }
 
 #[derive(Clone)]
@@ -89,6 +91,7 @@ impl Default for Config {
             reactive: true,
             hud: true,
             confirm_close: true,
+            confirm_risky: true,
             scrollback: 10000,
             shell: None,
             cursor_shape: "ibeam".to_string(),
@@ -101,6 +104,7 @@ impl Default for Config {
             ssh_command: "ssh".to_string(),
             restore_session: true,
             coach: true,
+            voice: crate::voice::VoiceConfig::defaults(crate::os::is_mac()),
         }
     }
 }
@@ -230,6 +234,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "confirm_close") {
         cfg.confirm_close = v;
     }
+    if let Some(v) = get_bool(m, "confirm_risky") {
+        cfg.confirm_risky = v;
+    }
     if let Some(v) = get_int(m, "scrollback") {
         cfg.scrollback = v.max(0).min(1_000_000);
     }
@@ -305,6 +312,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "coach") {
         cfg.coach = v;
+    }
+    if let Some(v) = m.get("voice") {
+        cfg.voice = crate::voice::VoiceConfig::from_json(v, crate::os::is_mac());
     }
 }
 
@@ -438,6 +448,20 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"confirm_close":"no"}"#);
         let c = load_from(&d);
         assert!(c.confirm_close);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn confirm_risky_parse() {
+        let d = tmp_dir("risky");
+        let c = load_from(&d);
+        assert!(c.confirm_risky);
+        let _ = fs::write(d.join("config.json"), r#"{"confirm_risky":false}"#);
+        let c = load_from(&d);
+        assert!(!c.confirm_risky);
+        let _ = fs::write(d.join("config.json"), r#"{"confirm_risky":"no"}"#);
+        let c = load_from(&d);
+        assert!(c.confirm_risky);
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -629,6 +653,24 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"coach":"no"}"#);
         let c = load_from(&d);
         assert!(c.coach);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn voice_default_and_parse() {
+        let d = tmp_dir("voice");
+        let c = load_from(&d);
+        assert!(c.voice.enabled);
+        assert!(c.voice.speak);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"voice":{"enabled":false,"speak":false,"language":"de","max_seconds":5}}"#,
+        );
+        let c = load_from(&d);
+        assert!(!c.voice.enabled);
+        assert!(!c.voice.speak);
+        assert_eq!(c.voice.language, "de");
+        assert_eq!(c.voice.max_seconds, 5);
         let _ = fs::remove_dir_all(&d);
     }
 

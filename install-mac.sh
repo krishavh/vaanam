@@ -23,6 +23,7 @@ ROUTER_MODELS_DIR="$DATA_DIR/models"
 ROUTER_MODEL_DIR="$ROUTER_MODELS_DIR/router"
 
 NO_ROUTER=0
+NO_IMPORT=0
 MODE="install"
 PURGE=0
 CHECK_ONLY=0
@@ -37,6 +38,7 @@ Usage: $0 [--check] [--python] [--with-router] [--uninstall [--purge]]
   --check          only report what would be done, change nothing
   --python         install the old Python app instead (GTK 3; its sky does not draw on macOS)
   --with-router    also build and install the on-device router helper and model
+  --no-import      do not take over settings from your current terminal
   --uninstall      remove the launcher, the app bundle, the Python package copy and router files
   --uninstall --purge   also delete ~/.local/share/vaanam
 EOF
@@ -417,6 +419,8 @@ install_rs_bundle() {
     <true/>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Vaanam records a voice command when you activate the microphone.</string>
 $icon_key
 </dict>
 </plist>
@@ -451,6 +455,21 @@ EOF
     esac
 }
 
+import_terminals() {
+    if [ "$NO_IMPORT" -eq 1 ]; then
+        return 0
+    fi
+    local bin="$APP_BUNDLE/Contents/MacOS/Vaanam"
+    local out=""
+    out="$("$bin" --import-terminals 2>&1 || true)"
+    if [ -n "$out" ]; then
+        echo "your terminal settings:"
+        printf '%s\n' "$out" | sed 's/^/  /'
+    else
+        echo "your terminal settings: nothing taken over"
+    fi
+}
+
 self_check_rs() {
     local bin="$APP_BUNDLE/Contents/MacOS/Vaanam"
     if [ ! -x "$bin" ]; then
@@ -465,6 +484,14 @@ self_check_rs() {
     fi
 }
 
+config_path() {
+    if [ -n "${VAANAM_CONFIG_DIR:-}" ]; then
+        printf '%s/config.json' "$VAANAM_CONFIG_DIR"
+    else
+        printf '%s/vaanam/config.json' "${XDG_CONFIG_HOME:-$HOME/.config}"
+    fi
+}
+
 final_lines_rs() {
     echo
     echo "Start Vaanam with:"
@@ -473,6 +500,7 @@ final_lines_rs() {
     echo
     echo "App bundle: $APP_BUNDLE"
     echo "Rust window: tabs, sky, type-ahead. Not yet: side panel, splits, plain English, focus mode."
+    echo "change them any time in $(config_path); the window reloads the file"
 }
 
 do_check_rs() {
@@ -488,6 +516,9 @@ do_check_rs() {
     echo "check: would build rust/app with $CARGO_BIN"
     echo "check: would create $APP_BUNDLE"
     echo "check: would write launcher $LAUNCHER"
+    if [ "$NO_IMPORT" -eq 0 ]; then
+        echo "check: would run $APP_BUNDLE/Contents/MacOS/Vaanam --import-terminals"
+    fi
 }
 
 # --- Step 8: self-check ---
@@ -574,6 +605,9 @@ for arg in "$@"; do
         --no-router)
             NO_ROUTER=1
             ;;
+        --no-import)
+            NO_IMPORT=1
+            ;;
         --python)
             PYTHON_MODE=1
             ;;
@@ -638,6 +672,7 @@ step_ok "cargo at $CARGO_BIN"
 build_rs
 install_rs_bundle
 write_rs_launcher
+import_terminals
 if [ "$WITH_ROUTER" -eq 1 ]; then
     install_router
 fi

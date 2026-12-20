@@ -1,0 +1,389 @@
+//! Top bar for the Rust window: sky label and round action buttons.
+//! Ports the right side of vaanam/topbar.py; tabs and window buttons stay in main.rs.
+
+use std::cell::{Cell, RefCell};
+use std::f64::consts::{PI, TAU};
+use std::rc::Rc;
+
+use gtk4::prelude::*;
+use gtk4::{self, cairo, Align, CssProvider, DrawingArea, EventControllerMotion, GestureClick, Label, Orientation};
+
+use crate::themes::Theme;
+
+const BTN_R: f64 = 15.0;
+
+struct Button {
+    id: &'static str,
+    area: DrawingArea,
+}
+
+pub struct TopBar {
+    root: gtk4::Box,
+    left: gtk4::Box,
+    label: Label,
+    buttons: Vec<Button>,
+    accent: Rc<Cell<[f64; 3]>>,
+    action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
+    provider: CssProvider,
+}
+
+impl TopBar {
+    pub fn new(theme: &'static Theme) -> Rc<TopBar> {
+        let accent = Rc::new(Cell::new(hex_rgb(theme.accent)));
+        let action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
+
+        let provider = CssProvider::new();
+        let _ = provider.load_from_string(&build_css(theme));
+        if let Some(display) = gtk4::gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &provider,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
+
+        let root = gtk4::Box::new(Orientation::Horizontal, 0);
+        root.add_css_class("vaanam-topbar");
+        root.set_hexpand(true);
+        root.set_vexpand(false);
+
+        let left = gtk4::Box::new(Orientation::Horizontal, 0);
+        left.set_valign(Align::Center);
+
+        let spacer = gtk4::Box::new(Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+
+        let label = Label::new(Some(&spaced_label(theme.name)));
+        label.add_css_class("topbar-sky");
+        label.set_valign(Align::Center);
+
+        let buttons_box = gtk4::Box::new(Orientation::Horizontal, 0);
+        buttons_box.set_valign(Align::Center);
+
+        let mut buttons = Vec::new();
+        for id in button_ids(true) {
+            let area = DrawingArea::new();
+            area.set_content_width(30);
+            area.set_content_height(30);
+            area.add_css_class("topbar-btn");
+            area.set_valign(Align::Center);
+            area.set_cursor_from_name(Some("pointer"));
+            area.set_tooltip_text(Some(&tooltip_for(id, crate::os::is_mac())));
+
+            let hovered = Rc::new(Cell::new(false));
+            let hovered_draw = hovered.clone();
+            let accent_draw = accent.clone();
+            area.set_draw_func(move |_area, cr, w, h| {
+                draw_button(cr, w, h, id, &hovered_draw, &accent_draw);
+            });
+
+            let motion = EventControllerMotion::new();
+            let hovered_enter = hovered.clone();
+            let area_enter = area.clone();
+            motion.connect_enter(move |_c, _x, _y| {
+                hovered_enter.set(true);
+                area_enter.queue_draw();
+            });
+            let hovered_leave = hovered.clone();
+            let area_leave = area.clone();
+            motion.connect_leave(move |_c| {
+                hovered_leave.set(false);
+                area_leave.queue_draw();
+            });
+            area.add_controller(motion);
+
+            let click = GestureClick::new();
+            click.set_button(1);
+            let action_click = action.clone();
+            click.connect_released(move |_g, _n, _x, _y| {
+                fire_action(&action_click, id);
+            });
+            area.add_controller(click);
+
+            buttons_box.append(&area);
+            buttons.push(Button { id, area });
+        }
+
+        root.append(&left);
+        root.append(&spacer);
+        root.append(&label);
+        root.append(&buttons_box);
+
+        let bar = Rc::new(TopBar {
+            root,
+            left,
+            label,
+            buttons,
+            accent,
+            action,
+            provider,
+        });
+        bar.set_voice_visible(false);
+        bar
+    }
+
+    pub fn widget(&self) -> gtk4::Box {
+        self.root.clone()
+    }
+
+    pub fn set_left(&self, w: &impl IsA<gtk4::Widget>) {
+        self.left.append(w);
+    }
+
+    pub fn connect_action<F: Fn(&str) + 'static>(&self, f: F) {
+        let cb: Rc<dyn Fn(&str)> = Rc::new(f);
+        *self.action.borrow_mut() = Some(cb);
+    }
+
+    pub fn set_theme(&self, theme: &'static Theme) {
+        self.accent.set(hex_rgb(theme.accent));
+        self.label.set_text(&spaced_label(theme.name));
+        let _ = self.provider.load_from_string(&build_css(theme));
+        for b in &self.buttons {
+            b.area.queue_draw();
+        }
+    }
+
+    pub fn set_voice_visible(&self, on: bool) {
+        for b in &self.buttons {
+            if b.id == "voice" {
+                b.area.set_visible(on);
+            }
+        }
+    }
+
+    pub fn state_line(&self) -> String {
+        let shown = gtk4::prelude::WidgetExt::is_visible(&self.root);
+        let sky = self.label.text().to_string();
+        let mut ids = Vec::new();
+        for b in &self.buttons {
+            if gtk4::prelude::WidgetExt::is_visible(&b.area) {
+                ids.push(b.id);
+            }
+        }
+        format!(
+            "TOPBAR shown={} sky=\"{}\" buttons={}",
+            shown,
+            sky,
+            ids.join(",")
+        )
+    }
+}
+
+fn fire_action(action: &Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>, id: &str) {
+    let cb = action.borrow().clone();
+    if let Some(f) = cb {
+        f(id);
+    }
+}
+
+fn draw_button(
+    cr: &cairo::Context,
+    w: i32,
+    h: i32,
+    id: &str,
+    hovered: &Rc<Cell<bool>>,
+    accent: &Rc<Cell<[f64; 3]>>,
+) {
+    let cx = w as f64 / 2.0;
+    let cy = h as f64 / 2.0;
+    let is_hover = hovered.get();
+
+    if is_hover {
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+        let _ = cr.arc(cx, cy, BTN_R, 0.0, TAU);
+        let _ = cr.fill();
+    }
+
+    let (col, alpha) = if is_hover {
+        (accent.get(), 0.95)
+    } else {
+        ([1.0, 1.0, 1.0], 0.62)
+    };
+    cr.set_source_rgba(col[0], col[1], col[2], alpha);
+    cr.set_line_width(1.6);
+    cr.set_line_cap(cairo::LineCap::Round);
+    cr.set_line_join(cairo::LineJoin::Round);
+
+    match id {
+        "ssh" => {
+            cr.set_line_width(1.5);
+            let _ = cr.move_to(cx - 7.0, cy - 2.5);
+            let _ = cr.line_to(cx + 7.0, cy - 2.5);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx + 7.0, cy - 2.5);
+            let _ = cr.line_to(cx + 3.5, cy - 5.0);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx + 7.0, cy - 2.5);
+            let _ = cr.line_to(cx + 3.5, cy + 0.0);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx + 7.0, cy + 2.5);
+            let _ = cr.line_to(cx - 7.0, cy + 2.5);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 7.0, cy + 2.5);
+            let _ = cr.line_to(cx - 3.5, cy + 0.0);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 7.0, cy + 2.5);
+            let _ = cr.line_to(cx - 3.5, cy + 5.0);
+            let _ = cr.stroke();
+        }
+        "voice" => {
+            cr.set_line_width(1.5);
+            let _ = cr.new_sub_path();
+            let _ = cr.arc(cx, cy - 4.0, 2.5, PI, 0.0);
+            let _ = cr.line_to(cx + 2.5, cy + 1.5);
+            let _ = cr.arc(cx, cy + 1.5, 2.5, 0.0, PI);
+            let _ = cr.close_path();
+            let _ = cr.stroke();
+            let _ = cr.new_sub_path();
+            let _ = cr.arc(cx, cy + 1.5, 5.5, 0.0, PI);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx, cy + 7.0);
+            let _ = cr.line_to(cx, cy + 10.0);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 3.0, cy + 10.0);
+            let _ = cr.line_to(cx + 3.0, cy + 10.0);
+            let _ = cr.stroke();
+        }
+        "palette" => {
+            let _ = cr.arc(cx - 1.5, cy - 1.5, 5.0, 0.0, TAU);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx + 2.2, cy + 2.2);
+            let _ = cr.line_to(cx + 6.0, cy + 6.0);
+            let _ = cr.stroke();
+            let _ = cr.arc(cx - 1.5, cy - 1.5, 1.4, 0.0, TAU);
+            let _ = cr.fill();
+        }
+        "next-sky" => {
+            let _ = cr.arc(cx, cy, 6.5, 0.0, TAU);
+            let _ = cr.stroke();
+            let _ = cr.arc(cx, cy, 6.5, PI / 2.0, 3.0 * PI / 2.0);
+            let _ = cr.close_path();
+            let _ = cr.fill();
+        }
+        "toggle-hud" => {
+            let _ = cr.rectangle(cx - 6.5, cy - 5.5, 13.0, 11.0);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx + 1.5, cy - 5.5);
+            let _ = cr.line_to(cx + 1.5, cy + 5.5);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 4.5, cy + 2.0);
+            let _ = cr.line_to(cx - 1.5, cy + 2.0);
+            let _ = cr.move_to(cx - 4.5, cy - 1.0);
+            let _ = cr.line_to(cx - 1.5, cy - 1.0);
+            let _ = cr.stroke();
+        }
+        _ => {}
+    }
+}
+
+fn build_css(theme: &Theme) -> String {
+    let fg = hex_rgb(theme.fg);
+    let r = (fg[0] * 255.0).round() as i32;
+    let g = (fg[1] * 255.0).round() as i32;
+    let b = (fg[2] * 255.0).round() as i32;
+    format!(
+        ".vaanam-topbar {{ min-height: 44px; margin-bottom: 6px; }}\n\
+         .topbar-sky {{ color: rgba({}, {}, {}, 0.45); font-size: 8.5pt; margin-left: 10px; margin-right: 10px; }}\n\
+         .topbar-btn {{ min-width: 30px; min-height: 30px; margin-left: 3px; margin-right: 3px; }}\n",
+        r, g, b
+    )
+}
+
+pub fn spaced_label(name: &str) -> String {
+    let mut out = String::new();
+    for (i, ch) in name.chars().enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        for up in ch.to_uppercase() {
+            out.push(up);
+        }
+    }
+    out
+}
+
+pub fn button_ids(voice: bool) -> Vec<&'static str> {
+    if voice {
+        vec!["ssh", "voice", "palette", "next-sky", "toggle-hud"]
+    } else {
+        vec!["ssh", "palette", "next-sky", "toggle-hud"]
+    }
+}
+
+pub fn tooltip_for(id: &str, mac: bool) -> String {
+    let label = match id {
+        "ssh" => "ssh hosts",
+        "voice" => "Voice",
+        "palette" => "Everything",
+        "next-sky" => "Next sky",
+        "toggle-hud" => "Side panel",
+        _ => return String::new(),
+    };
+    let key = crate::keymap::pretty(&crate::keymap::first_key(id, mac), mac);
+    if key.is_empty() {
+        label.to_string()
+    } else {
+        format!("{}  {}", label, key)
+    }
+}
+
+pub fn hex_rgb(hex: &str) -> [f64; 3] {
+    let s = hex.strip_prefix('#').unwrap_or(hex);
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return [0.36, 1.0, 0.78];
+    }
+    let v = match u32::from_str_radix(s, 16) {
+        Ok(v) => v,
+        Err(_) => return [0.36, 1.0, 0.78],
+    };
+    [
+        ((v >> 16) & 0xFF) as f64 / 255.0,
+        ((v >> 8) & 0xFF) as f64 / 255.0,
+        (v & 0xFF) as f64 / 255.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spaced_label_works() {
+        assert_eq!(spaced_label("ember"), "E M B E R");
+        assert_eq!(spaced_label(""), "");
+        assert_eq!(spaced_label("ab"), "A B");
+    }
+
+    #[test]
+    fn button_ids_match() {
+        assert_eq!(
+            button_ids(false),
+            vec!["ssh", "palette", "next-sky", "toggle-hud"]
+        );
+        assert_eq!(
+            button_ids(true),
+            vec!["ssh", "voice", "palette", "next-sky", "toggle-hud"]
+        );
+    }
+
+    #[test]
+    fn hex_rgb_parses() {
+        let c = hex_rgb("#ffa24a");
+        assert!((c[0] - 1.0).abs() < 1e-9);
+        assert!((c[1] - 162.0 / 255.0).abs() < 1e-9);
+        assert!((c[2] - 74.0 / 255.0).abs() < 1e-9);
+        let d = hex_rgb("ffa24a");
+        assert!((d[0] - c[0]).abs() < 1e-9);
+        assert!((d[1] - c[1]).abs() < 1e-9);
+        assert!((d[2] - c[2]).abs() < 1e-9);
+        assert_eq!(hex_rgb("zzz"), [0.36, 1.0, 0.78]);
+        assert_eq!(hex_rgb("#12"), [0.36, 1.0, 0.78]);
+    }
+
+    #[test]
+    fn tooltips() {
+        assert!(tooltip_for("next-sky", false).starts_with("Next sky"));
+        assert_eq!(tooltip_for("nope", false), "");
+    }
+}

@@ -9,7 +9,6 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Map, Value};
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Found {
     pub source: String,
@@ -21,6 +20,7 @@ pub struct Found {
     pub cursor_blink: Option<bool>,
     pub shell: Option<String>,
     pub opacity: Option<f64>,
+    pub installed_only: bool,
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -167,6 +167,120 @@ fn clean_toml_value(v: &str) -> String {
         out.push(ch);
     }
     out.trim().to_string()
+}
+
+const GSETTINGS_FONT_CMD: &str =
+    "gsettings get org.gnome.desktop.interface monospace-font-name";
+
+pub fn parse_gsettings_font(text: &str) -> Found {
+    let mut f = Found {
+        source: "GNOME system font".to_string(),
+        path: GSETTINGS_FONT_CMD.to_string(),
+        ..Default::default()
+    };
+    let (fam, size) = parse_font_with_size(text);
+    f.font = fam;
+    f.font_size = size;
+    f
+}
+
+pub fn gnome_with_system_font(
+    dconf_text: &str,
+    _gsettings_text: &str,
+    has_gnome_terminal: bool,
+) -> Option<Found> {
+    let empty = dconf_text.trim().is_empty();
+    if empty && !has_gnome_terminal {
+        return None;
+    }
+    Some(parse_gnome(dconf_text))
+}
+
+fn ini_has_any_key(text: &str) -> bool {
+    parse_ini(text).iter().any(|(_, m)| !m.is_empty())
+}
+
+fn ptyxis_present(dump: Option<&str>, has_program: bool) -> bool {
+    let has_key = dump.map(ini_has_any_key).unwrap_or(false);
+    has_key || has_program
+}
+
+pub fn is_real_home(home: &Path, env_home: Option<&str>) -> bool {
+    let env_home = match env_home {
+        Some(h) if !h.is_empty() => h,
+        _ => return false,
+    };
+    match (fs::canonicalize(home), fs::canonicalize(env_home)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
+}
+
+pub fn parse_ptyxis(text: &str) -> Found {
+    let mut f = Found {
+        source: "Ptyxis".to_string(),
+        ..Default::default()
+    };
+    let sections = parse_ini(text);
+    let top = sections.iter().find(|(n, _)| n == "/");
+    if let Some((_, m)) = top {
+        if let Some(v) = m.get("cursor-shape") {
+            f.cursor_shape = map_cursor_shape(v);
+        }
+        if let Some(v) = m.get("cursor-blink-mode") {
+            f.cursor_blink = map_blink_mode(v);
+        }
+        let use_sys = m
+            .get("use-system-font")
+            .map(|s| !s.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        if !use_sys {
+            if let Some(font) = m.get("font-name") {
+                let (fam, size) = parse_font_with_size(font);
+                f.font = fam;
+                f.font_size = size;
+            }
+        }
+    }
+    let default_uuid = top.and_then(|(_, m)| m.get("default-profile-uuid")).cloned();
+    let profile = if let Some(uuid) = default_uuid {
+        sections
+            .iter()
+            .find(|(n, _)| n == &format!("Profiles/{}", uuid))
+            .or_else(|| sections.iter().find(|(n, _)| n.starts_with("Profiles/")))
+    } else {
+        sections.iter().find(|(n, _)| n.starts_with("Profiles/"))
+    };
+    if let Some((_, m)) = profile {
+        if let Some(v) = m.get("limit-scrollback") {
+            if v.eq_ignore_ascii_case("false") {
+                f.scrollback = Some(1_000_000);
+            }
+        }
+        if f.scrollback.is_none() {
+            if let Some(v) = m.get("scrollback-lines") {
+                f.scrollback = parse_i64_opt(v);
+            }
+        }
+        if let Some(v) = m.get("opacity") {
+            f.opacity = parse_f64_opt(v).map(|x| x.clamp(0.0, 1.0));
+        }
+    }
+    f
+}
+
+fn has_program(name: &str) -> bool {
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(':') {
+            if dir.is_empty() {
+                continue;
+            }
+            if Path::new(dir).join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn parse_gnome(text: &str) -> Found {
@@ -732,7 +846,12 @@ fn push_if_any(out: &mut Vec<Found>, mut f: Found, path: String) {
     }
 }
 
-#[allow(dead_code)]
+fn push_installed_only(out: &mut Vec<Found>, mut f: Found, path: String) {
+    f.path = path;
+    f.installed_only = true;
+    out.push(f);
+}
+
 pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
     let mut out: Vec<Found> = Vec::new();
     let timeout = Duration::from_secs(2);
@@ -811,32 +930,81 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
             );
         }
         // Terminal.app
-        if let Some(name) = run_cmd_timeout(
-            "defaults",
-            &["read", "com.apple.Terminal", "Default Window Settings"],
-            timeout,
-        ) {
-            let name = name.trim().to_string();
-            if !name.is_empty() {
-                out.push(Found {
-                    source: "Terminal.app".to_string(),
-                    path: format!("profile {}", name),
-                    ..Default::default()
-                });
+        let real_home = is_real_home(home, std::env::var("HOME").ok().as_deref());
+        if real_home {
+            if let Some(name) = run_cmd_timeout(
+                "defaults",
+                &["read", "com.apple.Terminal", "Default Window Settings"],
+                timeout,
+            ) {
+                let name = name.trim().to_string();
+                if !name.is_empty() {
+                    out.push(Found {
+                        source: "Terminal.app".to_string(),
+                        path: format!("profile {}", name),
+                        installed_only: true,
+                        ..Default::default()
+                    });
+                }
             }
         }
     } else {
+        // Session commands answer for the logged-in session, not for an arbitrary home.
+        let real_home = is_real_home(home, std::env::var("HOME").ok().as_deref());
+        // GNOME system font
+        let gsettings_text = if real_home {
+            run_cmd_timeout(
+                "gsettings",
+                &[
+                    "get",
+                    "org.gnome.desktop.interface",
+                    "monospace-font-name",
+                ],
+                timeout,
+            )
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        let sys_font = parse_gsettings_font(&gsettings_text);
         // GNOME Terminal
-        if let Some(t) = run_cmd_timeout(
-            "dconf",
-            &["dump", "/org/gnome/terminal/legacy/profiles:/"],
-            timeout,
+        let dconf_text = if real_home {
+            run_cmd_timeout(
+                "dconf",
+                &["dump", "/org/gnome/terminal/legacy/profiles:/"],
+                timeout,
+            )
+            .unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if let Some(f) = gnome_with_system_font(
+            &dconf_text,
+            &gsettings_text,
+            has_program("gnome-terminal"),
         ) {
-            push_if_any(
-                &mut out,
-                parse_gnome(&t),
-                "dconf /org/gnome/terminal/legacy/profiles:/".to_string(),
-            );
+            let path = "dconf /org/gnome/terminal/legacy/profiles:/".to_string();
+            if has_any_value(&f) {
+                push_if_any(&mut out, f, path);
+            } else {
+                push_installed_only(&mut out, f, path);
+            }
+        }
+        // Ptyxis
+        let ptyxis_dump = if real_home {
+            run_cmd_timeout("dconf", &["dump", "/org/gnome/Ptyxis/"], timeout)
+        } else {
+            None
+        };
+        if ptyxis_present(ptyxis_dump.as_deref(), has_program("ptyxis")) {
+            let t = ptyxis_dump.unwrap_or_default();
+            let f = parse_ptyxis(&t);
+            let path = "dconf /org/gnome/Ptyxis/".to_string();
+            if has_any_value(&f) {
+                push_if_any(&mut out, f, path);
+            } else {
+                push_installed_only(&mut out, f, path);
+            }
         }
         // Ghostty
         let ghostty = home.join(".config/ghostty/config");
@@ -909,6 +1077,12 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
                 wez_cfg.to_string_lossy().to_string(),
             );
         }
+        // GNOME system font (last before login shell)
+        push_if_any(
+            &mut out,
+            sys_font,
+            GSETTINGS_FONT_CMD.to_string(),
+        );
     }
 
     // login shell
@@ -926,10 +1100,12 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
     out
 }
 
-#[allow(dead_code)]
 pub fn merge(found: &[Found]) -> Found {
     let mut m = Found::default();
     for f in found {
+        if f.installed_only {
+            continue;
+        }
         if m.source.is_empty() && has_any_value(f) {
             m.source = f.source.clone();
             m.path = f.path.clone();
@@ -959,7 +1135,6 @@ pub fn merge(found: &[Found]) -> Found {
     m
 }
 
-#[allow(dead_code)]
 pub fn to_config_patch(f: &Found) -> Value {
     let mut map = Map::new();
     if let Some(font) = &f.font {
@@ -990,7 +1165,6 @@ pub fn to_config_patch(f: &Found) -> Value {
     Value::Object(map)
 }
 
-#[allow(dead_code)]
 pub fn apply_patch(old_text: &str, patch: &Value, force: bool) -> (String, Vec<String>, Vec<String>) {
     let mut map: Map<String, Value> = if old_text.trim().is_empty() {
         Map::new()
@@ -1047,10 +1221,35 @@ fn describe_found(f: &Found) -> String {
     }
 }
 
-#[allow(dead_code)]
+fn describe_merged_system(f: &Found, font: &str) -> String {
+    let mut parts: Vec<String> = vec![format!(
+        "font = {} (system monospace font)",
+        font
+    )];
+    if let Some(sb) = f.scrollback {
+        parts.push(format!("scrollback={}", sb));
+    }
+    if let Some(c) = &f.cursor_shape {
+        parts.push(format!("cursor={}", c));
+    }
+    if let Some(b) = f.cursor_blink {
+        parts.push(format!("blink={}", b));
+    }
+    if let Some(s) = &f.shell {
+        parts.push(format!("shell={}", s));
+    }
+    if let Some(o) = f.opacity {
+        parts.push(format!("opacity={:.2}", o));
+    }
+    parts.join(", ")
+}
+
 pub fn report(found: &[Found], merged: &Found) -> String {
     let mut out = String::new();
     for f in found {
+        if f.installed_only {
+            continue;
+        }
         out.push_str(&format!(
             "{} ({}) : {}\n",
             f.source,
@@ -1058,7 +1257,23 @@ pub fn report(found: &[Found], merged: &Found) -> String {
             describe_found(f)
         ));
     }
-    out.push_str(&format!("Merged: {}\n", describe_found(merged)));
+    for f in found {
+        if f.installed_only {
+            out.push_str(&format!(
+                "also found (default settings): {}\n",
+                f.source
+            ));
+        }
+    }
+    let sys_font = found
+        .iter()
+        .find(|f| f.source == "GNOME system font")
+        .and_then(|f| f.font.clone());
+    let merged_desc = match (merged.font.as_deref(), sys_font.as_deref()) {
+        (Some(mf), Some(sf)) if mf == sf => describe_merged_system(merged, mf),
+        _ => describe_found(merged),
+    };
+    out.push_str(&format!("Merged: {}\n", merged_desc));
     let patch = to_config_patch(merged);
     let empty = patch
         .as_object()
@@ -1302,6 +1517,160 @@ mod tests {
         let r = report(&[a, b], &m);
         assert!(r.contains("GNOME Terminal"));
         assert!(r.contains("kitty"));
+    }
+
+    #[test]
+    fn gsettings_font_parses_family_and_size() {
+        let f = parse_gsettings_font("'Ubuntu Sans Mono 11'\n");
+        assert_eq!(f.source, "GNOME system font");
+        assert_eq!(f.font.as_deref(), Some("Ubuntu Sans Mono"));
+        assert_eq!(f.font_size, Some(11.0));
+    }
+
+    #[test]
+    fn gsettings_font_parses_decimal_size() {
+        let f = parse_gsettings_font("'Monospace 10.5'");
+        assert_eq!(f.font.as_deref(), Some("Monospace"));
+        assert_eq!(f.font_size, Some(10.5));
+    }
+
+    #[test]
+    fn gsettings_font_empty() {
+        let f = parse_gsettings_font("");
+        assert_eq!(f.font, None);
+        assert_eq!(f.font_size, None);
+    }
+
+    #[test]
+    fn gsettings_font_no_size() {
+        let f = parse_gsettings_font("'Ubuntu Sans Mono'");
+        assert_eq!(f.font.as_deref(), Some("Ubuntu Sans Mono"));
+        assert_eq!(f.font_size, None);
+    }
+
+    #[test]
+    fn ptyxis_default_profile_chosen() {
+        let text = "[/]\nfont-name='JetBrains Mono 12'\nuse-system-font=false\ncursor-shape='block'\ncursor-blink-mode='on'\ndefault-profile-uuid='two'\n[Profiles/one]\nscrollback-lines=1000\n[Profiles/two]\nscrollback-lines=10000\nopacity=0.9\n";
+        let f = parse_ptyxis(text);
+        assert_eq!(f.source, "Ptyxis");
+        assert_eq!(f.font.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(f.font_size, Some(12.0));
+        assert_eq!(f.cursor_shape.as_deref(), Some("block"));
+        assert_eq!(f.cursor_blink, Some(true));
+        assert_eq!(f.scrollback, Some(10000));
+        assert_eq!(f.opacity, Some(0.9));
+    }
+
+    #[test]
+    fn ptyxis_use_system_font_leaves_font_none() {
+        let text = "[/]\nfont-name='JetBrains Mono 12'\nuse-system-font=true\n[Profiles/a]\nscrollback-lines=5000\n";
+        let f = parse_ptyxis(text);
+        assert_eq!(f.font, None);
+        assert_eq!(f.font_size, None);
+        assert_eq!(f.scrollback, Some(5000));
+    }
+
+    #[test]
+    fn ptyxis_limit_scrollback_false() {
+        let text = "[/]\nuse-system-font=false\nfont-name='Mono 10'\n[Profiles/a]\nscrollback-lines=1000\nlimit-scrollback=false\n";
+        let f = parse_ptyxis(text);
+        assert_eq!(f.scrollback, Some(1_000_000));
+    }
+
+    #[test]
+    fn gnome_with_system_font_uses_system_when_profile_default() {
+        let dconf = "[/]\ndefault='abc'\n[:abc]\nuse-system-font=true\nscrollback-lines=10000\n";
+        let gs = "'Ubuntu Sans Mono 11'";
+        let f = gnome_with_system_font(dconf, gs, false).unwrap();
+        assert_eq!(f.source, "GNOME Terminal");
+        assert_eq!(f.font, None);
+        assert_eq!(f.font_size, None);
+        assert_eq!(f.scrollback, Some(10000));
+    }
+
+    #[test]
+    fn gnome_with_system_font_missing_key_uses_system() {
+        let dconf = "[:abc]\nscrollback-lines=10000\n";
+        let gs = "'Ubuntu Sans Mono 11'";
+        let f = gnome_with_system_font(dconf, gs, false).unwrap();
+        assert_eq!(f.font, None);
+        assert_eq!(f.font_size, None);
+        assert_eq!(f.scrollback, Some(10000));
+    }
+
+    #[test]
+    fn gnome_with_system_font_empty_dconf_needs_program() {
+        let gs = "'Ubuntu Sans Mono 11'";
+        assert!(gnome_with_system_font("", gs, false).is_none());
+        let f = gnome_with_system_font("", gs, true).unwrap();
+        assert_eq!(f.font, None);
+        assert_eq!(f.font_size, None);
+    }
+
+    #[test]
+    fn gnome_with_system_font_explicit_font_kept() {
+        let dconf = "[:abc]\nuse-system-font=false\nfont='Fira Code 13'\n";
+        let gs = "'Ubuntu Sans Mono 11'";
+        let f = gnome_with_system_font(dconf, gs, false).unwrap();
+        assert_eq!(f.font.as_deref(), Some("Fira Code"));
+        assert_eq!(f.font_size, Some(13.0));
+    }
+
+    #[test]
+    fn merge_system_font_last_fills_missing_font() {
+        let kitty = Found {
+            source: "kitty".to_string(),
+            scrollback: Some(10000),
+            ..Default::default()
+        };
+        let sys = parse_gsettings_font("'Ubuntu Sans Mono 11'");
+        let m = merge(&[kitty, sys]);
+        assert_eq!(m.font.as_deref(), Some("Ubuntu Sans Mono"));
+        assert_eq!(m.font_size, Some(11.0));
+        assert_eq!(m.scrollback, Some(10000));
+    }
+
+    #[test]
+    fn is_real_home_matches_same_folder() {
+        let dir = std::env::temp_dir();
+        let s = dir.to_string_lossy().to_string();
+        assert!(is_real_home(&dir, Some(&s)));
+    }
+
+    #[test]
+    fn is_real_home_rejects_other_or_missing() {
+        let dir = std::env::temp_dir();
+        assert!(!is_real_home(&dir, None));
+        assert!(!is_real_home(&dir, Some("")));
+        assert!(!is_real_home(&dir, Some("/nonexistent-vaanam-home")));
+        assert!(!is_real_home(
+            Path::new("/nonexistent-vaanam-home"),
+            Some("/nonexistent-vaanam-home")
+        ));
+    }
+
+    #[test]
+    fn merge_explicit_font_beats_system_font() {
+        let kitty = Found {
+            source: "kitty".to_string(),
+            font: Some("JetBrains Mono".to_string()),
+            font_size: Some(13.0),
+            ..Default::default()
+        };
+        let sys = parse_gsettings_font("'Ubuntu Sans Mono 11'");
+        let m = merge(&[kitty, sys]);
+        assert_eq!(m.font.as_deref(), Some("JetBrains Mono"));
+        assert_eq!(m.font_size, Some(13.0));
+    }
+
+    #[test]
+    fn ptyxis_present_rule() {
+        assert!(!ptyxis_present(None, false));
+        assert!(!ptyxis_present(Some(""), false));
+        assert!(!ptyxis_present(Some("[/]\n"), false));
+        assert!(ptyxis_present(Some("[/]\nfont-name='Mono 10'\n"), false));
+        assert!(ptyxis_present(None, true));
+        assert!(ptyxis_present(Some(""), true));
     }
 
     #[test]

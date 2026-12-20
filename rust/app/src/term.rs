@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gtk4::glib;
 use glib::object::ObjectType;
@@ -15,6 +15,7 @@ const PCRE2_CASELESS: u32 = 0x00000008;
 const URL_PATTERN: &str = r#"(?:https?|file)://[^\s<>"'`]+"#;
 
 use crate::config::Config;
+use crate::decide::{self, Verdict};
 use crate::ghost::Ghost;
 use crate::suggest::SuggestEngine;
 use crate::themes;
@@ -32,6 +33,11 @@ pub struct Term {
     shell: Option<String>,
     activity_cbs: Rc<RefCell<Vec<Box<dyn Fn(Activity)>>>>,
     exited_cbs: Rc<RefCell<Vec<Box<dyn Fn()>>>>,
+    risk_cbs: Rc<RefCell<Vec<Box<dyn Fn(&str)>>>>,
+    risk_pending: Rc<RefCell<Option<(String, Instant)>>>,
+    risk_held: Rc<Cell<usize>>,
+    risk_last: Rc<RefCell<String>>,
+    confirm_risky: bool,
     base_font: RefCell<pango::FontDescription>,
     font_scale: Cell<f64>,
     #[allow(dead_code)]
@@ -227,6 +233,27 @@ fn is_modifier_key(keyval: gdk::Key) -> bool {
     )
 }
 
+/// Decide whether an Enter key should be held for confirmation.
+/// `pending` is the last confirmed line and its age in seconds.
+/// Returns true when the key must be held (not passed to the shell).
+fn risk_gate(
+    line: &str,
+    level: u8,
+    confirm: bool,
+    pending: Option<(&str, f64)>,
+) -> bool {
+    if !confirm {
+        return false;
+    }
+    if level < 2 {
+        return false;
+    }
+    match pending {
+        Some((prev, age)) if prev == line && age <= 6.0 => false,
+        _ => true,
+    }
+}
+
 fn shell_argv(shell: &str, exec: Option<&str>, mac: bool) -> Vec<String> {
     match (mac, exec) {
         (true, Some(cmd)) => vec![
@@ -257,9 +284,6 @@ impl Term {
 
         // Options that may not exist on older VTE are set through a helper.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_scrollback_lines(cfg.scrollback);
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_scroll_on_keystroke(true);
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -282,24 +306,6 @@ impl Term {
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_enable_bidi(false);
-        }));
-
-        let shape = cfg.cursor_shape.to_lowercase();
-        let cursor_shape = match shape.as_str() {
-            "block" => vte4::CursorShape::Block,
-            "underline" => vte4::CursorShape::Underline,
-            _ => vte4::CursorShape::Ibeam,
-        };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_cursor_shape(cursor_shape);
-        }));
-        let blink = if cfg.cursor_blink {
-            vte4::CursorBlinkMode::On
-        } else {
-            vte4::CursorBlinkMode::Off
-        };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_cursor_blink_mode(blink);
         }));
 
         match vte4::Regex::for_match(URL_PATTERN, PCRE2_MULTILINE) {
@@ -362,12 +368,15 @@ impl Term {
 
         let base_font = pango::FontDescription::from_string(&cfg.font);
         let font_scale = cfg.font_scale;
-        let scaled = Self::scaled_font(&base_font, font_scale);
-        term.set_font(Some(&scaled));
 
         let activity_cbs: Rc<RefCell<Vec<Box<dyn Fn(Activity)>>>> =
             Rc::new(RefCell::new(Vec::new()));
         let exited_cbs: Rc<RefCell<Vec<Box<dyn Fn()>>>> = Rc::new(RefCell::new(Vec::new()));
+        let risk_cbs: Rc<RefCell<Vec<Box<dyn Fn(&str)>>>> = Rc::new(RefCell::new(Vec::new()));
+        let risk_pending: Rc<RefCell<Option<(String, Instant)>>> =
+            Rc::new(RefCell::new(None));
+        let risk_held: Rc<Cell<usize>> = Rc::new(Cell::new(0));
+        let risk_last: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
 
         // Contents changed -> Output activity, throttled to 50 ms.
         let out_cbs = activity_cbs.clone();
@@ -435,6 +444,7 @@ impl Term {
         {
             let ghost_key = ghost.clone();
             let buf_key = key_buf.clone();
+            let pending_key = risk_pending.clone();
             key_ctl.connect_key_pressed(move |_ctl, keyval, _keycode, state| {
                 for cb in key_cbs.borrow().iter() {
                     cb(Activity::Key);
@@ -443,6 +453,7 @@ impl Term {
                     *buf_key.borrow_mut() = Some(String::new());
                     return glib::Propagation::Proceed;
                 }
+                *pending_key.borrow_mut() = None;
                 if is_modifier_key(keyval) {
                     return glib::Propagation::Proceed;
                 }
@@ -523,6 +534,11 @@ impl Term {
             shell: cfg.shell.clone(),
             activity_cbs,
             exited_cbs,
+            risk_cbs,
+            risk_pending,
+            risk_held,
+            risk_last,
+            confirm_risky: cfg.confirm_risky,
             base_font: RefCell::new(base_font),
             font_scale: Cell::new(font_scale),
             last_activity,
@@ -533,8 +549,39 @@ impl Term {
             key_buf,
         });
 
+        t.apply_config(cfg);
         t.apply_theme(theme);
         t
+    }
+
+    pub fn apply_config(&self, cfg: &Config) {
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.term.set_scrollback_lines(cfg.scrollback);
+        }));
+        let shape = cfg.cursor_shape.to_lowercase();
+        let cursor_shape = match shape.as_str() {
+            "block" => vte4::CursorShape::Block,
+            "underline" => vte4::CursorShape::Underline,
+            _ => vte4::CursorShape::Ibeam,
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.term.set_cursor_shape(cursor_shape);
+        }));
+        let blink = if cfg.cursor_blink {
+            vte4::CursorBlinkMode::On
+        } else {
+            vte4::CursorBlinkMode::Off
+        };
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.term.set_cursor_blink_mode(blink);
+        }));
+        let base = pango::FontDescription::from_string(&cfg.font);
+        *self.base_font.borrow_mut() = base;
+        self.font_scale.set(cfg.font_scale);
+        let scaled = Self::scaled_font(&self.base_font.borrow(), cfg.font_scale);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.term.set_font(Some(&scaled));
+        }));
     }
 
     fn scaled_font(base: &pango::FontDescription, scale: f64) -> pango::FontDescription {
@@ -885,6 +932,59 @@ impl Term {
         self.ghost.connect_intent(f);
     }
 
+    pub fn connect_risk<F: Fn(&str) + 'static>(&self, f: F) {
+        self.risk_cbs.borrow_mut().push(Box::new(f));
+    }
+
+    /// Clear the remembered confirmed line (any other key does this).
+    pub fn clear_risk(&self) {
+        *self.risk_pending.borrow_mut() = None;
+    }
+
+    /// Check a typed line before Enter reaches the shell. Returns true when
+    /// the key must be held (the user has to press Enter again).
+    pub fn check_risk(&self, line: &str) -> bool {
+        if !self.confirm_risky || line.is_empty() {
+            return false;
+        }
+        let cwd = self.cwd().unwrap_or_default();
+        let home = std::env::var("HOME").unwrap_or_default();
+        let d = decide::decide_run(line, &cwd, &home, false);
+        if d.verdict != Verdict::Confirm || d.level < 2 {
+            return false;
+        }
+        let now = Instant::now();
+        let pending = self.risk_pending.borrow().clone();
+        let age = pending
+            .as_ref()
+            .map(|(_, at)| now.duration_since(*at).as_secs_f64());
+        let prev = pending.as_ref().map(|(l, _)| l.as_str());
+        let held = risk_gate(
+            line,
+            d.level,
+            self.confirm_risky,
+            prev.map(|l| (l, age.unwrap_or(0.0))),
+        );
+        if held {
+            *self.risk_pending.borrow_mut() = Some((line.to_string(), now));
+            self.risk_held.set(self.risk_held.get() + 1);
+            *self.risk_last.borrow_mut() = d.rule.to_string();
+            let text = decide::confirm_text(&d);
+            for cb in self.risk_cbs.borrow().iter() {
+                cb(&text);
+            }
+            true
+        } else {
+            *self.risk_pending.borrow_mut() = None;
+            false
+        }
+    }
+
+    /// (held count, last rule) for the `risk?` script step.
+    pub fn risk_debug(&self) -> (usize, String) {
+        (self.risk_held.get(), self.risk_last.borrow().clone())
+    }
+
     pub fn copy(&self) {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.copy_clipboard_format(vte4::Format::Text);
@@ -1015,6 +1115,21 @@ impl Term {
 #[cfg(test)]
 mod tests {
     use super::{shell_argv, uri_to_path};
+    use crate::decide::{self, Verdict};
+
+    #[test]
+    fn risk_gate_rules() {
+        assert!(super::risk_gate("rm -rf /", 3, true, None));
+        assert!(!super::risk_gate("rm -rf /", 3, true, Some(("rm -rf /", 2.0))));
+        assert!(super::risk_gate("rm -rf /", 3, true, Some(("rm -rf /", 7.0))));
+        assert!(super::risk_gate("rm -rf /", 3, true, Some(("ls", 1.0))));
+        assert!(!super::risk_gate("rm -rf /", 1, true, None));
+        assert!(!super::risk_gate("rm -rf /", 0, true, None));
+        assert!(!super::risk_gate("rm -rf /", 3, false, None));
+        let d = decide::decide_run("ls", "/home/u", "/home/u", false);
+        assert_eq!(d.verdict, Verdict::Allow);
+        assert!(!super::risk_gate("ls", d.level, true, None));
+    }
 
     #[test]
     fn argv_mac_login() {
