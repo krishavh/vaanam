@@ -3384,6 +3384,20 @@ fn value_display(v: &serde_json::Value) -> String {
     }
 }
 
+fn make_private(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = match std::fs::metadata(path) {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    if meta.permissions().mode() & 0o777 == 0o600 {
+        return;
+    }
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        eprintln!("vaanam-rs: chmod {}: {}", path.display(), e);
+    }
+}
+
 fn run_import(
     home: &std::path::Path,
     cfg_dir: &std::path::Path,
@@ -3417,17 +3431,14 @@ fn run_import(
         out.push_str(&format!("kept {} (your own setting)\n", key));
     }
     if applied.is_empty() {
+        make_private(&path);
+        make_private(&cfg_dir.join("config.json.bak"));
         return (out, 0);
     }
     if old_exists {
         let bak = cfg_dir.join("config.json.bak");
         if bak.exists() {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(e) =
-                std::fs::set_permissions(&bak, std::fs::Permissions::from_mode(0o600))
-            {
-                eprintln!("vaanam-rs: chmod backup config: {}", e);
-            }
+            make_private(&bak);
         } else {
             match std::fs::read_to_string(&path) {
                 Ok(text) => {
@@ -3800,6 +3811,39 @@ mod cli_tests {
         let (out, code) = run_decide_run("ls", "/home/u", "/home/u");
         assert_eq!(code, 0);
         assert_eq!(out.trim(), "allow");
+    }
+
+    #[test]
+    fn import_kept_only_makes_files_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tmp_dir("home5");
+        let cfg = tmp_dir("cfg5");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\n",
+        );
+        let (_, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        let cfg_path = cfg.join("config.json");
+        let bak_path = cfg.join("config.json.bak");
+        let cfg_text = fs::read_to_string(&cfg_path).unwrap_or_default();
+        let bak_text = r#"{"font":"Older Backup"}"#;
+        let _ = fs::write(&bak_path, bak_text);
+        let _ = fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o644));
+        let _ = fs::set_permissions(&bak_path, fs::Permissions::from_mode(0o644));
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("kept font"));
+        assert_eq!(fs::read_to_string(&cfg_path).unwrap_or_default(), cfg_text);
+        assert_eq!(fs::read_to_string(&bak_path).unwrap_or_default(), bak_text);
+        let cfg_mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
+        let bak_mode = fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(cfg_mode, 0o600);
+        assert_eq!(bak_mode, 0o600);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
     }
 }
 
