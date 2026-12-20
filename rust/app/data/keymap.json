@@ -1,0 +1,317 @@
+{
+ "groups": [
+  "Start here",
+  "Tabs and panes",
+  "Type-ahead and plain English",
+  "Copy, find, zoom",
+  "Look",
+  "Focus mode",
+  "Remote and voice"
+ ],
+ "shortcuts": [
+  {
+   "id": "shortcuts",
+   "group": "Start here",
+   "label": "Show this list",
+   "keys": "Ctrl+Shift+/ or F1",
+   "mac_keys": "Cmd+/ or F1",
+   "note": "F1 works when no program runs in the pane."
+  },
+  {
+   "id": "palette",
+   "group": "Start here",
+   "label": "Command palette: every action",
+   "keys": "Ctrl+Shift+P",
+   "mac_keys": "Cmd+K or Ctrl+Shift+P",
+   "note": ""
+  },
+  {
+   "id": "ask-ai",
+   "group": "Start here",
+   "label": "Ask AI for a command",
+   "keys": "Ctrl+Shift+Space",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "explain",
+   "group": "Start here",
+   "label": "Explain the last output",
+   "keys": "Ctrl+Shift+X",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "new-tab",
+   "group": "Tabs and panes",
+   "label": "New tab",
+   "keys": "Ctrl+Shift+T",
+   "mac_keys": "Cmd+T or Ctrl+Shift+T",
+   "note": ""
+  },
+  {
+   "id": "close-pane",
+   "group": "Tabs and panes",
+   "label": "Close pane or tab",
+   "keys": "Ctrl+Shift+W",
+   "mac_keys": "Cmd+W or Ctrl+Shift+W",
+   "note": ""
+  },
+  {
+   "id": "split-right",
+   "group": "Tabs and panes",
+   "label": "Split right",
+   "keys": "Ctrl+Shift+D",
+   "mac_keys": "Cmd+D or Ctrl+Shift+D",
+   "note": ""
+  },
+  {
+   "id": "split-down",
+   "group": "Tabs and panes",
+   "label": "Split down",
+   "keys": "Ctrl+Shift+E",
+   "mac_keys": "Cmd+Shift+D or Ctrl+Shift+E",
+   "note": ""
+  },
+  {
+   "id": "next-pane",
+   "group": "Tabs and panes",
+   "label": "Next pane",
+   "keys": "Alt+Right or Alt+Down",
+   "mac_keys": "Cmd+] or Cmd+Alt+Right",
+   "note": ""
+  },
+  {
+   "id": "prev-pane",
+   "group": "Tabs and panes",
+   "label": "Previous pane",
+   "keys": "Alt+Left or Alt+Up",
+   "mac_keys": "Cmd+[ or Cmd+Alt+Left",
+   "note": ""
+  },
+  {
+   "id": "next-tab",
+   "group": "Tabs and panes",
+   "label": "Next tab",
+   "keys": "Ctrl+PageDown or Ctrl+Tab",
+   "mac_keys": "Cmd+Shift+] or Ctrl+Tab",
+   "note": ""
+  },
+  {
+   "id": "prev-tab",
+   "group": "Tabs and panes",
+   "label": "Previous tab",
+   "keys": "Ctrl+PageUp or Ctrl+Shift+Tab",
+   "mac_keys": "Cmd+Shift+[ or Ctrl+Shift+Tab",
+   "note": ""
+  },
+  {
+   "id": "goto-tab",
+   "group": "Tabs and panes",
+   "label": "Go to tab 1 to 9",
+   "keys": "Alt+1..9",
+   "mac_keys": "Cmd+1..9 or Alt+1..9",
+   "note": ""
+  },
+  {
+   "id": "new-window",
+   "group": "Tabs and panes",
+   "label": "New window",
+   "keys": "",
+   "mac_keys": "Cmd+N",
+   "note": ""
+  },
+  {
+   "id": "ghost-accept",
+   "group": "Type-ahead and plain English",
+   "label": "Accept the grey suggestion",
+   "keys": "Tab or Right or End",
+   "mac_keys": "",
+   "note": "Tab goes to the shell when no suggestion shows."
+  },
+  {
+   "id": "ghost-word",
+   "group": "Type-ahead and plain English",
+   "label": "Accept one word",
+   "keys": "Ctrl+Right",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "ghost-hide",
+   "group": "Type-ahead and plain English",
+   "label": "Hide the suggestion",
+   "keys": "Esc",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "plain-english",
+   "group": "Type-ahead and plain English",
+   "label": "Type a request in plain English",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter takes it."
+  },
+  {
+   "id": "resolve",
+   "group": "Type-ahead and plain English",
+   "label": "Take the command for your words",
+   "keys": "Ctrl+Enter",
+   "mac_keys": "",
+   "note": "Nothing runs until you press Enter."
+  },
+  {
+   "id": "copy",
+   "group": "Copy, find, zoom",
+   "label": "Copy",
+   "keys": "Ctrl+Shift+C",
+   "mac_keys": "Cmd+C or Ctrl+Shift+C",
+   "note": ""
+  },
+  {
+   "id": "paste",
+   "group": "Copy, find, zoom",
+   "label": "Paste",
+   "keys": "Ctrl+Shift+V",
+   "mac_keys": "Cmd+V or Ctrl+Shift+V",
+   "note": ""
+  },
+  {
+   "id": "select-all",
+   "group": "Copy, find, zoom",
+   "label": "Select all",
+   "keys": "Ctrl+Shift+A",
+   "mac_keys": "Cmd+A or Ctrl+Shift+A",
+   "note": ""
+  },
+  {
+   "id": "find",
+   "group": "Copy, find, zoom",
+   "label": "Find in scrollback",
+   "keys": "Ctrl+Shift+F",
+   "mac_keys": "Cmd+F or Ctrl+Shift+F",
+   "note": ""
+  },
+  {
+   "id": "open-link",
+   "group": "Copy, find, zoom",
+   "label": "Open a link",
+   "keys": "Ctrl+Click",
+   "mac_keys": "Cmd+Click or Ctrl+Click",
+   "note": ""
+  },
+  {
+   "id": "zoom-in",
+   "group": "Copy, find, zoom",
+   "label": "Bigger text",
+   "keys": "Ctrl++",
+   "mac_keys": "Cmd++ or Ctrl++",
+   "note": ""
+  },
+  {
+   "id": "zoom-out",
+   "group": "Copy, find, zoom",
+   "label": "Smaller text",
+   "keys": "Ctrl+-",
+   "mac_keys": "Cmd+- or Ctrl+-",
+   "note": ""
+  },
+  {
+   "id": "zoom-reset",
+   "group": "Copy, find, zoom",
+   "label": "Normal text size",
+   "keys": "Ctrl+0",
+   "mac_keys": "Cmd+0 or Ctrl+0",
+   "note": ""
+  },
+  {
+   "id": "next-sky",
+   "group": "Look",
+   "label": "Next sky",
+   "keys": "Ctrl+Shift+Y",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "toggle-hud",
+   "group": "Look",
+   "label": "Show or hide the side panel",
+   "keys": "Ctrl+Shift+H",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "zen",
+   "group": "Look",
+   "label": "Zen mode: only terminal and sky",
+   "keys": "Ctrl+Shift+Z",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "fullscreen",
+   "group": "Look",
+   "label": "Full screen",
+   "keys": "F11",
+   "mac_keys": "Ctrl+Cmd+F or F11",
+   "note": ""
+  },
+  {
+   "id": "focus-start-15",
+   "group": "Focus mode",
+   "label": "Start a 15 minute sprint",
+   "keys": "Ctrl+Shift+G",
+   "mac_keys": "",
+   "note": "Press again in a sprint to mark the step done."
+  },
+  {
+   "id": "focus-break",
+   "group": "Focus mode",
+   "label": "Break now / back to work",
+   "keys": "Ctrl+Shift+K",
+   "mac_keys": "",
+   "note": "Only in focus mode."
+  },
+  {
+   "id": "focus-jot",
+   "group": "Focus mode",
+   "label": "Park a thought",
+   "keys": "Ctrl+Shift+J",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "ssh",
+   "group": "Remote and voice",
+   "label": "Connect to a host with SSH",
+   "keys": "Ctrl+Shift+S",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "broadcast",
+   "group": "Remote and voice",
+   "label": "Type in all panes at once",
+   "keys": "Ctrl+Shift+B",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "voice",
+   "group": "Remote and voice",
+   "label": "Voice command",
+   "keys": "Ctrl+Shift+M",
+   "mac_keys": "",
+   "note": "Esc cancels."
+  },
+  {
+   "id": "quit",
+   "group": "Remote and voice",
+   "label": "Quit",
+   "keys": "",
+   "mac_keys": "Cmd+Q",
+   "note": ""
+  }
+ ]
+}

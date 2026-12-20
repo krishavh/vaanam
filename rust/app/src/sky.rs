@@ -1,0 +1,1923 @@
+// Port of vaanam/shaderbg.py: GPU-drawn sky backdrop with scene pass, post pass, and frame pacing.
+//
+// Test-only switch: VAANAM_SKY_IGNORE_HIDDEN=1 makes the sky ignore the suspended/hidden
+// state from both the GTK suspended signal and the macOS visibility poll, so frame pacing
+// can be measured on a locked screen. The state is still recorded and traced.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{c_char, c_void, CStr};
+use std::path::{Path, PathBuf};
+use std::rc::{Rc, Weak};
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use glow::HasContext;
+use gtk4::gdk;
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::GLArea;
+use libloading::Library;
+
+use crate::config::Config;
+use crate::themes::{self, Theme};
+
+// ------------------------------------------------------------------ GL loader
+
+struct Loader {
+    egl_get_proc: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
+    libs: Vec<&'static Library>,
+}
+
+unsafe impl Send for Loader {}
+unsafe impl Sync for Loader {}
+
+impl Loader {
+    fn new() -> Result<Loader, String> {
+        let mut tried: Vec<String> = Vec::new();
+        if crate::os::is_mac() {
+            let paths = [
+                "/System/Library/Frameworks/OpenGL.framework/OpenGL",
+                "/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL",
+            ];
+            let mut libs = Vec::new();
+            for p in paths {
+                tried.push(p.to_string());
+                if let Ok(lib) = unsafe { Library::new(p) } {
+                    libs.push(&*Box::leak(Box::new(lib)));
+                    break;
+                }
+            }
+            if !libs.is_empty() {
+                return Ok(Loader {
+                    egl_get_proc: None,
+                    libs,
+                });
+            }
+        }
+        tried.push("libEGL.so.1".to_string());
+        if let Ok(egl) = unsafe { Library::new("libEGL.so.1") } {
+            let egl: &'static Library = Box::leak(Box::new(egl));
+            if let Ok(sym) = unsafe {
+                egl.get::<unsafe extern "C" fn(*const c_char) -> *const c_void>(
+                    b"eglGetProcAddress\0",
+                )
+            } {
+                let egl_get_proc = *sym;
+                let mut libs = Vec::new();
+                tried.push("libGL.so.1".to_string());
+                if let Ok(l) = unsafe { Library::new("libGL.so.1") } {
+                    libs.push(&*Box::leak(Box::new(l)));
+                }
+                tried.push("libGLESv2.so.2".to_string());
+                if let Ok(l) = unsafe { Library::new("libGLESv2.so.2") } {
+                    libs.push(&*Box::leak(Box::new(l)));
+                }
+                return Ok(Loader {
+                    egl_get_proc: Some(egl_get_proc),
+                    libs,
+                });
+            }
+        }
+        tried.push("libGL.so.1".to_string());
+        if let Ok(l) = unsafe { Library::new("libGL.so.1") } {
+            let lib: &'static Library = Box::leak(Box::new(l));
+            let mut libs = vec![lib];
+            tried.push("libGLESv2.so.2".to_string());
+            if let Ok(l) = unsafe { Library::new("libGLESv2.so.2") } {
+                libs.push(&*Box::leak(Box::new(l)));
+            }
+            return Ok(Loader {
+                egl_get_proc: None,
+                libs,
+            });
+        }
+        Err(format!(
+            "cannot load GL loader; tried: {}",
+            tried.join(", ")
+        ))
+    }
+
+    fn get(&self, name: &CStr) -> *const c_void {
+        if let Some(f) = self.egl_get_proc {
+            let p = unsafe { f(name.as_ptr()) };
+            if !p.is_null() {
+                return p;
+            }
+        }
+        for lib in &self.libs {
+            if let Ok(sym) = unsafe { lib.get::<unsafe extern "C" fn()>(name.to_bytes_with_nul()) } {
+                let f: unsafe extern "C" fn() = *sym;
+                let p = f as *const c_void;
+                if !p.is_null() {
+                    return p;
+                }
+            }
+        }
+        std::ptr::null()
+    }
+
+}
+
+static LOADER: OnceLock<Result<Loader, String>> = OnceLock::new();
+
+fn loader() -> Result<&'static Loader, &'static str> {
+    match LOADER.get_or_init(|| Loader::new()) {
+        Ok(l) => Ok(l),
+        Err(e) => Err(e.as_str()),
+    }
+}
+
+// ------------------------------------------------------------------ shaders
+
+const VERT_SRC: &str = r#"void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+const SCENE_UNIFORMS: &str = r#"uniform float u_time;
+uniform vec2  u_res;
+uniform float u_energy;
+uniform vec3  u_c1;
+uniform vec3  u_c2;
+uniform vec3  u_c3;
+uniform vec3  u_bg;
+uniform vec2  u_cursor;
+uniform float u_seed;
+uniform float u_daytime;
+out vec4 fragColor;
+"#;
+
+const POST_UNIFORMS: &str = r#"uniform sampler2D u_scene;
+uniform vec2  u_res;
+uniform float u_time;
+uniform float u_dim;
+uniform float u_fade;
+uniform float u_intro;
+uniform float u_opacity;
+uniform float u_corner;
+uniform float u_energy;
+uniform vec3  u_accent;
+uniform vec3  u_cursor;
+uniform vec2  u_parallax;
+uniform vec4  u_ripples[4];
+uniform vec4  u_glass_rect[6];
+uniform vec4  u_glass_par[6];
+out vec4 fragColor;
+"#;
+
+const FALLBACK_SCENE: &str = r#"void main() {
+    vec2 uv = gl_FragCoord.xy / max(u_res, vec2(1.0));
+    vec3 c = mix(u_bg, u_c2 * 0.15, clamp(uv.y, 0.0, 1.0));
+    fragColor = vec4(c, 1.0);
+}
+"#;
+
+const FALLBACK_POST: &str = r#"void main() {
+    vec2 uv = gl_FragCoord.xy / max(u_res, vec2(1.0));
+    vec3 c = texture(u_scene, uv).rgb * u_fade;
+    fragColor = vec4(c, 1.0);
+}
+"#;
+
+const NEUTRAL_C1: [f32; 3] = [0.10, 0.20, 0.30];
+const NEUTRAL_C2: [f32; 3] = [0.10, 0.15, 0.25];
+const NEUTRAL_C3: [f32; 3] = [0.20, 0.20, 0.30];
+const NEUTRAL_BG: [f32; 3] = [0.010, 0.012, 0.020];
+const NEUTRAL_ACCENT: [f32; 3] = [0.50, 0.55, 0.65];
+const NEUTRAL_DIM: f32 = 0.45;
+const NEUTRAL_GLASS: f32 = 0.55;
+
+// ------------------------------------------------------------------ GL state
+
+struct GlState {
+    gl: glow::Context,
+    vao: Option<glow::VertexArray>,
+    post_prog: Option<glow::Program>,
+    scene_progs: HashMap<String, Option<glow::Program>>,
+    locs: HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    tex: Option<glow::Texture>,
+    fbo: Option<glow::Framebuffer>,
+    fbo_w: i32,
+    fbo_h: i32,
+    fbo_fmt: &'static str,
+}
+
+#[derive(Copy, Clone, PartialEq)]
+enum FadePhase {
+    Idle,
+    Out,
+    In,
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct SkyStats {
+    pub frames: u64,
+    pub ticks: u64,
+    #[allow(dead_code)]
+    pub seconds: f64,
+    #[allow(dead_code)]
+    pub first_frame_ms: Option<u64>,
+}
+
+// ------------------------------------------------------------------ Sky
+
+pub struct Sky {
+    area: GLArea,
+    shader_dir: PathBuf,
+    render_scale: f32,
+    sky_max_pixels: u32,
+    fps: u32,
+    idle_fps: u32,
+    calm_fps: u32,
+    calm_after: f64,
+    still_after: f64,
+    #[allow(dead_code)]
+    reactive: bool,
+    sky_time: Option<f32>,
+
+    theme: RefCell<Option<&'static Theme>>,
+    pending_theme: RefCell<Option<&'static Theme>>,
+    fade: Cell<f32>,
+    fade_phase: Cell<FadePhase>,
+    fade_t: Cell<f32>,
+    first_frame_done: Cell<bool>,
+
+    time: Cell<f32>,
+    seed: Cell<f32>,
+    energy_target: Cell<f32>,
+    energy_shown: Cell<f32>,
+    cursor_set: Cell<[f32; 2]>,
+    cursor_shown: Cell<[f32; 2]>,
+    par_set: Cell<[f32; 2]>,
+    par: Cell<[f32; 2]>,
+    cursor_vis_set: Cell<f32>,
+    cursor_vis: Cell<f32>,
+    ripples: RefCell<[[f32; 4]; 4]>,
+    intro: Cell<f32>,
+    dim_override: Cell<Option<f32>>,
+    daytime_override: Cell<Option<f32>>,
+    accent_override: Cell<Option<[f32; 3]>>,
+    accent_shown: Cell<Option<[f32; 3]>>,
+    visible_hint: Cell<bool>,
+    opacity: Cell<f32>,
+    corner: Cell<f32>,
+    glass_rects: RefCell<Vec<(f32, f32, f32, f32, f32, f32, f32)>>,
+    paused: Cell<bool>,
+    focused: Cell<bool>,
+    susp_gtk: Cell<bool>,
+    susp_mac: Cell<bool>,
+    suspended_connected: Cell<bool>,
+    ignore_hidden: bool,
+    last_activity: Cell<Option<Instant>>,
+    last_rate: Cell<u32>,
+    pacing_dirty: Cell<bool>,
+    still: Cell<bool>,
+    weak_self: RefCell<Option<Weak<Sky>>>,
+
+    tick_id: Cell<Option<gtk4::TickCallbackId>>,
+    timer_id: Cell<Option<glib::SourceId>>,
+    mac_vis_timer: Cell<Option<glib::SourceId>>,
+    mac_vis_none_count: Cell<u32>,
+    mac_vis_traced: Cell<bool>,
+    mac_vis_unknown_traced: Cell<bool>,
+    tick_period_us: Cell<i64>,
+    last_tick_us: Cell<Option<i64>>,
+    frame_time_us: Cell<Option<i64>>,
+    next_due_us: Cell<Option<i64>>,
+    target_fps: Cell<f64>,
+    last_render_us: Cell<Option<i64>>,
+    last_time: Cell<Option<Instant>>,
+
+    frames: Cell<u64>,
+    ticks: Cell<u64>,
+    start: Instant,
+    first_frame_ms: Cell<Option<u64>>,
+
+    gl: RefCell<Option<GlState>>,
+    printed_info: Cell<bool>,
+    no_gl_state_printed: Cell<bool>,
+    shader_errors: RefCell<HashSet<String>>,
+
+    #[allow(dead_code)]
+    compile_all_result: RefCell<Option<Vec<(String, Result<(), String>)>>>,
+    #[allow(dead_code)]
+    compile_all_requested: Cell<bool>,
+}
+
+fn rand_f32() -> f32 {
+    (glib::random_int() as f32) / (i32::MAX as f32)
+}
+
+impl Sky {
+    pub fn new(shader_dir: PathBuf, cfg: &Config) -> Rc<Sky> {
+        let area = GLArea::new();
+        area.set_auto_render(false);
+        area.set_hexpand(true);
+        area.set_vexpand(true);
+        area.set_required_version(3, 3);
+
+        let still_after = std::env::var("VAANAM_STILL_AFTER")
+            .ok()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| if v.is_nan() { 0.0 } else { v.max(0.0) })
+            .unwrap_or(cfg.still_after);
+
+        let sky = Rc::new_cyclic(|weak| Sky {
+            weak_self: RefCell::new(Some(weak.clone())),
+            area: area.clone(),
+            shader_dir,
+            render_scale: cfg.render_scale,
+            sky_max_pixels: cfg.sky_max_pixels,
+            fps: cfg.fps,
+            idle_fps: cfg.idle_fps,
+            calm_fps: cfg.calm_fps,
+            calm_after: cfg.calm_after,
+            still_after,
+            reactive: cfg.reactive,
+            sky_time: cfg.sky_time,
+            theme: RefCell::new(None),
+            pending_theme: RefCell::new(None),
+            fade: Cell::new(1.0),
+            fade_phase: Cell::new(FadePhase::Idle),
+            fade_t: Cell::new(0.0),
+            first_frame_done: Cell::new(false),
+            time: Cell::new(rand_f32() * 600.0),
+            seed: Cell::new(rand_f32() * 100.0),
+            energy_target: Cell::new(0.0),
+            energy_shown: Cell::new(0.0),
+            cursor_set: Cell::new([0.5, 0.5]),
+            cursor_shown: Cell::new([0.5, 0.5]),
+            par_set: Cell::new([0.0, 0.0]),
+            par: Cell::new([0.0, 0.0]),
+            cursor_vis_set: Cell::new(0.0),
+            cursor_vis: Cell::new(0.0),
+            ripples: RefCell::new([[0.0, 0.0, -1.0, 0.0]; 4]),
+            intro: Cell::new(1.0),
+            dim_override: Cell::new(None),
+            daytime_override: Cell::new(None),
+            accent_override: Cell::new(None),
+            accent_shown: Cell::new(None),
+            visible_hint: Cell::new(true),
+            opacity: Cell::new(1.0),
+            corner: Cell::new(0.0),
+            glass_rects: RefCell::new(Vec::new()),
+            paused: Cell::new(false),
+            focused: Cell::new(true),
+            susp_gtk: Cell::new(false),
+            susp_mac: Cell::new(false),
+            suspended_connected: Cell::new(false),
+            ignore_hidden: std::env::var("VAANAM_SKY_IGNORE_HIDDEN")
+                .map(|v| v == "1")
+                .unwrap_or(false),
+            last_activity: Cell::new(Some(Instant::now())),
+            last_rate: Cell::new(0),
+            pacing_dirty: Cell::new(false),
+            still: Cell::new(false),
+            tick_id: Cell::new(None),
+            timer_id: Cell::new(None),
+            mac_vis_timer: Cell::new(None),
+            mac_vis_none_count: Cell::new(0),
+            mac_vis_traced: Cell::new(false),
+            mac_vis_unknown_traced: Cell::new(false),
+            tick_period_us: Cell::new(16667),
+            last_tick_us: Cell::new(None),
+            frame_time_us: Cell::new(None),
+            next_due_us: Cell::new(None),
+            target_fps: Cell::new(0.0),
+            last_render_us: Cell::new(None),
+            last_time: Cell::new(None),
+            frames: Cell::new(0),
+            ticks: Cell::new(0),
+            start: Instant::now(),
+            first_frame_ms: Cell::new(None),
+            gl: RefCell::new(None),
+            printed_info: Cell::new(false),
+            no_gl_state_printed: Cell::new(false),
+            shader_errors: RefCell::new(HashSet::new()),
+            compile_all_result: RefCell::new(None),
+            compile_all_requested: Cell::new(false),
+        });
+
+        let weak = Rc::downgrade(&sky);
+        area.connect_realize(move |area| {
+            if let Some(sky) = weak.upgrade() {
+                sky.on_realize(area);
+            }
+        });
+
+        let weak = Rc::downgrade(&sky);
+        area.connect_unrealize(move |area| {
+            if let Some(sky) = weak.upgrade() {
+                sky.on_unrealize(area);
+            }
+        });
+
+        let weak = Rc::downgrade(&sky);
+        area.connect_render(move |area, _ctx| {
+            if let Some(sky) = weak.upgrade() {
+                sky.on_render(area);
+            }
+            glib::Propagation::Stop
+        });
+
+        let weak = Rc::downgrade(&sky);
+        area.connect_resize(move |_area, _w, _h| {
+            if let Some(sky) = weak.upgrade() {
+                if sky.visible_hint.get() {
+                    sky.area.queue_render();
+                }
+            }
+        });
+
+        sky
+    }
+
+    pub fn widget(&self) -> &GLArea {
+        &self.area
+    }
+
+    pub fn note_activity(&self) {
+        self.last_activity.set(Some(Instant::now()));
+        self.pacing_dirty.set(true);
+        if self.still.get() {
+            if let Ok(guard) = self.weak_self.try_borrow() {
+                if let Some(weak) = guard.as_ref() {
+                    if let Some(sky) = weak.upgrade() {
+                        sky.apply_pacing();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn set_theme(&self, theme: &'static Theme, animate: bool) {
+        self.note_activity();
+        let has_theme = self
+            .theme
+            .try_borrow()
+            .ok()
+            .map(|t| t.is_some())
+            .unwrap_or(false);
+        if !animate || !has_theme || !self.first_frame_done.get() {
+            if let Ok(mut th) = self.theme.try_borrow_mut() {
+                *th = Some(theme);
+            }
+            if let Ok(mut p) = self.pending_theme.try_borrow_mut() {
+                *p = None;
+            }
+            self.fade.set(1.0);
+            self.fade_phase.set(FadePhase::Idle);
+            self.fade_t.set(0.0);
+        } else {
+            if let Ok(mut p) = self.pending_theme.try_borrow_mut() {
+                *p = Some(theme);
+            }
+            match self.fade_phase.get() {
+                FadePhase::Idle => {
+                    self.fade_phase.set(FadePhase::Out);
+                    self.fade_t.set(0.0);
+                }
+                FadePhase::In => {
+                    self.fade_phase.set(FadePhase::Out);
+                    self.fade_t.set((1.0 - self.fade.get()) * 0.40);
+                }
+                FadePhase::Out => {}
+            }
+        }
+    }
+
+    pub fn add_energy(&self, amount: f32) {
+        let a = amount * 0.5;
+        if a <= 0.0 {
+            return;
+        }
+        self.note_activity();
+        let target = self.energy_target.get() + a;
+        self.energy_target.set(target.min(0.6));
+    }
+
+    pub fn ripple(&self, x: f32, y: f32, strength: f32) {
+        self.note_activity();
+        let mut ripples = match self.ripples.try_borrow_mut() {
+            Ok(r) => r,
+            Err(_) => return,
+        };
+        let mut slot = None;
+        let mut oldest = -1.0f32;
+        let mut oldest_idx = 0usize;
+        for (i, r) in ripples.iter().enumerate() {
+            if r[2] < 0.0 {
+                slot = Some(i);
+                break;
+            }
+            if r[2] > oldest {
+                oldest = r[2];
+                oldest_idx = i;
+            }
+        }
+        let idx = slot.unwrap_or(oldest_idx);
+        ripples[idx] = [x, y, 0.0, strength];
+    }
+
+    pub fn set_cursor(&self, x: f32, y: f32, visible: bool) {
+        let prev = self.cursor_set.get();
+        let prev_vis = self.cursor_vis_set.get();
+        let vis = if visible { 1.0 } else { 0.0 };
+        if prev[0] != x || prev[1] != y || prev_vis != vis {
+            self.note_activity();
+        }
+        self.cursor_set.set([x, y]);
+        self.cursor_vis_set.set(vis);
+    }
+
+    pub fn set_pointer(&self, x: f32, y: f32) {
+        let px = x.clamp(0.0, 1.0) - 0.5;
+        let py = 0.5 - y.clamp(0.0, 1.0);
+        let next = [-px * 0.024, -py * 0.024];
+        let prev = self.par_set.get();
+        if prev[0] != next[0] || prev[1] != next[1] {
+            self.note_activity();
+        }
+        self.par_set.set(next);
+    }
+
+    pub fn set_active(self: &Rc<Self>, focused: bool) {
+        if self.focused.get() == focused {
+            return;
+        }
+        self.focused.set(focused);
+        if focused && self.still.get() {
+            self.note_activity();
+        } else {
+            self.apply_pacing();
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn set_paused(self: &Rc<Self>, paused: bool) {
+        if self.paused.get() == paused {
+            return;
+        }
+        self.paused.set(paused);
+        self.apply_pacing();
+    }
+
+    pub fn play_intro(&self) {
+        self.note_activity();
+        self.intro.set(0.0);
+    }
+
+    pub fn stats(&self) -> SkyStats {
+        SkyStats {
+            frames: self.frames.get(),
+            ticks: self.ticks.get(),
+            seconds: self.start.elapsed().as_secs_f64(),
+            first_frame_ms: self.first_frame_ms.get(),
+        }
+    }
+
+    pub fn compile_all(&self) -> Vec<(String, Result<(), String>)> {
+        let mut out = Vec::new();
+        let scenes = scene_names();
+        let mut all: Vec<String> = scenes.clone();
+        all.push("post".to_string());
+        self.area.make_current();
+        if let Some(err) = self.area.error() {
+            for name in &all {
+                out.push((name.clone(), Err(format!("GL error: {}", err))));
+            }
+            return out;
+        }
+        let gl_state = match self.gl.try_borrow() {
+            Ok(g) => g,
+            Err(e) => {
+                for name in &all {
+                    out.push((name.clone(), Err(format!("gl borrow: {}", e))));
+                }
+                return out;
+            }
+        };
+        let st = match gl_state.as_ref() {
+            Some(s) => s,
+            None => {
+                for name in &all {
+                    out.push((name.clone(), Err("no GL state".to_string())));
+                }
+                return out;
+            }
+        };
+        let gl = &st.gl;
+        let header = self.header();
+        let vert = format!("{}{}", header, VERT_SRC);
+        for name in &scenes {
+            let body = self.read_shader(&format!("{}.frag", name));
+            let res = match body {
+                Some(body) => {
+                    let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
+                    compile_program(gl, &vert, &frag).map(|_| ())
+                }
+                None => Err(format!("cannot read {}.frag", name)),
+            };
+            out.push((name.clone(), res));
+        }
+        let post_body = self.read_shader("post.frag");
+        let post_res = match post_body {
+            Some(body) => {
+                let frag = format!("{}{}\n{}", header, POST_UNIFORMS, body);
+                compile_program(gl, &vert, &frag).map(|_| ())
+            }
+            None => Err("cannot read post.frag".to_string()),
+        };
+        out.push(("post".to_string(), post_res));
+        out
+    }
+
+    // ------------------------------------------------------------------ GL lifecycle
+
+    fn header(&self) -> &'static str {
+        let ctx = self.area.context();
+        let es = ctx.map(|c| c.uses_es()).unwrap_or(false);
+        if es {
+            "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+        } else {
+            "#version 330 core\n"
+        }
+    }
+
+    fn read_shader(&self, filename: &str) -> Option<String> {
+        let path = self.shader_dir.join(filename);
+        match std::fs::read_to_string(&path) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+                None
+            }
+        }
+    }
+
+    fn on_realize(self: &Rc<Self>, area: &GLArea) {
+        area.make_current();
+        if let Some(err) = area.error() {
+            eprintln!("vaanam-rs: GLArea error: {}", err);
+            return;
+        }
+        if let Err(e) = self.init_gl() {
+            eprintln!("vaanam-rs: GL init failed: {}", e);
+            return;
+        }
+        self.connect_suspended(area);
+        self.start_mac_visibility_timer(area);
+        self.apply_pacing();
+    }
+
+    fn connect_suspended(self: &Rc<Self>, area: &GLArea) {
+        if self.suspended_connected.get() {
+            return;
+        }
+        let root = match area.root() {
+            Some(r) => r,
+            None => return,
+        };
+        let win = match root.downcast::<gtk4::Window>() {
+            Ok(w) => w,
+            Err(_) => return,
+        };
+        self.suspended_connected.set(true);
+        let weak = Rc::downgrade(self);
+        win.connect_suspended_notify(move |w| {
+            if let Some(sky) = weak.upgrade() {
+                sky.on_suspended_changed(w.is_suspended());
+            }
+        });
+        self.on_suspended_changed(win.is_suspended());
+    }
+
+    fn is_suspended(&self) -> bool {
+        (self.susp_gtk.get() || self.susp_mac.get()) && !self.ignore_hidden
+    }
+
+    fn trace_suspended(&self) {
+        if trace_sky() {
+            let raw = self.susp_gtk.get() || self.susp_mac.get();
+            if self.ignore_hidden {
+                eprintln!("vaanam-rs: sky suspended={} (ignored)", raw);
+            } else {
+                eprintln!("vaanam-rs: sky suspended={}", raw);
+            }
+        }
+    }
+
+    fn on_suspended_changed(self: &Rc<Self>, suspended: bool) {
+        if self.susp_gtk.get() == suspended {
+            return;
+        }
+        self.susp_gtk.set(suspended);
+        self.trace_suspended();
+        self.apply_pacing();
+    }
+
+    fn on_mac_visibility(self: &Rc<Self>, visible: bool) {
+        let suspended = !visible;
+        if self.susp_mac.get() == suspended {
+            return;
+        }
+        self.susp_mac.set(suspended);
+        self.trace_suspended();
+        self.apply_pacing();
+    }
+
+    fn start_mac_visibility_timer(self: &Rc<Self>, area: &GLArea) {
+        let env_val = std::env::var("VAANAM_MAC_VIS").ok();
+        let mode = crate::macwin::vis_mode(crate::os::is_mac(), env_val.as_deref());
+        if !self.mac_vis_traced.replace(true) && trace_sky() {
+            match mode {
+                "on" => eprintln!("vaanam-rs: sky mac visibility poll on"),
+                "off-env" => eprintln!("vaanam-rs: sky mac visibility poll off (VAANAM_MAC_VIS)"),
+                _ => eprintln!("vaanam-rs: sky mac visibility poll off (not macOS)"),
+            }
+        }
+        if mode != "on" {
+            return;
+        }
+        {
+            let cur = self.mac_vis_timer.take();
+            let set = cur.is_some();
+            self.mac_vis_timer.set(cur);
+            if set {
+                return;
+            }
+        }
+        let weak = Rc::downgrade(self);
+        let area_c = area.clone();
+        let id = glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
+            let sky = match weak.upgrade() {
+                Some(s) => s,
+                None => return glib::ControlFlow::Break,
+            };
+            let surface = area_c.native().and_then(|n| n.surface());
+            let vis = surface.and_then(|s| crate::macwin::surface_visible(&s));
+            match vis {
+                Some(v) => {
+                    sky.mac_vis_none_count.set(0);
+                    sky.on_mac_visibility(v);
+                    glib::ControlFlow::Continue
+                }
+                None => {
+                    if area_c.is_mapped() {
+                        if !sky.mac_vis_unknown_traced.replace(true) && trace_sky() {
+                            eprintln!("vaanam-rs: sky mac visibility unknown");
+                        }
+                        sky.mac_vis_timer.set(None);
+                        glib::ControlFlow::Break
+                    } else {
+                        let n = sky.mac_vis_none_count.get() + 1;
+                        sky.mac_vis_none_count.set(n);
+                        if n >= 3 {
+                            sky.mac_vis_timer.set(None);
+                            glib::ControlFlow::Break
+                        } else {
+                            glib::ControlFlow::Continue
+                        }
+                    }
+                }
+            }
+        });
+        self.mac_vis_timer.set(Some(id));
+    }
+
+    fn init_gl(&self) -> anyhow::Result<()> {
+        let loader = loader().map_err(|e| anyhow::anyhow!("{}", e))?;
+        let gl = unsafe { glow::Context::from_loader_function_cstr(|s| loader.get(s)) };
+        let vao = unsafe { gl.create_vertex_array().ok() };
+        let es = self.area.context().map(|c| c.uses_es()).unwrap_or(false);
+        let header = shader_header(es);
+        let post_prog = compile_post(&gl, header, &self.shader_dir);
+        let st = GlState {
+            gl,
+            vao,
+            post_prog,
+            scene_progs: HashMap::new(),
+            locs: HashMap::new(),
+            tex: None,
+            fbo: None,
+            fbo_w: 0,
+            fbo_h: 0,
+            fbo_fmt: "none",
+        };
+        {
+            let mut guard = self
+                .gl
+                .try_borrow_mut()
+                .map_err(|e| anyhow::anyhow!("gl borrow: {}", e))?;
+            *guard = Some(st);
+        }
+        self.last_time.set(None);
+        self.last_render_us.set(None);
+        self.frame_time_us.set(None);
+        self.next_due_us.set(None);
+        self.target_fps.set(0.0);
+        self.last_tick_us.set(None);
+        self.tick_period_us.set(16667);
+        Ok(())
+    }
+
+
+
+    fn on_unrealize(self: &Rc<Self>, area: &GLArea) {
+        if let Some(id) = self.tick_id.take() {
+            id.remove();
+        }
+        if let Some(id) = self.timer_id.take() {
+            id.remove();
+        }
+        if let Some(id) = self.mac_vis_timer.take() {
+            id.remove();
+        }
+        area.make_current();
+        if let Some(err) = area.error() {
+            eprintln!("vaanam-rs: GLArea error on unrealize: {}", err);
+            return;
+        }
+        if let Err(e) = self.destroy_gl() {
+            eprintln!("vaanam-rs: GL cleanup failed: {}", e);
+        }
+    }
+
+    fn destroy_gl(&self) -> anyhow::Result<()> {
+        let mut guard = self
+            .gl
+            .try_borrow_mut()
+            .map_err(|e| anyhow::anyhow!("gl borrow: {}", e))?;
+        if let Some(mut st) = guard.take() {
+            let gl = &st.gl;
+            unsafe {
+                for (_, prog) in st.scene_progs.drain() {
+                    if let Some(p) = prog {
+                        gl.delete_program(p);
+                    }
+                }
+                if let Some(p) = st.post_prog.take() {
+                    gl.delete_program(p);
+                }
+                if let Some(fbo) = st.fbo.take() {
+                    gl.delete_framebuffer(fbo);
+                }
+                if let Some(tex) = st.tex.take() {
+                    gl.delete_texture(tex);
+                }
+                if let Some(vao) = st.vao.take() {
+                    gl.delete_vertex_array(vao);
+                }
+            }
+        }
+        self.last_time.set(None);
+        self.last_render_us.set(None);
+        self.frame_time_us.set(None);
+        self.next_due_us.set(None);
+        self.target_fps.set(0.0);
+        self.last_tick_us.set(None);
+        self.tick_period_us.set(16667);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ timer
+
+    fn current_target_fps(&self) -> f64 {
+        let secs_since = match self.last_activity.get() {
+            Some(t) => t.elapsed().as_secs_f64(),
+            None => 0.0,
+        };
+        target_fps(
+            self.paused.get(),
+            self.focused.get(),
+            secs_since,
+            self.fps,
+            self.idle_fps,
+            self.calm_fps,
+            self.calm_after,
+            self.still_after,
+        )
+    }
+
+    fn apply_pacing(self: &Rc<Self>) {
+        if let Some(id) = self.tick_id.take() {
+            id.remove();
+        }
+        if let Some(id) = self.timer_id.take() {
+            id.remove();
+        }
+        self.next_due_us.set(None);
+        if !self.visible_hint.get() || self.is_suspended() {
+            return;
+        }
+        let target = self.current_target_fps();
+        if target <= 0.0 {
+            let was_still = self.still.get();
+            self.still.set(true);
+            self.target_fps.set(0.0);
+            self.last_rate.set(0);
+            if !was_still && trace_sky() {
+                eprintln!("vaanam-rs: sky pacing still");
+            }
+            return;
+        }
+        self.still.set(false);
+        let target_u = target.round() as u32;
+        let kind = pacing_kind(target, self.fps);
+        if kind == "clock" {
+            let weak = Rc::downgrade(self);
+            let id = self.area.add_tick_callback(move |area, clock| {
+                if let Some(sky) = weak.upgrade() {
+                    sky.on_tick(area, clock)
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+            self.tick_id.set(Some(id));
+            if trace_sky() {
+                eprintln!("vaanam-rs: sky pacing clock {} fps", target_u);
+            }
+        } else {
+            let interval = (1000 / target_u.max(1)) as u64;
+            let weak = Rc::downgrade(self);
+            let id = glib::timeout_add_local(std::time::Duration::from_millis(interval), move || {
+                if let Some(sky) = weak.upgrade() {
+                    sky.on_timer()
+                } else {
+                    glib::ControlFlow::Break
+                }
+            });
+            self.timer_id.set(Some(id));
+            if trace_sky() {
+                eprintln!("vaanam-rs: sky pacing timer {} fps", target_u);
+            }
+        }
+        self.target_fps.set(target);
+        self.last_rate.set(target_u);
+    }
+
+    fn on_tick(self: &Rc<Self>, _widget: &GLArea, frame_clock: &gdk::FrameClock) -> glib::ControlFlow {
+        if !self.visible_hint.get() || self.is_suspended() {
+            self.tick_id.set(None);
+            return glib::ControlFlow::Break;
+        }
+        let frame_time = frame_clock.frame_time() as i64;
+        let frame_time = if frame_time <= 0 {
+            glib::monotonic_time()
+        } else {
+            frame_time
+        };
+        if let Some(prev) = self.last_tick_us.get() {
+            let delta = frame_time - prev;
+            if delta > 0 && delta <= 250_000 {
+                let old = self.tick_period_us.get();
+                self.tick_period_us.set(old + (delta - old) / 4);
+            }
+        }
+        self.last_tick_us.set(Some(frame_time));
+        if self.pacing_dirty.replace(false) {
+            let target = self.current_target_fps();
+            if self.target_fps.get() != target {
+                self.apply_pacing();
+                return glib::ControlFlow::Continue;
+            }
+        }
+        let target = self.current_target_fps();
+        if self.target_fps.get() != target {
+            self.apply_pacing();
+            return glib::ControlFlow::Continue;
+        }
+        self.ticks.set(self.ticks.get() + 1);
+        let (due, new_next) = frame_step(
+            self.next_due_us.get(),
+            frame_time,
+            target.round() as u32,
+            self.tick_period_us.get(),
+        );
+        self.next_due_us.set(new_next);
+        if due {
+            self.frame_time_us.set(Some(frame_time));
+            if self.area.is_mapped() {
+                self.area.queue_render();
+            }
+        }
+        glib::ControlFlow::Continue
+    }
+
+    // Timer pacing callback. Three rules are met here:
+    // (1) when the target becomes 0 (still) or the full rate (clock) the stored
+    //     timer id is cleared FIRST and the callback returns Break, so the source
+    //     removes itself (lesson 3);
+    // (2) apply_pacing() is called in that case to install the new pacing source;
+    // (3) the check runs on EVERY fire, not only when pacing_dirty is set, because
+    //     "go still" comes from time passing, not from an event.
+    fn on_timer(self: &Rc<Self>) -> glib::ControlFlow {
+        if !self.visible_hint.get() || self.is_suspended() {
+            self.timer_id.set(None);
+            return glib::ControlFlow::Break;
+        }
+        self.pacing_dirty.set(false);
+        let target = self.current_target_fps();
+        if target <= 0.0 || target >= self.fps as f64 || self.target_fps.get() != target {
+            self.timer_id.set(None);
+            self.apply_pacing();
+            return glib::ControlFlow::Break;
+        }
+        let now_us = glib::monotonic_time();
+        self.frame_time_us.set(Some(now_us));
+        if self.area.is_mapped() {
+            self.area.queue_render();
+        }
+        glib::ControlFlow::Continue
+    }
+
+    // ------------------------------------------------------------------ state
+
+    fn advance(&self, dt: f32) {
+        self.time.set(self.time.get() + dt * (1.0 + 0.08 * self.energy_shown.get()));
+
+        let mut et = self.energy_target.get();
+        et *= 0.5f32.powf(dt / 2.0);
+        if et < 1e-4 {
+            et = 0.0;
+        }
+        self.energy_target.set(et);
+        if dt > 0.0 {
+            let tau = if et > self.energy_shown.get() { 0.9 } else { 1.6 };
+            let k = 1.0 - (-dt / tau).exp();
+            let es = self.energy_shown.get();
+            self.energy_shown.set(es + (et - es) * k);
+        } else {
+            self.energy_shown.set(et);
+        }
+
+        if dt > 0.0 {
+            let kc = 1.0 - (-dt / 0.12).exp();
+            let cs = self.cursor_shown.get();
+            let ct = self.cursor_set.get();
+            self.cursor_shown
+                .set([cs[0] + (ct[0] - cs[0]) * kc, cs[1] + (ct[1] - cs[1]) * kc]);
+            let kv = 1.0 - (-dt / 0.3).exp();
+            let cv = self.cursor_vis.get();
+            let cvt = self.cursor_vis_set.get();
+            self.cursor_vis.set(cv + (cvt - cv) * kv);
+        } else {
+            self.cursor_shown.set(self.cursor_set.get());
+            self.cursor_vis.set(self.cursor_vis_set.get());
+        }
+
+        let kp = 1.0 - (-dt.max(0.0) / 0.45).exp();
+        let ps = self.par.get();
+        let pt = self.par_set.get();
+        self.par
+            .set([ps[0] + (pt[0] - ps[0]) * kp, ps[1] + (pt[1] - ps[1]) * kp]);
+
+        let target = if let Some(a) = self.accent_override.get() {
+            a
+        } else if let Some(t) = self.theme.try_borrow().ok().and_then(|t| *t) {
+            themes::hex_rgb(t.accent)
+        } else {
+            NEUTRAL_ACCENT
+        };
+        match self.accent_shown.get() {
+            None => self.accent_shown.set(Some(target)),
+            Some(_) if dt <= 0.0 => self.accent_shown.set(Some(target)),
+            Some(shown) => {
+                let ka = 1.0 - (-dt / 0.35).exp();
+                self.accent_shown.set(Some([
+                    shown[0] + (target[0] - shown[0]) * ka,
+                    shown[1] + (target[1] - shown[1]) * ka,
+                    shown[2] + (target[2] - shown[2]) * ka,
+                ]));
+            }
+        }
+
+        if let Ok(mut ripples) = self.ripples.try_borrow_mut() {
+            for r in ripples.iter_mut() {
+                if r[2] >= 0.0 {
+                    r[2] += dt;
+                    if r[2] > 2.5 {
+                        r[2] = -1.0;
+                    }
+                }
+            }
+        }
+
+        match self.fade_phase.get() {
+            FadePhase::Out => {
+                let t = self.fade_t.get() + dt;
+                self.fade_t.set(t);
+                let f = (t / 0.40).min(1.0);
+                let s = f * f * (3.0 - 2.0 * f);
+                self.fade.set((1.0 - s).max(0.0));
+                if t >= 0.40 {
+                    let pending = self
+                        .pending_theme
+                        .try_borrow_mut()
+                        .ok()
+                        .and_then(|mut p| p.take());
+                    if let Some(p) = pending {
+                        if let Ok(mut th) = self.theme.try_borrow_mut() {
+                            *th = Some(p);
+                        }
+                    }
+                    self.fade_phase.set(FadePhase::In);
+                    self.fade_t.set(0.0);
+                    self.fade.set(0.0);
+                }
+            }
+            FadePhase::In => {
+                let t = self.fade_t.get() + dt;
+                self.fade_t.set(t);
+                let f = (t / 0.70).min(1.0);
+                let s = f * f * (3.0 - 2.0 * f);
+                self.fade.set(s.min(1.0));
+                if t >= 0.70 {
+                    self.fade.set(1.0);
+                    self.fade_phase.set(FadePhase::Idle);
+                }
+            }
+            FadePhase::Idle => {}
+        }
+
+        if self.intro.get() < 1.0 {
+            self.intro.set((self.intro.get() + dt / 1.6).min(1.0));
+        }
+    }
+
+    // ------------------------------------------------------------------ render
+
+    fn on_render(self: &Rc<Self>, area: &GLArea) {
+        let t0 = Instant::now();
+        if let Err(e) = self.render_impl(area) {
+            eprintln!("vaanam-rs: render error: {}", e);
+        }
+        let _ = t0;
+    }
+
+    fn render_impl(&self, area: &GLArea) -> anyhow::Result<()> {
+        let now = std::time::Instant::now();
+        let now_us = self.frame_time_us.take();
+        let dt = if let (Some(n), Some(l)) = (now_us, self.last_render_us.get()) {
+            (n - l) as f32 / 1_000_000.0
+        } else if let Some(last) = self.last_time.get() {
+            (now.duration_since(last).as_secs_f64()) as f32
+        } else {
+            0.0
+        };
+        if now_us.is_some() {
+            self.last_render_us.set(now_us);
+        }
+        self.last_time.set(Some(now));
+        let dt = dt.clamp(0.0, 0.1);
+        self.advance(dt);
+
+        let scale = area.scale_factor();
+        let w = (area.width() * scale).max(1);
+        let h = (area.height() * scale).max(1);
+        let (ow, oh) = offscreen_size(w, h, self.render_scale, self.sky_max_pixels);
+
+        let theme_opt = self.theme.try_borrow().ok().and_then(|t| *t);
+        let (c1, c2, c3, bg, accent, dim, glass_dark, scene_name) = if let Some(t) = theme_opt {
+            (
+                t.c1,
+                t.c2,
+                t.c3,
+                t.bg,
+                themes::hex_rgb(t.accent),
+                self.dim_override.get().unwrap_or(t.dim),
+                t.glass,
+                t.shader,
+            )
+        } else {
+            (
+                NEUTRAL_C1,
+                NEUTRAL_C2,
+                NEUTRAL_C3,
+                NEUTRAL_BG,
+                NEUTRAL_ACCENT,
+                self.dim_override.get().unwrap_or(NEUTRAL_DIM),
+                NEUTRAL_GLASS,
+                "aurora",
+            )
+        };
+
+        let time = self.time.get();
+        let energy = self.energy_shown.get();
+        let seed = self.seed.get();
+        let fade = self.fade.get();
+        let intro = self.intro.get();
+        let opacity = self.opacity.get();
+        let corner = self.corner.get() * scale as f32;
+        let cursor_shown = self.cursor_shown.get();
+        let cursor_vis = self.cursor_vis.get();
+        let par = self.par.get();
+        let accent_shown = self.accent_shown.get().unwrap_or(accent);
+        let day = if let Some(d) = self.daytime_override.get() {
+            d
+        } else if let Some(d) = self.sky_time {
+            d
+        } else {
+            let lt = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as f64)
+                .unwrap_or(0.0);
+            let local = lt % 86400.0;
+            (local / 86400.0) as f32
+        };
+
+        let mut rvals = Vec::with_capacity(16);
+        if let Ok(ripples) = self.ripples.try_borrow() {
+            for r in ripples.iter() {
+                if r[2] >= 0.0 && r[2] <= 2.5 {
+                    rvals.extend_from_slice(&[r[0], 1.0 - r[1], r[2], r[3]]);
+                } else {
+                    rvals.extend_from_slice(&[0.0, 0.0, -1.0, 0.0]);
+                }
+            }
+        }
+        let mut grects = Vec::with_capacity(24);
+        let mut gpars = Vec::with_capacity(24);
+        if let Ok(glass) = self.glass_rects.try_borrow() {
+            for i in 0..6 {
+                if i < glass.len() {
+                    let (x, y, rw, rh, rad, stg, blur) = glass[i];
+                    let x_px = x * scale as f32;
+                    let y_px = y * scale as f32;
+                    let w_px = rw * scale as f32;
+                    let h_px = rh * scale as f32;
+                    let y_gl = h as f32 - (y_px + h_px);
+                    grects.extend_from_slice(&[x_px, y_gl, w_px, h_px]);
+                    gpars.extend_from_slice(&[
+                        rad * scale as f32,
+                        stg,
+                        glass_dark,
+                        blur * scale as f32,
+                    ]);
+                } else {
+                    grects.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+                    gpars.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+
+        let es = area.context().map(|c| c.uses_es()).unwrap_or(false);
+        let header = shader_header(es);
+
+        let mut gl_guard = self
+            .gl
+            .try_borrow_mut()
+            .map_err(|e| anyhow::anyhow!("gl borrow: {}", e))?;
+        let st = match gl_guard.as_mut() {
+            Some(s) => s,
+            None => {
+                if !self.no_gl_state_printed.get() {
+                    self.no_gl_state_printed.set(true);
+                    return Err(anyhow::anyhow!("no GL state"));
+                }
+                return Ok(());
+            }
+        };
+
+        if st.fbo.is_none() || st.fbo_w != ow || st.fbo_h != oh {
+            create_target(st, ow, oh);
+            eprintln!(
+                "vaanam-rs: sky offscreen {}x{} window {}x{} scale {}",
+                ow, oh, w, h, scale
+            );
+        }
+
+        if !self.printed_info.get() {
+            self.printed_info.set(true);
+            let ver = unsafe { st.gl.get_parameter_string(glow::VERSION) };
+            let ren = unsafe { st.gl.get_parameter_string(glow::RENDERER) };
+            eprintln!(
+                "vaanam-rs: GL {} | {} | {} | offscreen {}",
+                ver,
+                ren,
+                if es { "GLES" } else { "GL" },
+                st.fbo_fmt
+            );
+        }
+
+        // ---- pass 1: scene into offscreen ----
+        unsafe {
+            st.gl.bind_framebuffer(glow::FRAMEBUFFER, st.fbo);
+            st.gl.viewport(0, 0, ow, oh);
+            st.gl.disable(glow::BLEND);
+            st.gl.disable(glow::DEPTH_TEST);
+            st.gl.disable(glow::SCISSOR_TEST);
+            st.gl.clear_color(0.0, 0.0, 0.0, 1.0);
+            st.gl.clear(glow::COLOR_BUFFER_BIT);
+            st.gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+
+        let scene_prog = {
+            let mut errs = self.shader_errors.try_borrow_mut().ok();
+            let mut empty = HashSet::new();
+            let errs_ref = errs.as_deref_mut().unwrap_or(&mut empty);
+            get_scene_prog(st, header, &self.shader_dir, scene_name, errs_ref)
+        };
+        if let Some(prog) = scene_prog {
+            if let Some(vao) = st.vao {
+                unsafe {
+                    st.gl.use_program(Some(prog));
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_time", time);
+                    set_uniform_2f(&st.gl, &mut st.locs, prog, "u_res", ow as f32, oh as f32);
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_energy", energy);
+                    set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c1", c1[0], c1[1], c1[2]);
+                    set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c2", c2[0], c2[1], c2[2]);
+                    set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c3", c3[0], c3[1], c3[2]);
+                    set_uniform_3f(&st.gl, &mut st.locs, prog, "u_bg", bg[0], bg[1], bg[2]);
+                    set_uniform_2f(
+                        &st.gl,
+                        &mut st.locs,
+                        prog,
+                        "u_cursor",
+                        cursor_shown[0],
+                        1.0 - cursor_shown[1],
+                    );
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_seed", seed);
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_daytime", day);
+                    st.gl.bind_vertex_array(Some(vao));
+                    st.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    st.gl.bind_vertex_array(None);
+                }
+            }
+        }
+
+        // ---- pass 2: post to GTK framebuffer ----
+        area.attach_buffers();
+        unsafe {
+            st.gl.viewport(0, 0, w, h);
+            st.gl.disable(glow::BLEND);
+            st.gl.disable(glow::DEPTH_TEST);
+            st.gl.disable(glow::SCISSOR_TEST);
+            st.gl.clear_color(0.0, 0.0, 0.0, 0.0);
+            st.gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+
+        if let Some(post) = st.post_prog {
+            if let Some(vao) = st.vao {
+                unsafe {
+                    st.gl.use_program(Some(post));
+                    st.gl.active_texture(glow::TEXTURE0);
+                    st.gl.bind_texture(glow::TEXTURE_2D, st.tex);
+                    set_uniform_1i(&st.gl, &mut st.locs, post, "u_scene", 0);
+                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_res", w as f32, h as f32);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_time", time);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_dim", dim);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_fade", fade);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_intro", intro);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_opacity", opacity);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_corner", corner);
+                    set_uniform_1f(&st.gl, &mut st.locs, post, "u_energy", energy);
+                    set_uniform_3f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_accent",
+                        accent_shown[0],
+                        accent_shown[1],
+                        accent_shown[2],
+                    );
+                    set_uniform_3f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_cursor",
+                        cursor_shown[0],
+                        1.0 - cursor_shown[1],
+                        cursor_vis,
+                    );
+                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0], par[1]);
+                    set_uniform_4fv(&st.gl, &mut st.locs, post, "u_ripples", &rvals);
+                    set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_rect", &grects);
+                    set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_par", &gpars);
+                    st.gl.bind_vertex_array(Some(vao));
+                    st.gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                    st.gl.bind_vertex_array(None);
+                }
+            }
+        }
+
+        self.first_frame_done.set(true);
+        self.frames.set(self.frames.get() + 1);
+        if self.first_frame_ms.get().is_none() {
+            self.first_frame_ms
+                .set(Some(self.start.elapsed().as_millis() as u64));
+        }
+
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------ uniform helpers
+}
+
+/// Scene shader names derived from themes::ORDER (deduplicated, in ORDER order).
+fn scene_names() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for name in themes::ORDER {
+        let shader = themes::get(name).shader;
+        if !out.iter().any(|s| s == shader) {
+            out.push(shader.to_string());
+        }
+    }
+    out
+}
+
+/// Target frame rate for the sky given pause/active state and recent activity.
+fn target_fps(
+    paused: bool,
+    active: bool,
+    secs_since_activity: f64,
+    fps: u32,
+    idle_fps: u32,
+    calm_fps: u32,
+    calm_after: f64,
+    still_after: f64,
+) -> f64 {
+    if paused {
+        return 2.0;
+    }
+    if still_after > 0.0 && secs_since_activity >= still_after {
+        return 0.0;
+    }
+    if active {
+        if secs_since_activity >= calm_after {
+            calm_fps.max(1) as f64
+        } else {
+            fps.max(1) as f64
+        }
+    } else {
+        idle_fps.min(calm_fps).max(1) as f64
+    }
+}
+
+/// Which pacing source should drive the sky for a given target rate.
+/// The frame clock drives the sky only at the full rate; any lower rate uses the timer.
+fn pacing_kind(target: f64, full_fps: u32) -> &'static str {
+    if target <= 0.0 {
+        "still"
+    } else if target >= full_fps as f64 {
+        "clock"
+    } else {
+        "timer"
+    }
+}
+
+fn trace_sky() -> bool {
+    match std::env::var("VAANAM_TRACE") {
+        Ok(v) => v.split(|c| c == ',' || c == ' ' || c == ':').any(|p| p == "sky"),
+        Err(_) => false,
+    }
+}
+
+/// Pacing by schedule. Returns (draw now?, the new next-due time).
+fn frame_step(
+    next_due_us: Option<i64>,
+    now_us: i64,
+    target_fps: u32,
+    tick_period_us: i64,
+) -> (bool, Option<i64>) {
+    let interval = 1_000_000 / target_fps.max(1) as i64;
+    let slack = (tick_period_us / 2).clamp(0, 8000);
+    let next_due = match next_due_us {
+        None => return (true, Some(now_us + interval)),
+        Some(v) => v,
+    };
+    if now_us >= next_due - slack {
+        let mut new_next = next_due + interval;
+        if new_next < now_us {
+            new_next = now_us + interval;
+        }
+        (true, Some(new_next))
+    } else {
+        (false, Some(next_due))
+    }
+}
+
+fn offscreen_size(w_px: i32, h_px: i32, render_scale: f32, max_pixels: u32) -> (i32, i32) {
+    let mut ow = ((w_px as f32 * render_scale) as i32).max(16);
+    let mut oh = ((h_px as f32 * render_scale) as i32).max(16);
+    let budget = max_pixels.max(1) as f64;
+    let pixels = ow as f64 * oh as f64;
+    if pixels > budget {
+        let k = (budget / pixels).sqrt();
+        ow = ((ow as f64 * k) as i32).max(16);
+        oh = ((oh as f64 * k) as i32).max(16);
+    }
+    (ow, oh)
+}
+
+pub fn cpu_seconds() -> f64 {
+    // SAFETY: getrusage writes into a zero-initialized rusage struct owned by this function.
+    unsafe {
+        let mut ru: libc::rusage = std::mem::zeroed();
+        if libc::getrusage(libc::RUSAGE_SELF, &mut ru) != 0 {
+            return 0.0;
+        }
+        let user = ru.ru_utime.tv_sec as f64 + ru.ru_utime.tv_usec as f64 / 1_000_000.0;
+        let sys = ru.ru_stime.tv_sec as f64 + ru.ru_stime.tv_usec as f64 / 1_000_000.0;
+        user + sys
+    }
+}
+
+fn shader_header(es: bool) -> &'static str {
+    if es {
+        "#version 300 es\nprecision highp float;\nprecision highp int;\n"
+    } else {
+        "#version 330 core\n"
+    }
+}
+
+fn read_shader(shader_dir: &Path, filename: &str) -> Option<String> {
+    let path = shader_dir.join(filename);
+    match std::fs::read_to_string(&path) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+            None
+        }
+    }
+}
+
+fn compile_post(gl: &glow::Context, header: &str, shader_dir: &Path) -> Option<glow::Program> {
+    let vert = format!("{}{}", header, VERT_SRC);
+    let body = read_shader(shader_dir, "post.frag");
+    if let Some(body) = body {
+        let frag = format!("{}{}\n{}", header, POST_UNIFORMS, body);
+        match compile_program(gl, &vert, &frag) {
+            Ok(p) => return Some(p),
+            Err(e) => {
+                eprintln!("vaanam-rs: post shader failed: {}", e);
+            }
+        }
+    }
+    let frag = format!("{}{}\n{}", header, POST_UNIFORMS, FALLBACK_POST);
+    match compile_program(gl, &vert, &frag) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("vaanam-rs: fallback post shader failed: {}", e);
+            None
+        }
+    }
+}
+
+fn compile_scene(
+    gl: &glow::Context,
+    header: &str,
+    shader_dir: &Path,
+    name: &str,
+    errors: &mut HashSet<String>,
+) -> Option<glow::Program> {
+    let vert = format!("{}{}", header, VERT_SRC);
+    let body = read_shader(shader_dir, &format!("{}.frag", name));
+    if let Some(body) = body {
+        let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
+        match compile_program(gl, &vert, &frag) {
+            Ok(p) => return Some(p),
+            Err(e) => {
+                if errors.insert(name.to_string()) {
+                    eprintln!("vaanam-rs: scene shader {:?} failed: {}", name, e);
+                }
+            }
+        }
+    }
+    let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, FALLBACK_SCENE);
+    match compile_program(gl, &vert, &frag) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            eprintln!("vaanam-rs: fallback scene shader failed: {}", e);
+            None
+        }
+    }
+}
+
+fn get_scene_prog(
+    st: &mut GlState,
+    header: &str,
+    shader_dir: &Path,
+    name: &str,
+    errors: &mut HashSet<String>,
+) -> Option<glow::Program> {
+    if let Some(p) = st.scene_progs.get(name) {
+        return *p;
+    }
+    let p = compile_scene(&st.gl, header, shader_dir, name, errors);
+    st.scene_progs.insert(name.to_string(), p);
+    p
+}
+
+fn create_target(st: &mut GlState, w: i32, h: i32) {
+    let gl = &st.gl;
+    unsafe {
+        if let Some(fbo) = st.fbo.take() {
+            gl.delete_framebuffer(fbo);
+        }
+        if let Some(tex) = st.tex.take() {
+            gl.delete_texture(tex);
+        }
+        let tex = match gl.create_texture() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("vaanam-rs: create texture: {:?}", e);
+                return;
+            }
+        };
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA16F as i32,
+            w,
+            h,
+            0,
+            glow::RGBA,
+            glow::HALF_FLOAT,
+            glow::PixelUnpackData::Slice(None),
+        );
+        let fbo = match gl.create_framebuffer() {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("vaanam-rs: create framebuffer: {:?}", e);
+                gl.delete_texture(tex);
+                return;
+            }
+        };
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
+        gl.framebuffer_texture_2d(
+            glow::FRAMEBUFFER,
+            glow::COLOR_ATTACHMENT0,
+            glow::TEXTURE_2D,
+            Some(tex),
+            0,
+        );
+        let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        let mut fmt = "RGBA16F";
+        if status != glow::FRAMEBUFFER_COMPLETE {
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                w,
+                h,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            let status2 = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            fmt = "RGBA8";
+            if status2 != glow::FRAMEBUFFER_COMPLETE {
+                eprintln!(
+                    "vaanam-rs: offscreen framebuffer incomplete (0x{:x})",
+                    status2
+                );
+            }
+        }
+        gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        st.tex = Some(tex);
+        st.fbo = Some(fbo);
+        st.fbo_w = w;
+        st.fbo_h = h;
+        st.fbo_fmt = fmt;
+    }
+}
+
+fn loc(
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    gl: &glow::Context,
+    prog: glow::Program,
+    name: &str,
+) -> Option<glow::UniformLocation> {
+    let key = (prog, name.to_string());
+    if let Some(v) = locs.get(&key) {
+        return *v;
+    }
+    let l = unsafe { gl.get_uniform_location(prog, name) };
+    locs.insert(key, l);
+    l
+}
+
+fn set_uniform_1f(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    v: f32,
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_1_f32(Some(&l), v); }
+    }
+}
+
+fn set_uniform_1i(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    v: i32,
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_1_i32(Some(&l), v); }
+    }
+}
+
+fn set_uniform_2f(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    a: f32,
+    b: f32,
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_2_f32(Some(&l), a, b); }
+    }
+}
+
+fn set_uniform_3f(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    a: f32,
+    b: f32,
+    c: f32,
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_3_f32(Some(&l), a, b, c); }
+    }
+}
+
+fn set_uniform_4fv(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    vals: &[f32],
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_4_f32_slice(Some(&l), vals); }
+    }
+}
+
+// ------------------------------------------------------------------ compile
+
+fn compile_program(
+    gl: &glow::Context,
+    vert_src: &str,
+    frag_src: &str,
+) -> Result<glow::Program, String> {
+    unsafe {
+        let vs = gl
+            .create_shader(glow::VERTEX_SHADER)
+            .map_err(|e| format!("create vertex shader: {:?}", e))?;
+        gl.shader_source(vs, vert_src);
+        gl.compile_shader(vs);
+        if !gl.get_shader_compile_status(vs) {
+            let log = gl.get_shader_info_log(vs);
+            gl.delete_shader(vs);
+            return Err(format!("vertex shader error:\n{}", log));
+        }
+        let fs = gl.create_shader(glow::FRAGMENT_SHADER).map_err(|e| {
+            gl.delete_shader(vs);
+            format!("create fragment shader: {:?}", e)
+        })?;
+        gl.shader_source(fs, frag_src);
+        gl.compile_shader(fs);
+        if !gl.get_shader_compile_status(fs) {
+            let log = gl.get_shader_info_log(fs);
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            return Err(format!("fragment shader error:\n{}", log));
+        }
+        let prog = gl.create_program().map_err(|e| {
+            gl.delete_shader(vs);
+            gl.delete_shader(fs);
+            format!("create program: {:?}", e)
+        })?;
+        gl.attach_shader(prog, vs);
+        gl.attach_shader(prog, fs);
+        gl.link_program(prog);
+        gl.delete_shader(vs);
+        gl.delete_shader(fs);
+        if !gl.get_program_link_status(prog) {
+            let log = gl.get_program_info_log(prog);
+            gl.delete_program(prog);
+            return Err(format!("link error:\n{}", log));
+        }
+        Ok(prog)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn count_frames(tick_period_us: i64, target_fps: u32, ticks: usize) -> usize {
+        let mut next_due: Option<i64> = None;
+        let mut now = 0i64;
+        let mut frames = 0usize;
+        for _ in 0..ticks {
+            let (due, new_next) = frame_step(next_due, now, target_fps, tick_period_us);
+            next_due = new_next;
+            if due {
+                frames += 1;
+            }
+            now += tick_period_us;
+        }
+        frames
+    }
+
+    #[test]
+    fn frame_due_none_is_due() {
+        assert!(frame_step(None, 0, 30, 16667).0);
+    }
+
+    #[test]
+    fn frame_step_gap_draws_once() {
+        let (due, next) = frame_step(None, 0, 30, 16667);
+        assert!(due);
+        let (due2, next2) = frame_step(next, 2_000_000, 30, 16667);
+        assert!(due2);
+        assert_eq!(next2, Some(2_000_000 + 33333));
+        let (due3, _) = frame_step(next2, 2_000_000 + 16667, 30, 16667);
+        assert!(!due3);
+    }
+
+    #[test]
+    fn frame_due_60hz_target_30() {
+        let frames = count_frames(16667, 30, 120);
+        assert!((59..=61).contains(&frames), "frames={}", frames);
+    }
+
+    #[test]
+    fn frame_due_44hz_target_30() {
+        let frames = count_frames(1_000_000 / 44, 30, 44);
+        assert!((28..=31).contains(&frames), "frames={}", frames);
+    }
+
+    #[test]
+    fn frame_due_120hz_target_30() {
+        let frames = count_frames(1_000_000 / 120, 30, 120);
+        assert!((29..=31).contains(&frames), "frames={}", frames);
+    }
+
+    #[test]
+    fn frame_due_60hz_target_15() {
+        let frames = count_frames(16667, 15, 60);
+        assert!((14..=16).contains(&frames), "frames={}", frames);
+    }
+
+    #[test]
+    fn target_fps_rules() {
+        assert_eq!(target_fps(true, true, 0.0, 30, 15, 12, 8.0, 180.0), 2.0);
+        assert_eq!(target_fps(false, true, 0.0, 30, 15, 12, 8.0, 180.0), 30.0);
+        assert_eq!(target_fps(false, true, 7.9, 30, 15, 12, 8.0, 180.0), 30.0);
+        assert_eq!(target_fps(false, true, 8.0, 30, 15, 12, 8.0, 180.0), 12.0);
+        assert_eq!(target_fps(false, true, 100.0, 30, 15, 12, 8.0, 180.0), 12.0);
+        assert_eq!(target_fps(false, false, 0.0, 30, 15, 12, 8.0, 180.0), 12.0);
+        assert_eq!(target_fps(false, false, 0.0, 30, 10, 12, 8.0, 180.0), 10.0);
+        assert_eq!(target_fps(false, true, 0.0, 30, 15, 30, 8.0, 180.0), 30.0);
+        assert_eq!(target_fps(false, true, 100.0, 30, 15, 30, 8.0, 180.0), 30.0);
+        assert_eq!(target_fps(false, true, 179.0, 30, 15, 12, 8.0, 180.0), 12.0);
+        assert_eq!(target_fps(false, true, 181.0, 30, 15, 12, 8.0, 180.0), 0.0);
+        assert_eq!(target_fps(false, true, 100000.0, 30, 15, 12, 8.0, 0.0), 12.0);
+        assert_eq!(target_fps(false, false, 181.0, 30, 15, 12, 8.0, 180.0), 0.0);
+        assert_eq!(target_fps(false, false, 179.0, 30, 15, 12, 8.0, 180.0), 12.0);
+        assert_eq!(target_fps(false, false, 100000.0, 30, 15, 12, 8.0, 0.0), 12.0);
+    }
+
+    #[test]
+    fn pacing_kind_rules() {
+        assert_eq!(pacing_kind(0.0, 30), "still");
+        assert_eq!(pacing_kind(-1.0, 30), "still");
+        assert_eq!(pacing_kind(30.0, 30), "clock");
+        assert_eq!(pacing_kind(12.0, 30), "timer");
+        assert_eq!(pacing_kind(15.0, 30), "timer");
+        assert_eq!(pacing_kind(60.0, 30), "clock");
+    }
+
+    #[test]
+    fn offscreen_size_budget() {
+        assert_eq!(offscreen_size(1320, 820, 0.5, 420_000), (660, 410));
+        let (w, h) = offscreen_size(2640, 1640, 0.5, 420_000);
+        assert!(w as u64 * h as u64 <= 420_000);
+        let aspect_in = 2640.0 / 1640.0;
+        let aspect_out = w as f64 / h as f64;
+        assert!((aspect_in - aspect_out).abs() / aspect_in < 0.01);
+        assert_eq!(offscreen_size(10, 10, 0.5, 420_000), (16, 16));
+    }
+}
+
+

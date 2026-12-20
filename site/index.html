@@ -1,0 +1,306 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vaanam — a terminal under a living sky</title>
+<meta name="description" content="A terminal under a living sky. Type-ahead suggestions, plain English commands, focus mode and 8 skies. Linux and macOS.">
+<meta name="color-scheme" content="dark">
+<link rel="canonical" href="https://vaanam.genwhy.ai/">
+<meta property="og:title" content="Vaanam — a terminal under a living sky">
+<meta property="og:description" content="A terminal under a living sky. Type-ahead suggestions, plain English commands, focus mode and 8 skies. Linux and macOS.">
+<meta property="og:image" content="https://vaanam.genwhy.ai/img/hero.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23070b14'/%3E%3Cpath d='M5 21 Q10 13 16 19 T27 17' fill='none' stroke='%235eead4' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;background:#070b14}
+body{margin:0;background:#070b14;color:#e6edf7;font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,Ubuntu,"Helvetica Neue",Arial,sans-serif;-webkit-font-smoothing:antialiased}
+img{max-width:100%;height:auto;display:block}
+a{color:#5eead4;text-decoration:underline;text-underline-offset:3px}
+a:hover{color:#9ff5e6}
+:focus-visible{outline:2px solid #5eead4;outline-offset:2px}
+.skip{position:absolute;left:-9999px;top:0;background:#5eead4;color:#04121a;padding:10px 16px;border-radius:0 0 10px 0;font-weight:600;z-index:20;text-decoration:none}
+.skip:focus{left:0}
+.aurora{position:fixed;inset:0;z-index:0;pointer-events:none;overflow:hidden}
+.aurora::before,.aurora::after{content:"";position:absolute;inset:-25%;filter:blur(90px);opacity:.5}
+.aurora::before{background:radial-gradient(38% 38% at 28% 32%,rgba(94,234,212,.38),transparent 70%),radial-gradient(42% 42% at 72% 28%,rgba(56,189,248,.32),transparent 70%);animation:drift1 52s ease-in-out infinite alternate}
+.aurora::after{background:radial-gradient(46% 46% at 55% 78%,rgba(167,139,250,.30),transparent 70%);animation:drift2 64s ease-in-out infinite alternate}
+@keyframes drift1{0%{transform:translate3d(-3%,-2%,0) scale(1)}50%{transform:translate3d(3%,2%,0) scale(1.08)}100%{transform:translate3d(-2%,3%,0) scale(1.04)}}
+@keyframes drift2{0%{transform:translate3d(2%,3%,0) scale(1.05)}50%{transform:translate3d(-3%,-2%,0) scale(1)}100%{transform:translate3d(3%,-3%,0) scale(1.06)}}
+@media (prefers-reduced-motion:reduce){.aurora::before,.aurora::after{animation:none}html{scroll-behavior:auto}}
+header,main,footer{position:relative;z-index:1}
+.wrap{max-width:1080px;margin:0 auto;padding:0 20px}
+.narrow{max-width:760px}
+.top{border-bottom:1px solid rgba(255,255,255,.06)}
+.top nav{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px 20px;max-width:1080px;margin:0 auto}
+.brand{font-family:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;font-size:1.05rem;letter-spacing:.04em;color:#e6edf7;text-decoration:none;font-weight:600}
+.links{display:flex;flex-wrap:wrap;gap:18px;font-size:.92rem}
+.links a{color:#9fb0c8;text-decoration:none}
+.links a:hover{color:#e6edf7}
+.hero{padding:72px 0 24px;text-align:center}
+.hero h1{font-family:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;font-size:clamp(3rem,9vw,5.5rem);letter-spacing:.04em;margin:0;line-height:1.05;color:#e6edf7;text-shadow:0 0 60px rgba(94,234,212,.25)}
+.lead{font-size:clamp(1.15rem,2.4vw,1.5rem);margin:14px 0 8px;color:#e6edf7}
+.sub{color:#9fb0c8;max-width:620px;margin:0 auto 28px}
+.cta{display:flex;flex-wrap:wrap;gap:12px;justify-content:center}
+.btn{display:inline-flex;align-items:center;padding:12px 22px;border-radius:12px;font-weight:600;text-decoration:none;border:1px solid rgba(255,255,255,.16);color:#e6edf7;background:rgba(255,255,255,.04)}
+.btn:hover{background:rgba(255,255,255,.09);color:#e6edf7}
+.btn.primary{background:#5eead4;color:#04121a;border-color:#5eead4}
+.btn.primary:hover{background:#8ff2e2;color:#04121a}
+.shot{margin:0;border-radius:16px;overflow:hidden;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03);box-shadow:0 0 90px rgba(94,234,212,.18),0 30px 80px rgba(0,0,0,.5)}
+.hero-shot{margin-top:48px}
+.section{padding:96px 0}
+.section h2{font-size:clamp(1.6rem,3.4vw,2.1rem);margin:0 0 18px;letter-spacing:-.01em}
+.section p{color:#9fb0c8}
+.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:28px}
+.card{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:20px}
+.card h3{font-size:1.02rem;margin:0 0 8px;color:#e6edf7}
+.card p{margin:0;font-size:.95rem;color:#9fb0c8}
+.shots{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:32px}
+.tablewrap{overflow-x:auto;border:1px solid rgba(255,255,255,.08);border-radius:16px;background:rgba(255,255,255,.03);margin-top:22px}
+table{width:100%;border-collapse:collapse;font-size:.95rem}
+th,td{padding:12px 16px;text-align:left;border-bottom:1px solid rgba(255,255,255,.07)}
+tr:last-child td{border-bottom:0}
+th{color:#9fb0c8;font-weight:600;font-size:.8rem;text-transform:uppercase;letter-spacing:.08em}
+td{color:#e6edf7}
+.keys{min-width:560px}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:28px;margin-top:28px}
+.col h3{font-size:1.1rem;margin:0 0 14px}
+.code{position:relative;margin:0 0 14px}
+.code pre{margin:0;padding:16px 76px 16px 18px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.08);border-radius:12px;overflow-x:auto;font-family:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;font-size:.88rem;line-height:1.5;color:#e6edf7}
+.code code{font-family:inherit}
+.copy{position:absolute;top:8px;right:8px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:#9fb0c8;border-radius:8px;padding:4px 10px;font-size:.78rem;cursor:pointer;font-family:inherit}
+.copy:hover{color:#e6edf7}
+.note{font-size:.92rem;margin-top:22px}
+.note code,.sub code{font-family:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;font-size:.9em;color:#e6edf7}
+kbd{display:inline-block;padding:2px 7px;border-radius:6px;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);box-shadow:inset 0 -1px 0 rgba(0,0,0,.35);font-family:ui-monospace,"JetBrains Mono","SF Mono",Menlo,Consolas,monospace;font-size:.82em;color:#e6edf7;white-space:nowrap}
+.points{list-style:none;padding:0;margin:24px 0 0;display:grid;gap:14px}
+.points li{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:18px 20px;color:#e6edf7}
+.foot{border-top:1px solid rgba(255,255,255,.08);padding:36px 0 48px;text-align:center;color:#9fb0c8;font-size:.92rem}
+.foot p{margin:6px 0}
+@media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:760px){.cols{grid-template-columns:1fr}.shots{grid-template-columns:1fr}}
+@media (max-width:700px){.section{padding:56px 0}.hero{padding:48px 0 16px}}
+@media (max-width:600px){.grid{grid-template-columns:1fr}.top nav{flex-direction:column;align-items:flex-start}}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<div class="aurora" aria-hidden="true"></div>
+
+<header class="top" id="top">
+  <nav aria-label="Main">
+    <a class="brand" href="#top">Vaanam</a>
+    <div class="links">
+      <a href="#features">Features</a>
+      <a href="#install">Install</a>
+      <a href="#keys">Keys</a>
+      <a href="#privacy">Privacy</a>
+      <a href="https://github.com/krishavh/vaanam">GitHub</a>
+    </div>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero" aria-labelledby="hero-title">
+    <div class="wrap">
+      <h1 id="hero-title">Vaanam</h1>
+      <p class="lead">A terminal under a living sky.</p>
+      <p class="sub">It suggests as you type, understands plain English, teaches you its own shortcuts, and rests when you rest.</p>
+      <div class="cta">
+        <a class="btn primary" href="#install">Install</a>
+        <a class="btn" href="https://github.com/krishavh/vaanam">View the source</a>
+      </div>
+      <figure class="shot hero-shot">
+        <img src="img/hero.webp" width="1320" height="783" decoding="async" fetchpriority="high" alt="The Vaanam terminal with an aurora sky, a suggestion in grey after the cursor and a side panel with system numbers">
+      </figure>
+    </div>
+  </section>
+
+  <section id="features" class="section" aria-labelledby="features-title">
+    <div class="wrap">
+      <h2 id="features-title">Features</h2>
+      <div class="grid">
+        <article class="card">
+          <h3>Type-ahead suggestions</h3>
+          <p>The rest of a known command appears in grey after the cursor. Tab, Right arrow or End accepts it.</p>
+        </article>
+        <article class="card">
+          <h3>Plain English to a command</h3>
+          <p>Type <code>install codex</code> or <code>what is using port 8080</code> and press Ctrl+Enter. Rules and recipes answer first, then a small model that runs on your own computer.</p>
+        </article>
+        <article class="card">
+          <h3>Shortcuts you can search</h3>
+          <p>Press F1 to see every key in the app, with a search field. A coach tells you the key next time and stops when you know it.</p>
+        </article>
+        <article class="card">
+          <h3>Split panes, tabs, broadcast</h3>
+          <p>Split right or down, open tabs, and type in all panes at once.</p>
+        </article>
+        <article class="card">
+          <h3>Focus mode</h3>
+          <p>15 minute sprints with a calm time bar, stand-up breaks, and one key to park a stray thought.</p>
+        </article>
+        <article class="card">
+          <h3>Find, links, ssh picker</h3>
+          <p>Search the scrollback, Ctrl+click a link, and pick a host from your ssh config.</p>
+        </article>
+        <article class="card">
+          <h3>Ask AI and explain</h3>
+          <p>Ask for a command in plain words, or explain the selection or the last output. Your own endpoint; off by default.</p>
+        </article>
+        <article class="card">
+          <h3>8 skies</h3>
+          <p>Sky follows the real time of day. Seven more scenes: Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha.</p>
+        </article>
+        <article class="card">
+          <h3>Close guard</h3>
+          <p>Press again to close when a program is still running.</p>
+        </article>
+        <article class="card">
+          <h3>Session restore</h3>
+          <p>Tabs come back in their folders.</p>
+        </article>
+      </div>
+      <div class="shots">
+        <figure class="shot">
+          <img src="img/keys.webp" width="1320" height="783" loading="lazy" decoding="async" alt="The shortcuts list with search and ticks on learned keys">
+        </figure>
+        <figure class="shot">
+          <img src="img/ask.webp" width="1320" height="783" loading="lazy" decoding="async" alt="The ask card with a command for a plain English request">
+        </figure>
+        <figure class="shot">
+          <img src="img/focus.webp" width="1320" height="783" loading="lazy" decoding="async" alt="Focus mode with a timer pill above two panes">
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="power-title">
+    <div class="wrap narrow">
+      <h2 id="power-title">It rests when you rest</h2>
+      <p>The sky draws 30 frames a second while you type, 12 after 8 seconds of rest, and stands still after 3 minutes without activity. It stops when the window is hidden or the screen is locked. A key or new output wakes it.</p>
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr><th scope="col">State</th><th scope="col">Sky</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>While you type</td><td>30 frames a second</td></tr>
+            <tr><td>After 8 seconds of rest</td><td>12 frames a second</td></tr>
+            <tr><td>After 3 minutes without activity</td><td>still</td></tr>
+            <tr><td>Window hidden or screen locked</td><td>stopped</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="install" class="section" aria-labelledby="install-title">
+    <div class="wrap">
+      <h2 id="install-title">Install</h2>
+      <div class="cols">
+        <div class="col">
+          <h3>Linux</h3>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>git clone https://github.com/krishavh/vaanam &amp;&amp; cd vaanam</code></pre>
+          </div>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>./install.sh</code></pre>
+          </div>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>vaanam --doctor</code></pre>
+          </div>
+          <p class="note">Packages: Debian / Ubuntu <code>python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 python3-cairo libepoxy0</code>; Fedora <code>python3-gobject gtk3 vte291 python3-cairo libepoxy</code>; Arch <code>python-gobject gtk3 vte3 python-cairo libepoxy</code>. <code>python3-gi-cairo</code> is not needed.</p>
+        </div>
+        <div class="col">
+          <h3>macOS</h3>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>brew install gtk4 vte3 rust</code></pre>
+          </div>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>./install-mac.sh --check</code></pre>
+          </div>
+          <div class="code">
+            <button class="copy" type="button">Copy</button>
+            <pre><code>./install-mac.sh</code></pre>
+          </div>
+          <p class="note">The Mac build is the Rust window. Tested on an M3 Pro (macOS 27, GTK 4.24 and VTE from Homebrew).</p>
+        </div>
+      </div>
+      <p class="note">At the first start Vaanam can read the font, text size and scrollback of the terminal you use today (<code>vaanam-rs --discover</code> shows what it found; nothing leaves your computer).</p>
+    </div>
+  </section>
+
+  <section id="keys" class="section" aria-labelledby="keys-title">
+    <div class="wrap">
+      <h2 id="keys-title">Keys</h2>
+      <div class="tablewrap">
+        <table class="keys">
+          <thead>
+            <tr><th scope="col">Action</th><th scope="col">Linux</th><th scope="col">macOS</th></tr>
+          </thead>
+          <tbody>
+            <tr><td>Show the shortcuts list</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> or <kbd>F1</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>/</kbd> or <kbd>F1</kbd></td></tr>
+            <tr><td>Command palette</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd></td></tr>
+            <tr><td>Ask AI for a command</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Space</kbd></td></tr>
+            <tr><td>Explain the last output</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>X</kbd></td></tr>
+            <tr><td>New tab</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></td></tr>
+            <tr><td>Split right</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>D</kbd></td></tr>
+            <tr><td>Find in scrollback</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd></td></tr>
+            <tr><td>Next sky</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Y</kbd></td></tr>
+            <tr><td>Zen mode</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd></td></tr>
+            <tr><td>Voice command</td><td><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td><td><kbd>Cmd</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section id="privacy" class="section" aria-labelledby="privacy-title">
+    <div class="wrap narrow">
+      <h2 id="privacy-title">Privacy</h2>
+      <ul class="points">
+        <li>Suggestions and the small model run on your computer.</li>
+        <li>Type-ahead reads the screen, not your key strokes, so passwords are never seen.</li>
+        <li>AI questions go only to the endpoint you set, and it is off until you set one.</li>
+        <li>No account, no telemetry.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="made-title">
+    <div class="wrap narrow">
+      <h2 id="made-title">How it was made</h2>
+      <p>Vaanam is a home project by a dad and his son. Most of the code was written by an open-weight AI model that runs on two small computers at home, from written specifications. People and an AI assistant wrote the specifications, the tests and the reviews, and decided what to keep.</p>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  <div class="wrap">
+    <p>Made at home by Krishav &amp; Haarith</p>
+    <p><a href="mailto:support@genwhy.ai">support@genwhy.ai</a> · <a href="https://github.com/krishavh/vaanam">Source on GitHub</a> · MIT licence</p>
+  </div>
+</footer>
+
+<script>
+document.querySelectorAll('.copy').forEach(function (btn) {
+  btn.addEventListener('click', function () {
+    var code = btn.parentElement.querySelector('code');
+    if (!code || !navigator.clipboard) return;
+    navigator.clipboard.writeText(code.textContent).then(function () {
+      var old = btn.textContent;
+      btn.textContent = 'Copied';
+      setTimeout(function () { btn.textContent = old; }, 1400);
+    }).catch(function () {});
+  });
+});
+</script>
+</body>
+</html>

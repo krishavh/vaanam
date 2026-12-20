@@ -1,0 +1,17 @@
+__pycache__/
+shots/
+tools/raw/
+tools/*.log
+tools/*.out
+tools/review/
+router/.venv/
+router/out/
+router/data/
+rust/target/
+rust/*/target/
+router/data-r1/
+router/base/
+shots/promo/takes*/
+shots/promo/raw.mp4
+tools/run/
+queue/

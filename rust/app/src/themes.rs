@@ -1,0 +1,289 @@
+// Port of vaanam/themes.py: theme definitions, ANSI palettes and shader bindings.
+
+pub struct Theme {
+    pub name: &'static str,
+    pub shader: &'static str,
+    pub c1: [f32; 3],
+    pub c2: [f32; 3],
+    pub c3: [f32; 3],
+    pub bg: [f32; 3],
+    pub fg: &'static str,
+    pub cursor: &'static str,
+    pub accent: &'static str,
+    pub palette: [&'static str; 16],
+    pub dim: f32,
+    pub glass: f32,
+}
+
+pub const ORDER: [&str; 8] = [
+    "sky", "aurora", "nebula", "horizon", "abyss", "ember", "void", "mecha",
+];
+
+static THEMES: [Theme; 8] = [
+    Theme {
+        name: "sky",
+        shader: "sky",
+        c1: [1.00, 0.74, 0.45],
+        c2: [0.30, 0.52, 0.95],
+        c3: [0.78, 0.84, 1.00],
+        bg: [0.015, 0.020, 0.060],
+        fg: "#e8eeff",
+        cursor: "#ffd9a8",
+        accent: "#8fb8ff",
+        palette: [
+            "#0a1020", "#ff6f8a", "#6fe0b0", "#ffd98a",
+            "#7fb0ff", "#b89bff", "#5fd8ff", "#d6e2f5",
+            "#5f6f8f", "#ff8fa8", "#8ff0c8", "#ffe6a8",
+            "#9cc4ff", "#d0b8ff", "#8fe8ff", "#f2f7ff",
+        ],
+        dim: 0.10,
+        glass: 0.50,
+    },
+    Theme {
+        name: "aurora",
+        shader: "aurora",
+        c1: [0.10, 0.95, 0.60],
+        c2: [0.15, 0.55, 0.95],
+        c3: [0.62, 0.30, 0.95],
+        bg: [0.010, 0.020, 0.045],
+        fg: "#d6f5ec",
+        cursor: "#5cffc8",
+        accent: "#5cffc8",
+        palette: [
+            "#0b1220", "#ff6b8a", "#5cffc8", "#ffe08a",
+            "#6fb8ff", "#c79bff", "#5fe6ff", "#cfe6e0",
+            "#6b7a94", "#ff8fa8", "#8dffd8", "#ffeaa8",
+            "#9ccfff", "#dbb8ff", "#8ff0ff", "#f2fffb",
+        ],
+        dim: 0.42,
+        glass: 0.55,
+    },
+    Theme {
+        name: "nebula",
+        shader: "nebula",
+        c1: [0.95, 0.25, 0.65],
+        c2: [0.30, 0.28, 0.95],
+        c3: [1.00, 0.62, 0.28],
+        bg: [0.030, 0.018, 0.055],
+        fg: "#eadff5",
+        cursor: "#c78bff",
+        accent: "#c78bff",
+        palette: [
+            "#120c1e", "#ff6f9c", "#7fe6a8", "#ffd27a",
+            "#8f9bff", "#d18bff", "#6fd8ff", "#d9cfe8",
+            "#6d6a86", "#ff92b4", "#a3f0c2", "#ffe0a3",
+            "#b0b8ff", "#e4b3ff", "#9ae6ff", "#f6f0ff",
+        ],
+        dim: 0.45,
+        glass: 0.58,
+    },
+    Theme {
+        name: "horizon",
+        shader: "horizon",
+        c1: [1.00, 0.30, 0.62],
+        c2: [1.00, 0.62, 0.18],
+        c3: [0.25, 0.92, 1.00],
+        bg: [0.055, 0.020, 0.075],
+        fg: "#f6e6f2",
+        cursor: "#ff6ec7",
+        accent: "#ff6ec7",
+        palette: [
+            "#1a0f24", "#ff5f8f", "#6ff0b0", "#ffcf6a",
+            "#7aa8ff", "#ff7ad9", "#4fe6ff", "#e8d8ea",
+            "#6f6a88", "#ff86a8", "#93f5c8", "#ffdf8f",
+            "#9dc0ff", "#ff9ee6", "#7ff0ff", "#fff2fb",
+        ],
+        dim: 0.48,
+        glass: 0.60,
+    },
+    Theme {
+        name: "abyss",
+        shader: "abyss",
+        c1: [0.15, 0.90, 0.85],
+        c2: [0.08, 0.35, 0.85],
+        c3: [0.35, 0.95, 0.55],
+        bg: [0.008, 0.028, 0.038],
+        fg: "#d5f2f0",
+        cursor: "#4fd8ff",
+        accent: "#4fd8ff",
+        palette: [
+            "#08161c", "#ff6f7f", "#5fe6b0", "#ffe08a",
+            "#5aa8ff", "#9f9bff", "#4fd8ff", "#cfe6e6",
+            "#5f7a86", "#ff8f9c", "#86f0c8", "#ffeaa8",
+            "#86c0ff", "#b8b4ff", "#7fe6ff", "#eefcfb",
+        ],
+        dim: 0.40,
+        glass: 0.55,
+    },
+    Theme {
+        name: "ember",
+        shader: "ember",
+        c1: [1.00, 0.48, 0.12],
+        c2: [0.72, 0.12, 0.10],
+        c3: [1.00, 0.78, 0.30],
+        bg: [0.045, 0.022, 0.015],
+        fg: "#f5e6d8",
+        cursor: "#ffa24a",
+        accent: "#ffa24a",
+        palette: [
+            "#1a0f0a", "#ff6a5a", "#8fd88a", "#ffc46a",
+            "#7fa8d8", "#e08fb0", "#6fd0c8", "#e8d6c6",
+            "#7a6a60", "#ff8f7f", "#aae6a4", "#ffd68f",
+            "#9dc0e6", "#f0aac8", "#8fe0d8", "#fff2e6",
+        ],
+        dim: 0.46,
+        glass: 0.60,
+    },
+    Theme {
+        name: "void",
+        shader: "void",
+        c1: [0.55, 0.65, 0.85],
+        c2: [0.30, 0.36, 0.48],
+        c3: [0.85, 0.92, 1.00],
+        bg: [0.020, 0.024, 0.039],
+        fg: "#dfe6f5",
+        cursor: "#9fb4ff",
+        accent: "#9fb4ff",
+        palette: [
+            "#0c0f16", "#ff7a8a", "#8fe0b0", "#ffe0a0",
+            "#8fb0ff", "#c0a8ff", "#8fd8ff", "#d8dee8",
+            "#5f6a80", "#ff9aa8", "#a8ecc4", "#ffeab8",
+            "#a8c4ff", "#d4c0ff", "#a8e6ff", "#f2f6ff",
+        ],
+        dim: 0.30,
+        glass: 0.50,
+    },
+    Theme {
+        name: "mecha",
+        shader: "mecha",
+        c1: [0.95, 0.20, 0.16],
+        c2: [0.16, 0.48, 1.00],
+        c3: [0.76, 0.86, 1.00],
+        bg: [0.012, 0.016, 0.034],
+        fg: "#dfe8f7",
+        cursor: "#ff5a4a",
+        accent: "#4d9bff",
+        palette: [
+            "#0b1018", "#ff6a5a", "#6fe0a8", "#ffc46a",
+            "#4d9bff", "#b08fff", "#5fd8ff", "#d6e2f5",
+            "#6b7a90", "#ff8f80", "#8ff0c0", "#ffd98f",
+            "#7fb8ff", "#c8aaff", "#8fe8ff", "#f2f7ff",
+        ],
+        dim: 0.14,
+        glass: 0.50,
+    },
+];
+
+/// Return the theme for `name`, falling back to aurora.
+pub fn get(name: &str) -> &'static Theme {
+    for t in THEMES.iter() {
+        if t.name == name {
+            return t;
+        }
+    }
+    for t in THEMES.iter() {
+        if t.name == "aurora" {
+            return t;
+        }
+    }
+    &THEMES[1]
+}
+
+/// Return the theme one step after `name` in ORDER, wrapping around.
+pub fn next(name: &str) -> &'static Theme {
+    let idx = ORDER.iter().position(|n| *n == name).unwrap_or(0);
+    get(ORDER[(idx + 1) % ORDER.len()])
+}
+
+/// Convert "#rrggbb" (or "#rgb") to an [r, g, b] array of floats 0..1.
+/// Bad input returns [1.0, 1.0, 1.0].
+pub fn hex_rgb(hex: &str) -> [f32; 3] {
+    let s = hex.trim();
+    let s = s.strip_prefix('#').unwrap_or(s);
+    let expanded: String;
+    let s = if s.len() == 3 {
+        expanded = s.chars().flat_map(|c| [c, c]).collect();
+        expanded.as_str()
+    } else {
+        s
+    };
+    if s.len() != 6 || !s.chars().all(|c| c.is_ascii_hexdigit()) {
+        return [1.0, 1.0, 1.0];
+    }
+    let v = match u32::from_str_radix(s, 16) {
+        Ok(v) => v,
+        Err(_) => return [1.0, 1.0, 1.0],
+    };
+    [
+        ((v >> 16) & 0xFF) as f32 / 255.0,
+        ((v >> 8) & 0xFF) as f32 / 255.0,
+        (v & 0xFF) as f32 / 255.0,
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_hex(h: &str) -> bool {
+        let s = h.strip_prefix('#').unwrap_or(h);
+        s.len() == 6 && s.chars().all(|c| c.is_ascii_hexdigit())
+    }
+
+    #[test]
+    fn eight_themes() {
+        assert_eq!(THEMES.len(), 8);
+        assert_eq!(ORDER.len(), 8);
+        for name in ORDER {
+            let t = get(name);
+            assert_eq!(t.name, name);
+        }
+    }
+
+    #[test]
+    fn palettes_have_16_valid_colors() {
+        for t in THEMES.iter() {
+            assert_eq!(t.palette.len(), 16);
+            for c in t.palette.iter() {
+                assert!(valid_hex(c), "bad palette color {} in {}", c, t.name);
+            }
+            assert!(valid_hex(t.fg), "bad fg in {}", t.name);
+            assert!(valid_hex(t.cursor), "bad cursor in {}", t.name);
+            assert!(valid_hex(t.accent), "bad accent in {}", t.name);
+        }
+    }
+
+    #[test]
+    fn next_cycles_all_eight() {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut cur = get("sky");
+        for _ in 0..8 {
+            seen.push(cur.name);
+            cur = next(cur.name);
+        }
+        assert_eq!(cur.name, "sky");
+        let mut sorted = seen.clone();
+        sorted.sort();
+        sorted.dedup();
+        assert_eq!(sorted.len(), 8);
+    }
+
+    #[test]
+    fn unknown_falls_back_to_aurora() {
+        assert_eq!(get("nope").name, "aurora");
+        assert_eq!(next("nope").name, "aurora");
+    }
+
+    #[test]
+    fn hex_parsing() {
+        let c = hex_rgb("#ff8000");
+        assert!((c[0] - 1.0).abs() < 1e-6);
+        assert!((c[1] - 128.0 / 255.0).abs() < 1e-6);
+        assert!(c[2].abs() < 1e-6);
+        assert_eq!(hex_rgb("zzz"), [1.0, 1.0, 1.0]);
+        let short = hex_rgb("#f80");
+        assert!((short[0] - 1.0).abs() < 1e-6);
+        assert!((short[1] - 136.0 / 255.0).abs() < 1e-6);
+        assert!(short[2].abs() < 1e-6);
+    }
+}

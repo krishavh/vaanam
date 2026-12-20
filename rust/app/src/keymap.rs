@@ -1,0 +1,518 @@
+// Port of vaanam/keymap.py: one table of every keyboard shortcut.
+// Pure: no GTK, no file access. The table is compiled into the binary.
+
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Shortcut {
+    pub id: String,
+    pub group: String,
+    pub label: String,
+    pub keys: String,
+    pub mac_keys: String,
+    pub note: String,
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Table {
+    shortcuts: Vec<Shortcut>,
+}
+
+static TABLE: OnceLock<Table> = OnceLock::new();
+
+fn table() -> &'static Table {
+    TABLE.get_or_init(|| {
+        let raw = include_str!("../data/keymap.json");
+        match serde_json::from_str::<Table>(raw) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("vaanam-rs: keymap parse failed: {}", e);
+                Table {
+                    shortcuts: Vec::new(),
+                }
+            }
+        }
+    })
+}
+
+pub fn is_mac() -> bool {
+    crate::os::is_mac()
+}
+
+pub fn all() -> &'static [Shortcut] {
+    &table().shortcuts
+}
+
+pub fn get(id: &str) -> Option<&'static Shortcut> {
+    all().iter().find(|s| s.id == id)
+}
+
+fn raw_keys(sc: &Shortcut, mac: bool) -> &str {
+    if mac && !sc.mac_keys.is_empty() {
+        &sc.mac_keys
+    } else {
+        &sc.keys
+    }
+}
+
+pub fn keys_for(id: &str, mac: bool) -> String {
+    match get(id) {
+        Some(sc) => raw_keys(sc, mac).to_string(),
+        None => String::new(),
+    }
+}
+
+pub fn first_key(id: &str, mac: bool) -> String {
+    let k = keys_for(id, mac);
+    if k.is_empty() {
+        return String::new();
+    }
+    k.split(" or ").next().unwrap_or("").to_string()
+}
+
+const MODS: &[&str] = &["Ctrl", "Shift", "Alt", "Cmd", "Super", "Meta"];
+const MAC_MOD: &[(&str, &str)] = &[
+    ("Cmd", "\u{2318}"),
+    ("Shift", "\u{21e7}"),
+    ("Ctrl", "\u{2303}"),
+    ("Alt", "\u{2325}"),
+];
+const MAC_KEY: &[(&str, &str)] = &[
+    ("Esc", "esc"),
+    ("Tab", "\u{21e5}"),
+    ("Right", "\u{2192}"),
+    ("Left", "\u{2190}"),
+    ("Up", "\u{2191}"),
+    ("Down", "\u{2193}"),
+    ("Space", "Space"),
+    ("Enter", "\u{21a9}"),
+    ("Click", "Click"),
+];
+const MAC_ORDER: &[&str] = &["Ctrl", "Alt", "Shift", "Cmd"];
+
+fn split_alt(alt: &str) -> Vec<String> {
+    let mut mods: Vec<String> = Vec::new();
+    let mut rest = alt.to_string();
+    loop {
+        let mut matched = false;
+        for m in MODS {
+            let prefix = format!("{}+", m);
+            if rest.starts_with(&prefix) {
+                mods.push((*m).to_string());
+                rest = rest[prefix.len()..].to_string();
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            break;
+        }
+    }
+    mods.push(rest);
+    mods
+}
+
+fn mac_mod(m: &str) -> &str {
+    for (k, v) in MAC_MOD {
+        if *k == m {
+            return v;
+        }
+    }
+    m
+}
+
+fn mac_key(k: &str) -> &str {
+    for (a, b) in MAC_KEY {
+        if *a == k {
+            return b;
+        }
+    }
+    k
+}
+
+fn pretty_alt(alt: &str, mac: bool) -> String {
+    if !mac {
+        return alt.to_string();
+    }
+    let tokens = split_alt(alt);
+    if tokens.is_empty() {
+        return String::new();
+    }
+    let key = tokens[tokens.len() - 1].clone();
+    let mods = &tokens[..tokens.len() - 1];
+    let mut out = String::new();
+    for m in MAC_ORDER {
+        if mods.iter().any(|x| x == m) {
+            out.push_str(mac_mod(m));
+        }
+    }
+    out.push_str(mac_key(&key));
+    out
+}
+
+pub fn pretty(keys: &str, mac: bool) -> String {
+    if keys.is_empty() {
+        return String::new();
+    }
+    keys.split(" or ")
+        .map(|a| pretty_alt(a, mac))
+        .collect::<Vec<String>>()
+        .join(" or ")
+}
+
+pub fn caps(keys: &str, mac: bool) -> Vec<Vec<String>> {
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    let mut result = Vec::new();
+    for alt in keys.split(" or ") {
+        let tokens = split_alt(alt);
+        if mac {
+            if tokens.is_empty() {
+                continue;
+            }
+            let key = tokens[tokens.len() - 1].clone();
+            let mods = &tokens[..tokens.len() - 1];
+            let mut row: Vec<String> = Vec::new();
+            for m in MAC_ORDER {
+                if mods.iter().any(|x| x == m) {
+                    row.push(mac_mod(m).to_string());
+                }
+            }
+            row.push(mac_key(&key).to_string());
+            result.push(row);
+        } else {
+            result.push(tokens);
+        }
+    }
+    result
+}
+
+pub fn search(
+    query: &str,
+    mac: bool,
+    supported: &dyn Fn(&str) -> bool,
+) -> Vec<&'static Shortcut> {
+    let q = query.trim().to_lowercase();
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut found = Vec::new();
+    for sc in all() {
+        if !supported(&sc.id) {
+            continue;
+        }
+        if sc.id != "plain-english" && raw_keys(sc, mac).is_empty() {
+            continue;
+        }
+        if words.is_empty() {
+            found.push(sc);
+            continue;
+        }
+        let hay = format!(
+            "{} {} {} {} {}",
+            sc.label,
+            sc.group,
+            raw_keys(sc, mac),
+            sc.note,
+            sc.id
+        )
+        .to_lowercase();
+        if words.iter().all(|w| hay.contains(w)) {
+            found.push(sc);
+        }
+    }
+    found
+}
+
+pub fn layout_columns(group_sizes: &[usize], n: usize) -> Vec<Vec<usize>> {
+    let n = n.max(1);
+    let mut cols: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut totals: Vec<usize> = vec![0; n];
+    for (i, &size) in group_sizes.iter().enumerate() {
+        let mut best = 0usize;
+        for c in 1..n {
+            if totals[c] < totals[best] {
+                best = c;
+            }
+        }
+        cols[best].push(i);
+        totals[best] += size;
+    }
+    cols
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Combo {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub cmd: bool,
+    pub key: String,
+}
+
+pub fn parse_combo(text: &str) -> Option<Combo> {
+    let text = text.trim();
+    if text.is_empty() {
+        return None;
+    }
+    let mut ctrl = false;
+    let mut shift = false;
+    let mut alt = false;
+    let mut cmd = false;
+    let mut rest = text;
+    loop {
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("ctrl+") {
+            ctrl = true;
+            rest = &rest[5..];
+        } else if lower.starts_with("shift+") {
+            shift = true;
+            rest = &rest[6..];
+        } else if lower.starts_with("alt+") {
+            alt = true;
+            rest = &rest[4..];
+        } else if lower.starts_with("cmd+") {
+            cmd = true;
+            rest = &rest[4..];
+        } else if lower.starts_with("super+") {
+            cmd = true;
+            rest = &rest[6..];
+        } else if lower.starts_with("meta+") {
+            cmd = true;
+            rest = &rest[5..];
+        } else {
+            break;
+        }
+    }
+    if rest.is_empty() {
+        return None;
+    }
+    Some(Combo {
+        ctrl,
+        shift,
+        alt,
+        cmd,
+        key: rest.to_ascii_lowercase(),
+    })
+}
+
+pub fn combos_for(id: &str, mac: bool) -> Vec<Combo> {
+    let keys = keys_for(id, mac);
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    keys.split(" or ").filter_map(parse_combo).collect()
+}
+
+fn key_matches(combo_key: &str, shift: bool, key: &str) -> bool {
+    if combo_key == key {
+        return true;
+    }
+    match combo_key {
+        "]" => key == "bracketright" || (shift && key == "braceright"),
+        "[" => key == "bracketleft" || (shift && key == "braceleft"),
+        _ => false,
+    }
+}
+
+pub fn action_for(
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    cmd: bool,
+    key: &str,
+    mac: bool,
+    supported: &dyn Fn(&str) -> bool,
+) -> Option<&'static str> {
+    let key = key.to_ascii_lowercase();
+    for sc in all() {
+        if !supported(&sc.id) {
+            continue;
+        }
+        for combo in combos_for(&sc.id, mac) {
+            if combo.key == "click" {
+                continue;
+            }
+            if combo.ctrl != ctrl
+                || combo.shift != shift
+                || combo.alt != alt
+                || combo.cmd != cmd
+            {
+                continue;
+            }
+            if combo.key == "1..9" {
+                if key.len() == 1 {
+                    let b = key.as_bytes()[0];
+                    if b.is_ascii_digit() && b != b'0' {
+                        return Some(&sc.id);
+                    }
+                }
+            } else if key_matches(&combo.key, combo.shift, &key) {
+                return Some(&sc.id);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pretty_mac() {
+        assert_eq!(pretty("Cmd+T or Ctrl+Shift+T", true), "\u{2318}T or \u{2303}\u{21e7}T");
+    }
+
+    #[test]
+    fn pretty_linux() {
+        assert_eq!(pretty("Ctrl+Shift+T", false), "Ctrl+Shift+T");
+    }
+
+    #[test]
+    fn caps_plus() {
+        assert_eq!(caps("Ctrl++", false), vec![vec!["Ctrl".to_string(), "+".to_string()]]);
+    }
+
+    #[test]
+    fn caps_three_alts() {
+        let c = caps("Tab or Right or End", false);
+        assert_eq!(c.len(), 3);
+    }
+
+    #[test]
+    fn first_key_mac() {
+        assert_eq!(first_key("new-tab", true), "Cmd+T");
+    }
+
+    #[test]
+    fn parse_slash() {
+        let c = parse_combo("Ctrl+Shift+/").unwrap();
+        assert!(c.ctrl && c.shift && !c.alt && !c.cmd);
+        assert_eq!(c.key, "/");
+    }
+
+    #[test]
+    fn parse_plus() {
+        let c = parse_combo("Ctrl++").unwrap();
+        assert!(c.ctrl && !c.shift);
+        assert_eq!(c.key, "+");
+    }
+
+    #[test]
+    fn action_new_tab() {
+        assert_eq!(
+            action_for(true, true, false, false, "t", false, &|_| true),
+            Some("new-tab")
+        );
+    }
+
+    #[test]
+    fn action_next_tab() {
+        assert_eq!(
+            action_for(true, false, false, false, "pagedown", false, &|_| true),
+            Some("next-tab")
+        );
+    }
+
+    #[test]
+    fn action_goto_tab() {
+        assert_eq!(
+            action_for(false, false, true, false, "3", false, &|_| true),
+            Some("goto-tab")
+        );
+    }
+
+    #[test]
+    fn action_unsupported() {
+        assert_eq!(
+            action_for(true, true, false, false, "y", false, &|id| id != "next-sky"),
+            None
+        );
+    }
+
+    #[test]
+    fn parse_bracket() {
+        let c = parse_combo("Cmd+]").unwrap();
+        assert!(c.cmd && !c.shift);
+        assert_eq!(c.key, "]");
+    }
+
+    #[test]
+    fn parse_shift_bracket() {
+        let c = parse_combo("Cmd+Shift+]").unwrap();
+        assert!(c.cmd && c.shift);
+        assert_eq!(c.key, "]");
+    }
+
+    #[test]
+    fn parse_cmd_alt_right() {
+        let c = parse_combo("Cmd+Alt+Right").unwrap();
+        assert!(c.cmd && c.alt);
+        assert_eq!(c.key, "right");
+    }
+
+    #[test]
+    fn parse_ctrl_cmd_f() {
+        let c = parse_combo("Ctrl+Cmd+F").unwrap();
+        assert!(c.ctrl && c.cmd);
+        assert_eq!(c.key, "f");
+    }
+
+    #[test]
+    fn mac_split_right_cmd_d() {
+        assert_eq!(
+            action_for(false, false, false, true, "d", true, &|_| true),
+            Some("split-right")
+        );
+    }
+
+    #[test]
+    fn mac_split_down_cmd_shift_d() {
+        assert_eq!(
+            action_for(false, true, false, true, "d", true, &|_| true),
+            Some("split-down")
+        );
+    }
+
+    #[test]
+    fn mac_next_pane_cmd_bracketright() {
+        assert_eq!(
+            action_for(false, false, false, true, "bracketright", true, &|_| true),
+            Some("next-pane")
+        );
+    }
+
+    #[test]
+    fn mac_alt_right_no_action() {
+        assert_eq!(
+            action_for(false, false, true, false, "right", true, &|_| true),
+            None
+        );
+    }
+
+    #[test]
+    fn linux_alt_right_next_pane() {
+        assert_eq!(
+            action_for(false, false, true, false, "right", false, &|_| true),
+            Some("next-pane")
+        );
+    }
+
+    #[test]
+    fn table_size_and_groups() {
+        assert!(all().len() >= 36);
+        let gs: Vec<String> = all().iter().map(|sc| sc.group.clone()).collect();
+        for sc in all() {
+            assert!(gs.iter().any(|g| g == &sc.group), "bad group: {}", sc.group);
+        }
+    }
+
+    #[test]
+    fn search_split() {
+        let ids: Vec<String> = search("split", false, &|_| true)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect();
+        assert_eq!(ids, vec!["split-right".to_string(), "split-down".to_string()]);
+    }
+}

@@ -1,0 +1,3885 @@
+{
+"7z": {
+"desc": "7-zip archive tool",
+"flags": [
+"-p",
+"-o",
+"-y",
+"-mx=9"
+],
+"subs": [
+"x ",
+"a ",
+"l ",
+"t ",
+"e "
+]
+},
+"alias": {
+"desc": "define or show command aliases",
+"flags": [
+"-p",
+"--help"
+],
+"subs": [
+"-p ",
+"ll='ls -la' ",
+"gs='git status' "
+]
+},
+"ansible": {
+"desc": "automation and configuration tool",
+"flags": [
+"-m",
+"-a",
+"-i",
+"-l",
+"-u",
+"-b",
+"--check",
+"--limit"
+],
+"subs": [
+"-m ",
+"-a ",
+"-i ",
+"-l ",
+"--list-hosts",
+"--syntax-check",
+"--check"
+]
+},
+"apt": {
+"desc": "package manager for debian systems",
+"flags": [
+"-y",
+"-q",
+"--no-install-recommends",
+"--dry-run",
+"-s",
+"--only-upgrade"
+],
+"subs": [
+"update",
+"upgrade",
+"install ",
+"remove ",
+"search ",
+"show ",
+"list --installed",
+"autoremove",
+"purge ",
+"full-upgrade",
+"policy "
+]
+},
+"apt-cache": {
+"desc": "query the apt package cache",
+"flags": [
+"-n",
+"--names-only",
+"--installed",
+"--help"
+],
+"subs": [
+"search ",
+"show ",
+"policy ",
+"depends ",
+"rdepends ",
+"pkgnames "
+]
+},
+"apt-get": {
+"desc": "package manager for debian systems",
+"flags": [
+"-y",
+"-q",
+"--no-install-recommends",
+"--dry-run",
+"-s",
+"--fix-broken"
+],
+"subs": [
+"update",
+"upgrade",
+"install ",
+"remove ",
+"autoremove",
+"purge ",
+"clean",
+"dist-upgrade",
+"source "
+]
+},
+"awk": {
+"desc": "pattern scanning and processing",
+"flags": [
+"-F",
+"-v",
+"-f"
+],
+"subs": [
+"-F ",
+"-v ",
+"-f "
+]
+},
+"base64": {
+"desc": "encode or decode base64 data",
+"flags": [
+"-d",
+"-w",
+"-i",
+"-D"
+],
+"subs": [
+"-d ",
+"-w ",
+"-i "
+]
+},
+"basename": {
+"desc": "strip directory and suffix from names",
+"flags": [
+"-s",
+"-a",
+"-z"
+],
+"subs": [
+"-s ",
+"-a ",
+"-z "
+]
+},
+"black": {
+"desc": "python code formatter",
+"flags": [
+"--check",
+"--diff",
+"-l",
+"-S",
+"--preview",
+"--quiet"
+],
+"subs": [
+"--check ",
+"--diff ",
+"-l ",
+"-S ",
+"--preview "
+]
+},
+"blkid": {
+"desc": "locate block device attributes",
+"flags": [
+"-s",
+"-o",
+"-t",
+"-U",
+"-L"
+],
+"subs": [
+"-s ",
+"-o ",
+"-t ",
+"-U ",
+"-L "
+]
+},
+"brew": {
+"desc": "homebrew package manager",
+"flags": [
+"--cask",
+"--formula",
+"--dry-run",
+"--help"
+],
+"subs": [
+"install ",
+"uninstall ",
+"update",
+"upgrade ",
+"list",
+"search ",
+"info ",
+"doctor",
+"services"
+]
+},
+"btop": {
+"desc": "resource monitor with graphs",
+"flags": [
+"-p",
+"-u",
+"--utf-force",
+"--help"
+],
+"subs": [
+"--utf-force",
+"-p ",
+"-u "
+]
+},
+"bun": {
+"desc": "fast javascript runtime and package manager",
+"flags": [
+"--watch",
+"--hot",
+"--help"
+],
+"subs": [
+"run ",
+"install ",
+"add ",
+"test ",
+"build ",
+"init ",
+"x "
+]
+},
+"cargo": {
+"desc": "rust package manager",
+"flags": [
+"--release",
+"--all-features",
+"--offline",
+"--locked",
+"-q",
+"--target-dir"
+],
+"subs": [
+"build ",
+"run ",
+"test",
+"check",
+"new ",
+"add ",
+"update",
+"publish",
+"fmt",
+"clippy",
+"doc",
+"install "
+]
+},
+"cat": {
+"desc": "concatenate and print files",
+"flags": [
+"-n",
+"-A",
+"-b",
+"-s",
+"-E",
+"-T",
+"-v"
+],
+"subs": [
+"-n ",
+"-A ",
+"-b ",
+"-s ",
+"-E ",
+"-T ",
+"-v "
+]
+},
+"chmod": {
+"desc": "change file mode bits",
+"flags": [
+"-R",
+"-v",
+"-c",
+"-f",
+"--reference"
+],
+"subs": [
+"-R ",
+"+x ",
+"-x ",
+"+r ",
+"-r ",
+"755 ",
+"644 ",
+"u+x ",
+"go-w "
+]
+},
+"chown": {
+"desc": "change file owner and group",
+"flags": [
+"-R",
+"-v",
+"-h",
+"-c",
+"-f"
+],
+"subs": [
+"-R ",
+"-v ",
+"-h ",
+"-c ",
+"-f "
+]
+},
+"clang": {
+"desc": "llvm c compiler",
+"flags": [
+"-o",
+"-c",
+"-Wall",
+"-O2",
+"-g",
+"-I",
+"-L",
+"-l",
+"-std"
+],
+"subs": [
+"-o ",
+"-c ",
+"-Wall ",
+"-O2 ",
+"-g ",
+"-I ",
+"-L ",
+"-l ",
+"-std=c17 "
+]
+},
+"claude": {
+"desc": "claude code assistant",
+"flags": [
+"-p",
+"--continue",
+"--resume",
+"--model",
+"--print",
+"--version"
+],
+"subs": [
+"-p ",
+"--continue",
+"--resume ",
+"--model ",
+"--print ",
+"--version"
+]
+},
+"clear": {
+"desc": "clear the terminal screen",
+"flags": [
+"-x",
+"--help",
+"--version"
+],
+"subs": [
+"-x "
+]
+},
+"cmake": {
+"desc": "cross platform build system",
+"flags": [
+"-B",
+"-S",
+"--build",
+"-D",
+"-G",
+"--install",
+"--fresh"
+],
+"subs": [
+"-B ",
+"-S ",
+"--build ",
+"-D",
+"-G ",
+"--install ",
+"--fresh "
+]
+},
+"code": {
+"desc": "visual studio code editor",
+"flags": [
+"--new-window",
+"--reuse-window",
+"--wait",
+"--goto",
+"--diff",
+"--list-extensions"
+],
+"subs": [
+"--new-window ",
+"--reuse-window ",
+"--wait ",
+"--goto ",
+"--diff ",
+"--list-extensions"
+]
+},
+"codex": {
+"desc": "openai codex command line",
+"flags": [
+"-m",
+"--model",
+"--full-auto",
+"--version",
+"--help"
+],
+"subs": [
+"-m ",
+"--model ",
+"--full-auto",
+"--version",
+"--help"
+]
+},
+"convert": {
+"desc": "imagemagick image converter",
+"flags": [
+"-resize",
+"-crop",
+"-rotate",
+"-quality",
+"-strip",
+"-format",
+"-density"
+],
+"subs": [
+"-resize ",
+"-crop ",
+"-rotate ",
+"-quality ",
+"-strip ",
+"-format ",
+"-density "
+]
+},
+"cp": {
+"desc": "copy files and directories",
+"flags": [
+"-r",
+"-a",
+"-v",
+"-u",
+"-p",
+"-i",
+"-n",
+"-L",
+"-s",
+"-t"
+],
+"subs": [
+"-r ",
+"-a ",
+"-v ",
+"-u ",
+"-p ",
+"-i ",
+"-n ",
+"-L ",
+"-s ",
+"-t "
+]
+},
+"crontab": {
+"desc": "edit or list scheduled jobs",
+"flags": [
+"-l",
+"-e",
+"-r",
+"-i",
+"-u"
+],
+"subs": [
+"-l ",
+"-e ",
+"-r ",
+"-i "
+]
+},
+"curl": {
+"desc": "transfer data from a url",
+"flags": [
+"-s",
+"-o",
+"-O",
+"-L",
+"-I",
+"-X",
+"-H",
+"-d",
+"-F",
+"-u",
+"-k"
+],
+"subs": [
+"-s ",
+"-o ",
+"-O ",
+"-L ",
+"-I ",
+"-X ",
+"-H ",
+"-d ",
+"-F ",
+"-u ",
+"-k "
+]
+},
+"cut": {
+"desc": "remove sections from each line",
+"flags": [
+"-d",
+"-f",
+"-c",
+"-b",
+"-s"
+],
+"subs": [
+"-d ",
+"-f ",
+"-c ",
+"-b ",
+"-s "
+]
+},
+"date": {
+"desc": "print or set the system date",
+"flags": [
+"-u",
+"-d",
+"-I",
+"-R",
+"-s"
+],
+"subs": [
+"-u ",
+"+%s ",
+"+%F ",
+"+%T ",
+"-d ",
+"-I "
+]
+},
+"dd": {
+"desc": "convert and copy a file",
+"flags": [
+"--help",
+"--version"
+],
+"subs": [
+"if=",
+"of=",
+"bs=",
+"count=",
+"status=progress",
+"conv=",
+"seek=",
+"skip="
+]
+},
+"deno": {
+"desc": "secure javascript and typescript runtime",
+"flags": [
+"-A",
+"--allow-net",
+"--allow-read",
+"--watch",
+"--help"
+],
+"subs": [
+"run ",
+"test ",
+"fmt ",
+"lint ",
+"check ",
+"task ",
+"install ",
+"repl"
+]
+},
+"df": {
+"desc": "report filesystem disk space",
+"flags": [
+"-h",
+"-T",
+"-i",
+"-a",
+"-H",
+"-x"
+],
+"subs": [
+"-h ",
+"-T ",
+"-i ",
+"-a ",
+"-H "
+]
+},
+"diff": {
+"desc": "compare files line by line",
+"flags": [
+"-u",
+"-r",
+"-q",
+"-y",
+"-w",
+"-N"
+],
+"subs": [
+"-u ",
+"-r ",
+"-q ",
+"-y ",
+"-w ",
+"-N "
+]
+},
+"dig": {
+"desc": "dns lookup utility",
+"flags": [
+"+short",
+"-t",
+"-x",
+"+trace",
+"+noall",
+"-4",
+"-6"
+],
+"subs": [
+"+short ",
+"@",
+"-t ",
+"-x ",
+"+trace ",
+"+noall "
+]
+},
+"dirname": {
+"desc": "strip last component from file name",
+"flags": [
+"-z",
+"--help",
+"--version"
+],
+"subs": [
+"-z "
+]
+},
+"dmesg": {
+"desc": "print the kernel ring buffer",
+"flags": [
+"-T",
+"-w",
+"-H",
+"-l",
+"-c"
+],
+"subs": [
+"-T ",
+"-w ",
+"-H ",
+"-l ",
+"-c "
+]
+},
+"docker": {
+"desc": "container runtime",
+"flags": [
+"-d",
+"-it",
+"-p",
+"-v",
+"--rm",
+"--name",
+"--network",
+"-e",
+"--restart"
+],
+"subs": [
+"ps",
+"ps -a",
+"images",
+"run ",
+"exec -it ",
+"logs ",
+"logs -f ",
+"build -t ",
+"pull ",
+"push ",
+"stop ",
+"rm ",
+"rmi ",
+"compose up -d",
+"compose down",
+"inspect ",
+"stats"
+]
+},
+"docker-compose": {
+"desc": "define and run multi container apps",
+"flags": [
+"-f",
+"-d",
+"--build",
+"--remove-orphans",
+"--help"
+],
+"subs": [
+"up -d",
+"down",
+"ps",
+"logs -f ",
+"build ",
+"restart ",
+"pull ",
+"exec ",
+"config"
+]
+},
+"dpkg": {
+"desc": "debian package manager",
+"flags": [
+"-l",
+"-i",
+"-r",
+"-L",
+"-s",
+"-S",
+"--configure",
+"-P"
+],
+"subs": [
+"-l ",
+"-i ",
+"-r ",
+"-L ",
+"-s ",
+"-S ",
+"--configure ",
+"-P "
+]
+},
+"du": {
+"desc": "estimate file space usage",
+"flags": [
+"-s",
+"-h",
+"-a",
+"-d",
+"-c",
+"-x",
+"-L"
+],
+"subs": [
+"-sh ",
+"-h ",
+"-a ",
+"-d ",
+"-s ",
+"-c ",
+"-x "
+]
+},
+"echo": {
+"desc": "display a line of text",
+"flags": [
+"-n",
+"-e",
+"-E"
+],
+"subs": [
+"-n ",
+"-e ",
+"-E "
+]
+},
+"env": {
+"desc": "run a program in a new environment",
+"flags": [
+"-i",
+"-u",
+"-0",
+"-v",
+"-S"
+],
+"subs": [
+"-i ",
+"-u ",
+"-0 "
+]
+},
+"eslint": {
+"desc": "javascript linter",
+"flags": [
+"--fix",
+"--quiet",
+"--ext",
+"--ignore-pattern",
+"-c"
+],
+"subs": [
+"--fix ",
+"--quiet ",
+"--ext ",
+"--ignore-pattern ",
+"-c "
+]
+},
+"exit": {
+"desc": "exit the shell",
+"flags": [
+"--help"
+],
+"subs": [
+"0 ",
+"1 "
+]
+},
+"export": {
+"desc": "set an environment variable",
+"flags": [
+"-p",
+"-n",
+"-f"
+],
+"subs": [
+"-p ",
+"-n ",
+"-f "
+]
+},
+"fd": {
+"desc": "simple and fast find alternative",
+"flags": [
+"-t",
+"-e",
+"-H",
+"-x",
+"-d",
+"-i",
+"-a"
+],
+"subs": [
+"-t f ",
+"-t d ",
+"-e ",
+"-H ",
+"-x ",
+"-d ",
+"-i "
+]
+},
+"fdisk": {
+"desc": "partition table manipulator",
+"flags": [
+"-l",
+"-x",
+"-s",
+"-u"
+],
+"subs": [
+"-l ",
+"-x ",
+"-s "
+]
+},
+"ffmpeg": {
+"desc": "audio and video converter",
+"flags": [
+"-i",
+"-c:v",
+"-c:a",
+"-vf",
+"-af",
+"-ss",
+"-t",
+"-r",
+"-b:v",
+"-y"
+],
+"subs": [
+"-i ",
+"-c:v ",
+"-c:a ",
+"-vf ",
+"-af ",
+"-ss ",
+"-t ",
+"-r ",
+"-b:v ",
+"-y "
+]
+},
+"ffprobe": {
+"desc": "inspect media file metadata",
+"flags": [
+"-v",
+"-show_format",
+"-show_streams",
+"-of",
+"-select_streams"
+],
+"subs": [
+"-v ",
+"-show_format ",
+"-show_streams ",
+"-of ",
+"-select_streams "
+]
+},
+"file": {
+"desc": "determine file type",
+"flags": [
+"-b",
+"-i",
+"-L",
+"-z",
+"-f"
+],
+"subs": [
+"-b ",
+"-i ",
+"-L ",
+"-z ",
+"-f "
+]
+},
+"find": {
+"desc": "search for files in a directory tree",
+"flags": [
+"-name",
+"-type",
+"-maxdepth",
+"-mtime",
+"-size",
+"-delete",
+"-exec",
+"-iname"
+],
+"subs": [
+"-name ",
+"-type f",
+"-type d",
+"-maxdepth ",
+"-mtime ",
+"-size ",
+"-delete",
+"-exec ",
+"-iname "
+]
+},
+"flatpak": {
+"desc": "flatpak application manager",
+"flags": [
+"--user",
+"--system",
+"--app",
+"--runtime",
+"--help"
+],
+"subs": [
+"list",
+"install ",
+"uninstall ",
+"run ",
+"search ",
+"update ",
+"info ",
+"remotes"
+]
+},
+"free": {
+"desc": "display memory usage",
+"flags": [
+"-h",
+"-m",
+"-g",
+"-s",
+"-t"
+],
+"subs": [
+"-h ",
+"-m ",
+"-g ",
+"-s ",
+"-t "
+]
+},
+"g++": {
+"desc": "gnu c++ compiler",
+"flags": [
+"-o",
+"-c",
+"-Wall",
+"-O2",
+"-g",
+"-I",
+"-L",
+"-l",
+"-std"
+],
+"subs": [
+"-o ",
+"-c ",
+"-Wall ",
+"-O2 ",
+"-g ",
+"-I ",
+"-L ",
+"-l ",
+"-std=c++20 "
+]
+},
+"gcc": {
+"desc": "gnu c compiler",
+"flags": [
+"-o",
+"-c",
+"-Wall",
+"-O2",
+"-g",
+"-I",
+"-L",
+"-l",
+"-std"
+],
+"subs": [
+"-o ",
+"-c ",
+"-Wall ",
+"-O2 ",
+"-g ",
+"-I ",
+"-L ",
+"-l ",
+"-std=c17 "
+]
+},
+"gem": {
+"desc": "ruby package manager",
+"flags": [
+"--user-install",
+"--no-document",
+"-v",
+"--help"
+],
+"subs": [
+"install ",
+"uninstall ",
+"list",
+"update ",
+"search ",
+"env",
+"which "
+]
+},
+"gh": {
+"desc": "github command line tool",
+"flags": [
+"--web",
+"--json",
+"--limit",
+"--help"
+],
+"subs": [
+"pr list",
+"pr create",
+"pr checkout ",
+"issue list",
+"issue create",
+"repo clone ",
+"repo view",
+"run list",
+"auth status",
+"release list"
+]
+},
+"git": {
+"desc": "version control system",
+"flags": [
+"--version",
+"--help",
+"--no-pager",
+"--amend",
+"--force",
+"--all",
+"--stat",
+"--oneline"
+],
+"subs": [
+"status",
+"add .",
+"commit -m \"",
+"push",
+"pull",
+"diff",
+"log --oneline",
+"checkout ",
+"switch ",
+"branch",
+"fetch",
+"stash",
+"restore ",
+"clone ",
+"rebase ",
+"merge ",
+"reset --hard",
+"remote -v",
+"show "
+]
+},
+"go": {
+"desc": "go programming language tool",
+"flags": [
+"-o",
+"-v",
+"-race",
+"-tags",
+"-ldflags"
+],
+"subs": [
+"build ",
+"run ",
+"test ",
+"mod tidy",
+"mod init ",
+"get ",
+"install ",
+"fmt ",
+"vet ",
+"env"
+]
+},
+"grep": {
+"desc": "print lines matching a pattern",
+"flags": [
+"-r",
+"-n",
+"-i",
+"-v",
+"-E",
+"-F",
+"-l",
+"-c",
+"-A",
+"-B"
+],
+"subs": [
+"-rn ",
+"-r ",
+"-i ",
+"-v ",
+"-E ",
+"-F ",
+"-l ",
+"-c ",
+"-n ",
+"-A ",
+"-B ",
+"-C "
+]
+},
+"groups": {
+"desc": "print group memberships",
+"flags": [
+"--help",
+"--version"
+],
+"subs": [
+"-a ",
+"--help"
+]
+},
+"gunzip": {
+"desc": "decompress gzip files",
+"flags": [
+"-k",
+"-c",
+"-r",
+"-l",
+"-t"
+],
+"subs": [
+"-k ",
+"-c ",
+"-r ",
+"-l ",
+"-t "
+]
+},
+"gzip": {
+"desc": "compress or expand files",
+"flags": [
+"-d",
+"-k",
+"-9",
+"-c",
+"-r",
+"-l"
+],
+"subs": [
+"-d ",
+"-k ",
+"-9 ",
+"-c ",
+"-r ",
+"-l "
+]
+},
+"head": {
+"desc": "output the first part of files",
+"flags": [
+"-n",
+"-c",
+"-q",
+"-v"
+],
+"subs": [
+"-n ",
+"-c ",
+"-q ",
+"-v "
+]
+},
+"helm": {
+"desc": "kubernetes package manager",
+"flags": [
+"-n",
+"--namespace",
+"-f",
+"--set",
+"--values",
+"--dry-run",
+"--version"
+],
+"subs": [
+"list",
+"install ",
+"upgrade ",
+"uninstall ",
+"repo add ",
+"repo update",
+"search ",
+"template ",
+"status ",
+"rollback "
+]
+},
+"hf": {
+"desc": "hugging face hub command line",
+"flags": [
+"--token",
+"--local-dir",
+"--repo-type",
+"--help"
+],
+"subs": [
+"auth login",
+"auth whoami",
+"download ",
+"upload ",
+"cache scan",
+"cache delete"
+]
+},
+"history": {
+"desc": "show command history",
+"flags": [
+"-c",
+"-d",
+"-w",
+"-r",
+"-a"
+],
+"subs": [
+"-c ",
+"-d ",
+"-w ",
+"-r ",
+"-a "
+]
+},
+"host": {
+"desc": "dns lookup utility",
+"flags": [
+"-t",
+"-a",
+"-v",
+"-4",
+"-6"
+],
+"subs": [
+"-t ",
+"-a ",
+"-v ",
+"-4 ",
+"-6 "
+]
+},
+"hostnamectl": {
+"desc": "control the system hostname",
+"flags": [
+"--static",
+"--transient",
+"--pretty",
+"--no-pager"
+],
+"subs": [
+"status",
+"set-hostname ",
+"set-chassis ",
+"set-icon-name "
+]
+},
+"htop": {
+"desc": "interactive process viewer",
+"flags": [
+"-u",
+"-p",
+"-d",
+"-t",
+"--help"
+],
+"subs": [
+"-u ",
+"-p ",
+"-d ",
+"-t "
+]
+},
+"huggingface-cli": {
+"desc": "hugging face hub command line",
+"flags": [
+"--token",
+"--local-dir",
+"--repo-type",
+"--help"
+],
+"subs": [
+"login",
+"whoami",
+"download ",
+"upload ",
+"repo create ",
+"scan-cache",
+"delete-cache"
+]
+},
+"id": {
+"desc": "print user and group ids",
+"flags": [
+"-u",
+"-g",
+"-G",
+"-n",
+"-a"
+],
+"subs": [
+"-u ",
+"-g ",
+"-G ",
+"-n ",
+"-a "
+]
+},
+"install": {
+"desc": "copy files and set attributes",
+"flags": [
+"-m",
+"-d",
+"-D",
+"-p",
+"-v",
+"-o",
+"-g"
+],
+"subs": [
+"-m ",
+"-d ",
+"-D ",
+"-p ",
+"-v "
+]
+},
+"ip": {
+"desc": "show and change network settings",
+"flags": [
+"-br",
+"-4",
+"-6",
+"-s",
+"-c",
+"-j",
+"-n"
+],
+"subs": [
+"a",
+"addr",
+"addr show",
+"link",
+"link show",
+"route",
+"route show",
+"neigh",
+"neigh show",
+"-br a",
+"-br link",
+"route get "
+]
+},
+"iperf3": {
+"desc": "network bandwidth measurement",
+"flags": [
+"-s",
+"-c",
+"-p",
+"-t",
+"-P",
+"-R",
+"-u"
+],
+"subs": [
+"-s ",
+"-c ",
+"-p ",
+"-t ",
+"-P ",
+"-R ",
+"-u "
+]
+},
+"java": {
+"desc": "java application launcher",
+"flags": [
+"-jar",
+"-version",
+"-cp",
+"-Xmx",
+"--list-modules"
+],
+"subs": [
+"-jar ",
+"-version ",
+"-cp ",
+"-Xmx",
+"--list-modules"
+]
+},
+"journalctl": {
+"desc": "query the systemd journal",
+"flags": [
+"-u",
+"-f",
+"-n",
+"-b",
+"-p",
+"--since",
+"--until",
+"-k",
+"-xe",
+"--user"
+],
+"subs": [
+"-u ",
+"-f ",
+"-n ",
+"-b ",
+"-p ",
+"--since ",
+"--until ",
+"-k ",
+"-xe",
+"--user",
+"-r "
+]
+},
+"jq": {
+"desc": "command line json processor",
+"flags": [
+"-r",
+"-c",
+"-e",
+"-S",
+"--tab",
+"-f"
+],
+"subs": [
+"-r ",
+"-c ",
+"-e ",
+"-S ",
+"--tab",
+"-f "
+]
+},
+"kill": {
+"desc": "send a signal to a process",
+"flags": [
+"-9",
+"-15",
+"-HUP",
+"-TERM",
+"-l",
+"-s"
+],
+"subs": [
+"-9 ",
+"-15 ",
+"-HUP ",
+"-TERM ",
+"-l "
+]
+},
+"killall": {
+"desc": "kill processes by name",
+"flags": [
+"-9",
+"-r",
+"-u",
+"-i",
+"-s"
+],
+"subs": [
+"-9 ",
+"-r ",
+"-u ",
+"-i ",
+"-s "
+]
+},
+"kubectl": {
+"desc": "kubernetes command line tool",
+"flags": [
+"-n",
+"-A",
+"-o yaml",
+"-o json",
+"-o wide",
+"-f",
+"-l",
+"--all-namespaces",
+"--context"
+],
+"subs": [
+"get pods",
+"get pods -A",
+"get svc",
+"get nodes",
+"get deploy",
+"describe ",
+"logs -f ",
+"apply -f ",
+"delete ",
+"exec -it ",
+"port-forward ",
+"config view",
+"rollout restart ",
+"top pods",
+"scale "
+]
+},
+"less": {
+"desc": "page through text one screen at a time",
+"flags": [
+"-R",
+"-N",
+"-S",
+"-F",
+"-X",
+"+F"
+],
+"subs": [
+"-R ",
+"-N ",
+"-S ",
+"-F ",
+"-X ",
+"+F "
+]
+},
+"llama-server": {
+"desc": "llama.cpp model server",
+"flags": [
+"-m",
+"-c",
+"-ngl",
+"-t",
+"--port",
+"--host",
+"-fa",
+"--ctx-size"
+],
+"subs": [
+"-m ",
+"-c ",
+"-ngl ",
+"-t ",
+"--port ",
+"--host ",
+"-fa ",
+"--ctx-size "
+]
+},
+"ln": {
+"desc": "make links between files",
+"flags": [
+"-s",
+"-f",
+"-n",
+"-v",
+"-r",
+"-i"
+],
+"subs": [
+"-s ",
+"-sf ",
+"-f ",
+"-n ",
+"-v ",
+"-r "
+]
+},
+"locate": {
+"desc": "find files by name",
+"flags": [
+"-i",
+"-b",
+"-c",
+"-l",
+"-r",
+"-e"
+],
+"subs": [
+"-i ",
+"-b ",
+"-c ",
+"-l ",
+"-r ",
+"-e "
+]
+},
+"loginctl": {
+"desc": "control the systemd login manager",
+"flags": [
+"--no-pager",
+"--all",
+"--help"
+],
+"subs": [
+"list-sessions",
+"list-users",
+"show-session ",
+"terminate-session ",
+"lock-session "
+]
+},
+"ls": {
+"desc": "list directory contents",
+"flags": [
+"-l",
+"-a",
+"-h",
+"-R",
+"-t",
+"-S",
+"-1",
+"-d",
+"--color=auto"
+],
+"subs": [
+"-la",
+"-lh",
+"-l",
+"-a",
+"-R",
+"-t",
+"-S",
+"-1",
+"-d",
+"-i",
+"-h"
+]
+},
+"lsblk": {
+"desc": "list block devices",
+"flags": [
+"-f",
+"-a",
+"-o",
+"-p",
+"-J"
+],
+"subs": [
+"-f ",
+"-a ",
+"-o ",
+"-p ",
+"-J "
+]
+},
+"lscpu": {
+"desc": "display cpu architecture info",
+"flags": [
+"-e",
+"-p",
+"-J",
+"-a"
+],
+"subs": [
+"-e ",
+"-p ",
+"-J ",
+"-a "
+]
+},
+"lsmod": {
+"desc": "show loaded kernel modules",
+"flags": [
+"--help",
+"--version"
+],
+"subs": []
+},
+"lsof": {
+"desc": "list open files",
+"flags": [
+"-i",
+"-p",
+"-u",
+"-t",
+"-n",
+"-P"
+],
+"subs": [
+"-i ",
+"-p ",
+"-u ",
+"-t ",
+"-n ",
+"-P "
+]
+},
+"lspci": {
+"desc": "list pci devices",
+"flags": [
+"-k",
+"-v",
+"-nn",
+"-s",
+"-d"
+],
+"subs": [
+"-k ",
+"-v ",
+"-nn ",
+"-s ",
+"-d "
+]
+},
+"lsusb": {
+"desc": "list usb devices",
+"flags": [
+"-t",
+"-v",
+"-d",
+"-s"
+],
+"subs": [
+"-t ",
+"-v ",
+"-d ",
+"-s "
+]
+},
+"make": {
+"desc": "build tool for makefiles",
+"flags": [
+"-j",
+"-n",
+"-B",
+"-C",
+"-f",
+"-k"
+],
+"subs": [
+"-j ",
+"-n ",
+"-B ",
+"-C ",
+"-f ",
+"-k "
+]
+},
+"man": {
+"desc": "display the manual page",
+"flags": [
+"-k",
+"-f",
+"-a",
+"-w",
+"-M"
+],
+"subs": [
+"-k ",
+"-f ",
+"-a ",
+"-w "
+]
+},
+"md5sum": {
+"desc": "compute md5 checksums",
+"flags": [
+"-c",
+"-b",
+"-t",
+"--quiet",
+"--status"
+],
+"subs": [
+"-c ",
+"-b ",
+"-t "
+]
+},
+"mkdir": {
+"desc": "make directories",
+"flags": [
+"-p",
+"-v",
+"-m",
+"-pv",
+"--mode"
+],
+"subs": [
+"-p ",
+"-v ",
+"-m ",
+"-pv "
+]
+},
+"modprobe": {
+"desc": "add or remove kernel modules",
+"flags": [
+"-r",
+"-n",
+"-v",
+"-a"
+],
+"subs": [
+"-r ",
+"-n ",
+"-v ",
+"-a "
+]
+},
+"more": {
+"desc": "page through text a screen at a time",
+"flags": [
+"-d",
+"-f",
+"-n",
+"-s"
+],
+"subs": [
+"-d ",
+"-f ",
+"-n ",
+"-s "
+]
+},
+"mount": {
+"desc": "mount a filesystem",
+"flags": [
+"-t",
+"-o",
+"-a",
+"-r",
+"-l"
+],
+"subs": [
+"-t ",
+"-o ",
+"-a ",
+"-r ",
+"-l "
+]
+},
+"mtr": {
+"desc": "network diagnostic tool",
+"flags": [
+"-r",
+"-c",
+"-n",
+"-w",
+"-T",
+"-u"
+],
+"subs": [
+"-r ",
+"-c ",
+"-n ",
+"-w ",
+"-T ",
+"-u "
+]
+},
+"mv": {
+"desc": "move or rename files",
+"flags": [
+"-v",
+"-i",
+"-n",
+"-u",
+"-f",
+"-t",
+"-b",
+"-S"
+],
+"subs": [
+"-v ",
+"-i ",
+"-n ",
+"-u ",
+"-f ",
+"-t ",
+"-b ",
+"-S "
+]
+},
+"mypy": {
+"desc": "static type checker for python",
+"flags": [
+"--strict",
+"--ignore-missing-imports",
+"--python-version",
+"--config-file",
+"--no-incremental"
+],
+"subs": [
+"--strict ",
+"--ignore-missing-imports ",
+"--python-version ",
+"--config-file "
+]
+},
+"mysql": {
+"desc": "mysql database client",
+"flags": [
+"-u",
+"-p",
+"-h",
+"-e",
+"-D",
+"-P"
+],
+"subs": [
+"-u ",
+"-p ",
+"-h ",
+"-e ",
+"-D ",
+"-P "
+]
+},
+"nano": {
+"desc": "small text editor",
+"flags": [
+"-l",
+"-w",
+"-m",
+"-i",
+"-B",
+"-c"
+],
+"subs": [
+"-l ",
+"-w ",
+"-m ",
+"-i ",
+"-B ",
+"-c "
+]
+},
+"nc": {
+"desc": "netcat, tcp and udp swiss army knife",
+"flags": [
+"-l",
+"-z",
+"-v",
+"-p",
+"-u",
+"-w",
+"-n"
+],
+"subs": [
+"-l ",
+"-z ",
+"-v ",
+"-p ",
+"-u ",
+"-w ",
+"-n "
+]
+},
+"nice": {
+"desc": "run a program with modified priority",
+"flags": [
+"-n",
+"--help",
+"--version"
+],
+"subs": [
+"-n ",
+"-10 ",
+"10 "
+]
+},
+"nmap": {
+"desc": "network exploration and port scanner",
+"flags": [
+"-sV",
+"-sS",
+"-p",
+"-A",
+"-Pn",
+"-O",
+"-sC",
+"-T4"
+],
+"subs": [
+"-sV ",
+"-sS ",
+"-p ",
+"-A ",
+"-Pn ",
+"-O ",
+"-sC ",
+"-T4 "
+]
+},
+"nmcli": {
+"desc": "networkmanager command line tool",
+"flags": [
+"-t",
+"-f",
+"-p",
+"-c",
+"-w"
+],
+"subs": [
+"device status",
+"device wifi list",
+"connection show",
+"connection up ",
+"connection down ",
+"general status",
+"radio wifi "
+]
+},
+"node": {
+"desc": "javascript runtime",
+"flags": [
+"-v",
+"-e",
+"--check",
+"--test",
+"--watch"
+],
+"subs": [
+"-v ",
+"-e ",
+"--check ",
+"--test ",
+"--watch "
+]
+},
+"nohup": {
+"desc": "run a command immune to hangups",
+"flags": [
+"--help",
+"--version"
+],
+"subs": [
+"-p ",
+"--help"
+]
+},
+"npm": {
+"desc": "node package manager",
+"flags": [
+"-g",
+"--save-dev",
+"--save",
+"--omit=dev",
+"--legacy-peer-deps",
+"--force",
+"-y"
+],
+"subs": [
+"install ",
+"i ",
+"run ",
+"start",
+"test",
+"init ",
+"update",
+"outdated",
+"audit",
+"publish",
+"uninstall ",
+"ls "
+]
+},
+"nproc": {
+"desc": "print the number of processors",
+"flags": [
+"--all",
+"--ignore",
+"--help",
+"--version"
+],
+"subs": [
+"--all ",
+"--ignore="
+]
+},
+"npx": {
+"desc": "run a package binary",
+"flags": [
+"--yes",
+"-p",
+"--no-install",
+"--help"
+],
+"subs": [
+"--yes ",
+"-p ",
+"create "
+]
+},
+"nslookup": {
+"desc": "query internet name servers",
+"flags": [
+"-type",
+"-port",
+"-timeout",
+"-debug",
+"-query"
+],
+"subs": [
+"-type=",
+"-port=",
+"-timeout="
+]
+},
+"nvidia-smi": {
+"desc": "nvidia gpu status and monitor",
+"flags": [
+"-l",
+"-q",
+"-L",
+"-i",
+"--query-gpu",
+"--format",
+"-pm"
+],
+"subs": [
+"-l ",
+"-q ",
+"-L",
+"-i ",
+"--query-gpu=",
+"--format=csv",
+"-pm 1"
+]
+},
+"nvim": {
+"desc": "neovim text editor",
+"flags": [
+"-R",
+"-d",
+"-p",
+"-o",
+"-u",
+"--headless",
+"-c"
+],
+"subs": [
+"-R ",
+"-d ",
+"-p ",
+"-o ",
+"-u ",
+"--headless ",
+"-c "
+]
+},
+"nvtop": {
+"desc": "interactive gpu process monitor",
+"flags": [
+"-d",
+"-s",
+"-i",
+"--help"
+],
+"subs": [
+"-d ",
+"-s ",
+"-i "
+]
+},
+"ollama": {
+"desc": "run local large language models",
+"flags": [
+"--host",
+"--keep-alive",
+"--verbose",
+"--help"
+],
+"subs": [
+"run ",
+"pull ",
+"list",
+"ps",
+"rm ",
+"show ",
+"serve",
+"stop ",
+"cp ",
+"create "
+]
+},
+"opencode": {
+"desc": "terminal ai coding agent",
+"flags": [
+"-m",
+"--model",
+"--version",
+"--help"
+],
+"subs": [
+"-m ",
+"--model ",
+"--version",
+"--help"
+]
+},
+"passwd": {
+"desc": "change a user password",
+"flags": [
+"-l",
+"-u",
+"-d",
+"-e",
+"-S"
+],
+"subs": [
+"-l ",
+"-u ",
+"-d ",
+"-e ",
+"-S "
+]
+},
+"pgrep": {
+"desc": "look up processes by name",
+"flags": [
+"-f",
+"-a",
+"-l",
+"-u",
+"-n"
+],
+"subs": [
+"-f ",
+"-a ",
+"-l ",
+"-u ",
+"-n "
+]
+},
+"ping": {
+"desc": "send icmp echo requests",
+"flags": [
+"-c",
+"-i",
+"-W",
+"-s",
+"-t",
+"-4",
+"-6"
+],
+"subs": [
+"-c ",
+"-i ",
+"-W ",
+"-s ",
+"-t ",
+"-4 ",
+"-6 "
+]
+},
+"pip": {
+"desc": "python package installer",
+"flags": [
+"-r",
+"-U",
+"-q",
+"--user",
+"--break-system-packages",
+"-e"
+],
+"subs": [
+"install ",
+"uninstall ",
+"list",
+"show ",
+"freeze",
+"search ",
+"download ",
+"check"
+]
+},
+"pip3": {
+"desc": "python 3 package installer",
+"flags": [
+"-r",
+"-U",
+"-q",
+"--user",
+"--break-system-packages",
+"-e"
+],
+"subs": [
+"install ",
+"uninstall ",
+"list",
+"show ",
+"freeze",
+"download ",
+"check"
+]
+},
+"pipx": {
+"desc": "install python apps in isolation",
+"flags": [
+"--user",
+"--force",
+"--help"
+],
+"subs": [
+"install ",
+"uninstall ",
+"list",
+"run ",
+"upgrade ",
+"inject ",
+"ensurepath"
+]
+},
+"pkill": {
+"desc": "signal processes by name",
+"flags": [
+"-f",
+"-9",
+"-u",
+"-n",
+"-x"
+],
+"subs": [
+"-f ",
+"-9 ",
+"-u ",
+"-n ",
+"-x "
+]
+},
+"pnpm": {
+"desc": "fast, disk efficient node package manager",
+"flags": [
+"-g",
+"-D",
+"-w",
+"--frozen-lockfile",
+"--help"
+],
+"subs": [
+"install ",
+"add ",
+"remove ",
+"run ",
+"update",
+"list ",
+"dlx ",
+"init "
+]
+},
+"podman": {
+"desc": "daemonless container engine",
+"flags": [
+"-d",
+"-it",
+"-p",
+"-v",
+"--rm",
+"--name",
+"--network",
+"-e"
+],
+"subs": [
+"ps",
+"ps -a",
+"images",
+"run ",
+"exec -it ",
+"logs ",
+"build -t ",
+"pull ",
+"stop ",
+"rm ",
+"rmi ",
+"inspect "
+]
+},
+"printf": {
+"desc": "format and print data",
+"flags": [
+"-v",
+"--help",
+"--version"
+],
+"subs": [
+"'%s\\n' ",
+"'%d\\n' ",
+"-v "
+]
+},
+"ps": {
+"desc": "report process status",
+"flags": [
+"aux",
+"-ef",
+"-e",
+"-p",
+"-u",
+"-C",
+"-o"
+],
+"subs": [
+"aux ",
+"-ef ",
+"-e ",
+"-p ",
+"-u ",
+"-C ",
+"-o "
+]
+},
+"psql": {
+"desc": "postgresql interactive terminal",
+"flags": [
+"-U",
+"-d",
+"-h",
+"-p",
+"-c",
+"-f",
+"-l",
+"-v"
+],
+"subs": [
+"-U ",
+"-d ",
+"-h ",
+"-p ",
+"-c ",
+"-f ",
+"-l ",
+"-v "
+]
+},
+"pytest": {
+"desc": "python testing framework",
+"flags": [
+"-q",
+"-v",
+"-k",
+"-x",
+"-s",
+"--lf",
+"--maxfail",
+"-m",
+"--collect-only"
+],
+"subs": [
+"-q ",
+"-v ",
+"-k ",
+"-x ",
+"-s ",
+"--lf ",
+"--maxfail=",
+"-m ",
+"--collect-only"
+]
+},
+"python": {
+"desc": "python interpreter",
+"flags": [
+"-m",
+"-c",
+"-V",
+"-i",
+"-u",
+"-O",
+"-W"
+],
+"subs": [
+"-m ",
+"-c ",
+"-V ",
+"-i ",
+"-u ",
+"-O ",
+"-W "
+]
+},
+"python3": {
+"desc": "python 3 interpreter",
+"flags": [
+"-m",
+"-c",
+"-V",
+"-i",
+"-u",
+"-O",
+"-W"
+],
+"subs": [
+"-m ",
+"-c ",
+"-V ",
+"-i ",
+"-u ",
+"-O ",
+"-W "
+]
+},
+"read": {
+"desc": "read a line from standard input",
+"flags": [
+"-r",
+"-p",
+"-a",
+"-d",
+"-n",
+"-s",
+"-t"
+],
+"subs": [
+"-r ",
+"-p ",
+"-a ",
+"-d ",
+"-n ",
+"-s ",
+"-t "
+]
+},
+"realpath": {
+"desc": "print resolved absolute file names",
+"flags": [
+"-e",
+"-m",
+"-s",
+"-q",
+"--relative-to",
+"--relative-base"
+],
+"subs": [
+"-e ",
+"-m ",
+"-s ",
+"-q ",
+"--relative-to="
+]
+},
+"reboot": {
+"desc": "reboot the machine",
+"flags": [
+"-f",
+"-p",
+"--no-wall",
+"--help"
+],
+"subs": [
+"-f ",
+"-p ",
+"--no-wall"
+]
+},
+"redis-cli": {
+"desc": "redis command line client",
+"flags": [
+"-h",
+"-p",
+"-a",
+"-n",
+"--scan",
+"--stat"
+],
+"subs": [
+"-h ",
+"-p ",
+"-a ",
+"-n ",
+"ping",
+"info",
+"keys ",
+"get ",
+"set ",
+"monitor"
+]
+},
+"rg": {
+"desc": "ripgrep, search files fast",
+"flags": [
+"-n",
+"-i",
+"-l",
+"-t",
+"-g",
+"-A",
+"-C",
+"--hidden",
+"-F",
+"-w"
+],
+"subs": [
+"-n ",
+"-i ",
+"-l ",
+"-t ",
+"-g ",
+"-A ",
+"-C ",
+"--hidden",
+"-F ",
+"-w "
+]
+},
+"rm": {
+"desc": "remove files or directories",
+"flags": [
+"-r",
+"-f",
+"-i",
+"-v",
+"-d",
+"-I",
+"-P",
+"--preserve-root"
+],
+"subs": [
+"-rf ",
+"-r ",
+"-f ",
+"-i ",
+"-v ",
+"-d ",
+"-I ",
+"-P "
+]
+},
+"rsync": {
+"desc": "fast remote file copy",
+"flags": [
+"-a",
+"-v",
+"-z",
+"-n",
+"-P",
+"--delete",
+"--exclude",
+"--progress",
+"-e"
+],
+"subs": [
+"-av ",
+"-avz ",
+"-a ",
+"-v ",
+"-n ",
+"--delete ",
+"--exclude=",
+"-e ssh ",
+"-P ",
+"--dry-run "
+]
+},
+"ruff": {
+"desc": "fast python linter and formatter",
+"flags": [
+"--fix",
+"--select",
+"--ignore",
+"--diff",
+"--watch",
+"--no-cache"
+],
+"subs": [
+"check ",
+"format ",
+"check --fix ",
+"rule ",
+"config "
+]
+},
+"rustup": {
+"desc": "rust toolchain installer",
+"flags": [
+"--default-toolchain",
+"--profile",
+"--no-self-update",
+"--help"
+],
+"subs": [
+"update",
+"toolchain list",
+"default ",
+"component add ",
+"target add ",
+"show"
+]
+},
+"scp": {
+"desc": "secure copy over ssh",
+"flags": [
+"-r",
+"-P",
+"-i",
+"-C",
+"-p",
+"-v",
+"-q"
+],
+"subs": [
+"-r ",
+"-P ",
+"-i ",
+"-C ",
+"-p ",
+"-v ",
+"-q "
+]
+},
+"screen": {
+"desc": "terminal multiplexer",
+"flags": [
+"-S",
+"-r",
+"-ls",
+"-d",
+"-x",
+"-dmS"
+],
+"subs": [
+"-S ",
+"-r ",
+"-ls",
+"-d ",
+"-x ",
+"-dmS "
+]
+},
+"sed": {
+"desc": "stream editor for filtering text",
+"flags": [
+"-i",
+"-n",
+"-e",
+"-E",
+"-r",
+"-f"
+],
+"subs": [
+"-i ",
+"-n ",
+"-e ",
+"-E ",
+"-r ",
+"-f "
+]
+},
+"sensors": {
+"desc": "show hardware sensor readings",
+"flags": [
+"-u",
+"-j",
+"-s",
+"-A"
+],
+"subs": [
+"-u ",
+"-j ",
+"-s ",
+"-A "
+]
+},
+"seq": {
+"desc": "print a sequence of numbers",
+"flags": [
+"-w",
+"-s",
+"-f"
+],
+"subs": [
+"1 10 ",
+"-w ",
+"-s ",
+"-f "
+]
+},
+"set": {
+"desc": "set or unset shell options",
+"flags": [
+"-e",
+"-u",
+"-x",
+"-a",
+"-f",
+"-o"
+],
+"subs": [
+"-e ",
+"-u ",
+"-o pipefail",
+"-x ",
+"-a ",
+"-f "
+]
+},
+"sftp": {
+"desc": "secure file transfer over ssh",
+"flags": [
+"-P",
+"-i",
+"-b",
+"-r",
+"-C"
+],
+"subs": [
+"-P ",
+"-i ",
+"-b ",
+"-r ",
+"-C "
+]
+},
+"sha256sum": {
+"desc": "compute sha256 checksums",
+"flags": [
+"-c",
+"-b",
+"-t",
+"--quiet",
+"--status"
+],
+"subs": [
+"-c ",
+"-b ",
+"-t "
+]
+},
+"shutdown": {
+"desc": "halt or reboot the machine",
+"flags": [
+"-h",
+"-r",
+"-P",
+"-c",
+"-k"
+],
+"subs": [
+"-h now",
+"-r now",
+"-P now",
+"-c",
+"-h +5"
+]
+},
+"sleep": {
+"desc": "delay for a given time",
+"flags": [
+"--help",
+"--version"
+],
+"subs": [
+"1 ",
+"0.5 ",
+"5 ",
+"10 "
+]
+},
+"snap": {
+"desc": "snap package manager",
+"flags": [
+"--classic",
+"--dangerous",
+"--no-color",
+"--help"
+],
+"subs": [
+"list",
+"install ",
+"remove ",
+"refresh ",
+"find ",
+"info ",
+"services",
+"logs "
+]
+},
+"sort": {
+"desc": "sort lines of text files",
+"flags": [
+"-n",
+"-r",
+"-u",
+"-k",
+"-h",
+"-t",
+"-V",
+"-f",
+"-o"
+],
+"subs": [
+"-n ",
+"-r ",
+"-u ",
+"-k ",
+"-h ",
+"-t ",
+"-V ",
+"-f ",
+"-o "
+]
+},
+"source": {
+"desc": "execute commands from a file",
+"flags": [
+"--help"
+],
+"subs": [
+"~/.bashrc ",
+".bashrc ",
+".profile ",
+"venv/bin/activate "
+]
+},
+"sqlite3": {
+"desc": "sqlite database shell",
+"flags": [
+"-header",
+"-column",
+"-csv",
+"-json",
+"-readonly",
+"-separator"
+],
+"subs": [
+"-header ",
+"-column ",
+"-csv ",
+"-json ",
+".tables",
+".schema",
+".mode ",
+".read "
+]
+},
+"ss": {
+"desc": "show socket statistics",
+"flags": [
+"-t",
+"-u",
+"-l",
+"-p",
+"-n",
+"-a",
+"-s",
+"-K"
+],
+"subs": [
+"-tulpn",
+"-tuln",
+"-lntp",
+"-ltn",
+"-tunap",
+"-s ",
+"-K "
+]
+},
+"ssh": {
+"desc": "open a secure shell connection",
+"flags": [
+"-i",
+"-p",
+"-L",
+"-R",
+"-D",
+"-J",
+"-o",
+"-N",
+"-t",
+"-v",
+"-X",
+"-A"
+],
+"subs": [
+"-i ",
+"-p ",
+"-L ",
+"-R ",
+"-D ",
+"-J ",
+"-o ",
+"-N ",
+"-t ",
+"-v ",
+"-X ",
+"-A "
+]
+},
+"ssh-add": {
+"desc": "add keys to the ssh agent",
+"flags": [
+"-l",
+"-L",
+"-d",
+"-D",
+"-t"
+],
+"subs": [
+"-l ",
+"-L ",
+"-d ",
+"-D ",
+"-t "
+]
+},
+"ssh-copy-id": {
+"desc": "install a key on a remote host",
+"flags": [
+"-i",
+"-p",
+"-f",
+"-n"
+],
+"subs": [
+"-i ",
+"-p ",
+"-f ",
+"-n "
+]
+},
+"ssh-keygen": {
+"desc": "generate ssh key pairs",
+"flags": [
+"-t",
+"-f",
+"-C",
+"-b",
+"-R",
+"-y",
+"-l"
+],
+"subs": [
+"-t ",
+"-f ",
+"-C ",
+"-b ",
+"-R ",
+"-y ",
+"-l "
+]
+},
+"stat": {
+"desc": "display file or filesystem status",
+"flags": [
+"-c",
+"-f",
+"-L",
+"-t"
+],
+"subs": [
+"-c ",
+"-f ",
+"-L ",
+"-t "
+]
+},
+"strace": {
+"desc": "trace system calls of a program",
+"flags": [
+"-f",
+"-p",
+"-e",
+"-o",
+"-c",
+"-t"
+],
+"subs": [
+"-f ",
+"-p ",
+"-e ",
+"-o ",
+"-c ",
+"-t "
+]
+},
+"strings": {
+"desc": "print printable characters in files",
+"flags": [
+"-n",
+"-t",
+"-a",
+"-e"
+],
+"subs": [
+"-n ",
+"-t ",
+"-a ",
+"-e "
+]
+},
+"su": {
+"desc": "switch user or become root",
+"flags": [
+"-",
+"-l",
+"-c",
+"-s",
+"-m"
+],
+"subs": [
+"- ",
+"-l ",
+"-c ",
+"-s "
+]
+},
+"sudo": {
+"desc": "execute a command as another user",
+"flags": [
+"-i",
+"-s",
+"-u",
+"-l",
+"-v",
+"-k",
+"-E"
+],
+"subs": [
+"-i ",
+"-s ",
+"-u ",
+"-l ",
+"-v ",
+"-k ",
+"-E "
+]
+},
+"systemctl": {
+"desc": "control the systemd system",
+"flags": [
+"--user",
+"--now",
+"--all",
+"--failed",
+"--no-pager",
+"--quiet",
+"--type=service",
+"--state=running"
+],
+"subs": [
+"status ",
+"start ",
+"stop ",
+"restart ",
+"enable ",
+"disable ",
+"list-units",
+"list-unit-files",
+"daemon-reload",
+"is-active ",
+"is-enabled ",
+"show ",
+"reload ",
+"mask "
+]
+},
+"tac": {
+"desc": "concatenate and print files reversed",
+"flags": [
+"-s",
+"-b",
+"-r"
+],
+"subs": [
+"-s ",
+"-b ",
+"-r "
+]
+},
+"tail": {
+"desc": "output the last part of files",
+"flags": [
+"-f",
+"-n",
+"-F",
+"-c",
+"-q",
+"-v"
+],
+"subs": [
+"-f ",
+"-n ",
+"-F ",
+"-c ",
+"-q ",
+"-v "
+]
+},
+"tailscale": {
+"desc": "mesh vpn client",
+"flags": [
+"--json",
+"--accept-routes",
+"--exit-node",
+"--help"
+],
+"subs": [
+"status",
+"up",
+"down",
+"ip",
+"ping ",
+"ssh ",
+"netcheck",
+"version"
+]
+},
+"tar": {
+"desc": "archive files into a tar",
+"flags": [
+"-x",
+"-c",
+"-z",
+"-f",
+"-t",
+"-v",
+"-j",
+"-C",
+"--exclude"
+],
+"subs": [
+"-xzf ",
+"-czf ",
+"-tzf ",
+"-xf ",
+"-cf ",
+"-cjf ",
+"-xjf ",
+"-C ",
+"--exclude=",
+"-czvf "
+]
+},
+"tee": {
+"desc": "read stdin and write to files",
+"flags": [
+"-a",
+"-i",
+"-p"
+],
+"subs": [
+"-a ",
+"-i ",
+"-p "
+]
+},
+"terraform": {
+"desc": "infrastructure as code tool",
+"flags": [
+"-auto-approve",
+"-var",
+"-var-file",
+"-out",
+"-chdir",
+"-no-color"
+],
+"subs": [
+"init",
+"plan",
+"apply",
+"destroy",
+"validate",
+"fmt",
+"show",
+"output",
+"state list",
+"import "
+]
+},
+"time": {
+"desc": "measure command run time",
+"flags": [
+"-p",
+"-v",
+"-f"
+],
+"subs": [
+"-p ",
+"-v ",
+"-f "
+]
+},
+"timedatectl": {
+"desc": "control system time and date",
+"flags": [
+"--no-pager",
+"--help"
+],
+"subs": [
+"status",
+"list-timezones",
+"set-timezone ",
+"set-time ",
+"set-ntp "
+]
+},
+"timeout": {
+"desc": "run a command with a time limit",
+"flags": [
+"-s",
+"-k",
+"--preserve-status",
+"--foreground"
+],
+"subs": [
+"5 ",
+"10 ",
+"-s ",
+"-k "
+]
+},
+"tmux": {
+"desc": "terminal multiplexer",
+"flags": [
+"-u",
+"-2",
+"-L",
+"-f",
+"-V"
+],
+"subs": [
+"new -s ",
+"ls",
+"attach -t ",
+"a -t ",
+"kill-session -t ",
+"kill-server",
+"split-window -h",
+"split-window -v",
+"list-sessions",
+"rename-session "
+]
+},
+"top": {
+"desc": "display running processes",
+"flags": [
+"-p",
+"-u",
+"-n",
+"-d",
+"-b"
+],
+"subs": [
+"-p ",
+"-u ",
+"-n ",
+"-d ",
+"-b "
+]
+},
+"touch": {
+"desc": "change file timestamps",
+"flags": [
+"-a",
+"-m",
+"-c",
+"-d",
+"-r",
+"-t"
+],
+"subs": [
+"-a ",
+"-m ",
+"-c ",
+"-d ",
+"-r ",
+"-t "
+]
+},
+"tr": {
+"desc": "translate or delete characters",
+"flags": [
+"-d",
+"-s",
+"-c",
+"-t"
+],
+"subs": [
+"-d ",
+"-s ",
+"-c "
+]
+},
+"traceroute": {
+"desc": "print the route to a host",
+"flags": [
+"-n",
+"-m",
+"-p",
+"-I",
+"-T",
+"-w"
+],
+"subs": [
+"-n ",
+"-m ",
+"-p ",
+"-I ",
+"-T ",
+"-w "
+]
+},
+"tree": {
+"desc": "list contents of directories in a tree",
+"flags": [
+"-L",
+"-d",
+"-a",
+"-f",
+"-h",
+"-I"
+],
+"subs": [
+"-L ",
+"-d ",
+"-a ",
+"-f ",
+"-h ",
+"-I "
+]
+},
+"tsc": {
+"desc": "typescript compiler",
+"flags": [
+"--noEmit",
+"--watch",
+"-p",
+"--init",
+"--version"
+],
+"subs": [
+"--noEmit ",
+"--watch ",
+"-p ",
+"--init ",
+"--version "
+]
+},
+"type": {
+"desc": "display how a name would be interpreted",
+"flags": [
+"-a",
+"-t",
+"-p",
+"-P"
+],
+"subs": [
+"-a ",
+"-t ",
+"-p ",
+"-P "
+]
+},
+"ufw": {
+"desc": "uncomplicated firewall frontend",
+"flags": [
+"--dry-run",
+"--force",
+"--verbose",
+"--help"
+],
+"subs": [
+"status",
+"enable",
+"disable",
+"allow ",
+"deny ",
+"delete ",
+"reload",
+"app list"
+]
+},
+"umount": {
+"desc": "unmount a filesystem",
+"flags": [
+"-l",
+"-f",
+"-r",
+"-a"
+],
+"subs": [
+"-l ",
+"-f ",
+"-r ",
+"-a "
+]
+},
+"uname": {
+"desc": "print system information",
+"flags": [
+"-a",
+"-r",
+"-m",
+"-s",
+"-n",
+"-o"
+],
+"subs": [
+"-a ",
+"-r ",
+"-m ",
+"-s ",
+"-n ",
+"-o "
+]
+},
+"uniq": {
+"desc": "report or omit repeated lines",
+"flags": [
+"-c",
+"-d",
+"-u",
+"-i",
+"-f"
+],
+"subs": [
+"-c ",
+"-d ",
+"-u ",
+"-i ",
+"-f "
+]
+},
+"unzip": {
+"desc": "extract compressed zip archives",
+"flags": [
+"-l",
+"-d",
+"-o",
+"-q",
+"-p",
+"-t"
+],
+"subs": [
+"-l ",
+"-d ",
+"-o ",
+"-q ",
+"-p ",
+"-t "
+]
+},
+"uptime": {
+"desc": "tell how long the system has run",
+"flags": [
+"-p",
+"-s",
+"--help"
+],
+"subs": [
+"-p ",
+"-s "
+]
+},
+"useradd": {
+"desc": "create a new user account",
+"flags": [
+"-m",
+"-s",
+"-G",
+"-d",
+"-u",
+"-r"
+],
+"subs": [
+"-m ",
+"-s ",
+"-G ",
+"-d ",
+"-u ",
+"-r "
+]
+},
+"usermod": {
+"desc": "modify a user account",
+"flags": [
+"-aG",
+"-s",
+"-d",
+"-l",
+"-L",
+"-U"
+],
+"subs": [
+"-aG ",
+"-s ",
+"-d ",
+"-l ",
+"-L ",
+"-U "
+]
+},
+"uv": {
+"desc": "fast python package manager",
+"flags": [
+"--python",
+"--system",
+"--no-cache",
+"--offline",
+"--help"
+],
+"subs": [
+"venv ",
+"pip install ",
+"pip list",
+"run ",
+"sync",
+"add ",
+"remove ",
+"init ",
+"lock",
+"python install "
+]
+},
+"vim": {
+"desc": "text editor",
+"flags": [
+"-R",
+"-d",
+"-p",
+"-o",
+"-u",
+"-c"
+],
+"subs": [
+"-R ",
+"-d ",
+"-p ",
+"-o ",
+"-u ",
+"+"
+]
+},
+"watch": {
+"desc": "execute a program periodically",
+"flags": [
+"-n",
+"-d",
+"-t",
+"-g"
+],
+"subs": [
+"-n ",
+"-d ",
+"-t ",
+"-g "
+]
+},
+"wc": {
+"desc": "count lines, words and bytes",
+"flags": [
+"-l",
+"-w",
+"-c",
+"-m",
+"-L"
+],
+"subs": [
+"-l ",
+"-w ",
+"-c ",
+"-m ",
+"-L "
+]
+},
+"wget": {
+"desc": "download files from the web",
+"flags": [
+"-q",
+"-O",
+"-c",
+"-r",
+"-np",
+"-P",
+"--limit-rate",
+"--no-check-certificate"
+],
+"subs": [
+"-q ",
+"-O ",
+"-c ",
+"-r ",
+"-np ",
+"-P ",
+"--limit-rate="
+]
+},
+"which": {
+"desc": "locate a command in the path",
+"flags": [
+"-a",
+"-s",
+"--help",
+"--version"
+],
+"subs": [
+"-a ",
+"-s "
+]
+},
+"whoami": {
+"desc": "print effective user name",
+"flags": [
+"--help",
+"--version"
+],
+"subs": []
+},
+"xargs": {
+"desc": "build and run command lines from stdin",
+"flags": [
+"-0",
+"-n",
+"-I",
+"-P",
+"-r",
+"-t",
+"-d"
+],
+"subs": [
+"-0 ",
+"-n ",
+"-I ",
+"-P ",
+"-r ",
+"-t "
+]
+},
+"xz": {
+"desc": "compress or expand xz files",
+"flags": [
+"-d",
+"-k",
+"-9",
+"-c",
+"-t",
+"-l"
+],
+"subs": [
+"-d ",
+"-k ",
+"-9 ",
+"-c ",
+"-t ",
+"-l "
+]
+},
+"yarn": {
+"desc": "node package manager",
+"flags": [
+"-g",
+"-D",
+"--frozen-lockfile",
+"--ignore-scripts",
+"--help"
+],
+"subs": [
+"install ",
+"add ",
+"remove ",
+"run ",
+"upgrade ",
+"list ",
+"init ",
+"dlx "
+]
+},
+"yes": {
+"desc": "print a string until interrupted",
+"flags": [
+"--help",
+"--version"
+],
+"subs": [
+"hello ",
+"y "
+]
+},
+"zip": {
+"desc": "package and compress files",
+"flags": [
+"-r",
+"-e",
+"-d",
+"-u",
+"-s",
+"-9",
+"-q"
+],
+"subs": [
+"-r ",
+"-e ",
+"-d ",
+"-u ",
+"-s ",
+"-9 "
+]
+},
+"zstd": {
+"desc": "fast zstandard compression",
+"flags": [
+"-d",
+"-k",
+"-19",
+"-c",
+"-t",
+"-l"
+],
+"subs": [
+"-d ",
+"-k ",
+"-19 ",
+"-c ",
+"-t ",
+"-l "
+]
+}
+}

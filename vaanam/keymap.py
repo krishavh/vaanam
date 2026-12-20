@@ -1,0 +1,337 @@
+"""Single table of every keyboard shortcut in Vaanam.
+
+Readers: the shortcuts overlay, palette hints, the first-run hint,
+`vaanam --keys` and the README. Pure Python: no gi, no GTK, no file access.
+"""
+
+import collections
+
+Shortcut = collections.namedtuple("Shortcut", "id group label keys mac_keys note")
+
+GROUPS = (
+    "Start here",
+    "Tabs and panes",
+    "Type-ahead and plain English",
+    "Copy, find, zoom",
+    "Look",
+    "Focus mode",
+    "Remote and voice",
+)
+
+SHORTCUTS = (
+    Shortcut("shortcuts", "Start here", "Show this list",
+             "Ctrl+Shift+/ or F1", "Cmd+/ or F1",
+             "F1 works when no program runs in the pane."),
+    Shortcut("palette", "Start here", "Command palette: every action",
+             "Ctrl+Shift+P", "Cmd+K or Ctrl+Shift+P", ""),
+    Shortcut("ask-ai", "Start here", "Ask AI for a command",
+             "Ctrl+Shift+Space", "", ""),
+    Shortcut("explain", "Start here", "Explain the last output",
+             "Ctrl+Shift+X", "", ""),
+    Shortcut("new-tab", "Tabs and panes", "New tab",
+             "Ctrl+Shift+T", "Cmd+T or Ctrl+Shift+T", ""),
+    Shortcut("close-pane", "Tabs and panes", "Close pane or tab",
+             "Ctrl+Shift+W", "Cmd+W or Ctrl+Shift+W", ""),
+    Shortcut("split-right", "Tabs and panes", "Split right",
+             "Ctrl+Shift+D", "Cmd+D or Ctrl+Shift+D", ""),
+    Shortcut("split-down", "Tabs and panes", "Split down",
+             "Ctrl+Shift+E", "Cmd+Shift+D or Ctrl+Shift+E", ""),
+    Shortcut("next-pane", "Tabs and panes", "Next pane",
+             "Alt+Right or Alt+Down", "Cmd+] or Cmd+Alt+Right", ""),
+    Shortcut("prev-pane", "Tabs and panes", "Previous pane",
+             "Alt+Left or Alt+Up", "Cmd+[ or Cmd+Alt+Left", ""),
+    Shortcut("next-tab", "Tabs and panes", "Next tab",
+             "Ctrl+PageDown or Ctrl+Tab", "Cmd+Shift+] or Ctrl+Tab", ""),
+    Shortcut("prev-tab", "Tabs and panes", "Previous tab",
+             "Ctrl+PageUp or Ctrl+Shift+Tab", "Cmd+Shift+[ or Ctrl+Shift+Tab", ""),
+    Shortcut("goto-tab", "Tabs and panes", "Go to tab 1 to 9",
+             "Alt+1..9", "Cmd+1..9 or Alt+1..9", ""),
+    Shortcut("new-window", "Tabs and panes", "New window",
+             "", "Cmd+N", ""),
+    Shortcut("ghost-accept", "Type-ahead and plain English",
+             "Accept the grey suggestion",
+             "Tab or Right or End", "",
+             "Tab goes to the shell when no suggestion shows."),
+    Shortcut("ghost-word", "Type-ahead and plain English",
+             "Accept one word", "Ctrl+Right", "", ""),
+    Shortcut("ghost-hide", "Type-ahead and plain English",
+             "Hide the suggestion", "Esc", "", ""),
+    Shortcut("plain-english", "Type-ahead and plain English",
+             "Type a request in plain English", "", "",
+             "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter takes it."),
+    Shortcut("resolve", "Type-ahead and plain English",
+             "Take the command for your words",
+             "Ctrl+Enter", "",
+             "Nothing runs until you press Enter."),
+    Shortcut("copy", "Copy, find, zoom", "Copy",
+             "Ctrl+Shift+C", "Cmd+C or Ctrl+Shift+C", ""),
+    Shortcut("paste", "Copy, find, zoom", "Paste",
+             "Ctrl+Shift+V", "Cmd+V or Ctrl+Shift+V", ""),
+    Shortcut("select-all", "Copy, find, zoom", "Select all",
+             "Ctrl+Shift+A", "Cmd+A or Ctrl+Shift+A", ""),
+    Shortcut("find", "Copy, find, zoom", "Find in scrollback",
+             "Ctrl+Shift+F", "Cmd+F or Ctrl+Shift+F", ""),
+    Shortcut("open-link", "Copy, find, zoom", "Open a link",
+             "Ctrl+Click", "Cmd+Click or Ctrl+Click", ""),
+    Shortcut("zoom-in", "Copy, find, zoom", "Bigger text",
+             "Ctrl++", "Cmd++ or Ctrl++", ""),
+    Shortcut("zoom-out", "Copy, find, zoom", "Smaller text",
+             "Ctrl+-", "Cmd+- or Ctrl+-", ""),
+    Shortcut("zoom-reset", "Copy, find, zoom", "Normal text size",
+             "Ctrl+0", "Cmd+0 or Ctrl+0", ""),
+    Shortcut("next-sky", "Look", "Next sky",
+             "Ctrl+Shift+Y", "", ""),
+    Shortcut("toggle-hud", "Look", "Show or hide the side panel",
+             "Ctrl+Shift+H", "", ""),
+    Shortcut("zen", "Look", "Zen mode: only terminal and sky",
+             "Ctrl+Shift+Z", "", ""),
+    Shortcut("fullscreen", "Look", "Full screen",
+             "F11", "Ctrl+Cmd+F or F11", ""),
+    Shortcut("focus-start-15", "Focus mode", "Start a 15 minute sprint",
+             "Ctrl+Shift+G", "",
+             "Press again in a sprint to mark the step done."),
+    Shortcut("focus-break", "Focus mode", "Break now / back to work",
+             "Ctrl+Shift+K", "", "Only in focus mode."),
+    Shortcut("focus-jot", "Focus mode", "Park a thought",
+             "Ctrl+Shift+J", "", ""),
+    Shortcut("ssh", "Remote and voice", "Connect to a host with SSH",
+             "Ctrl+Shift+S", "", ""),
+    Shortcut("broadcast", "Remote and voice", "Type in all panes at once",
+             "Ctrl+Shift+B", "", ""),
+    Shortcut("voice", "Remote and voice", "Voice command",
+             "Ctrl+Shift+M", "", "Esc cancels."),
+    Shortcut("quit", "Remote and voice", "Quit",
+             "", "Cmd+Q", ""),
+)
+
+_MODS = ("Ctrl", "Shift", "Alt", "Cmd", "Super", "Meta")
+_MAC_MOD = {
+    "Cmd": "\u2318",
+    "Shift": "\u21e7",
+    "Ctrl": "\u2303",
+    "Alt": "\u2325",
+}
+_MAC_KEY = {
+    "Esc": "esc",
+    "Tab": "\u21e5",
+    "Right": "\u2192",
+    "Left": "\u2190",
+    "Up": "\u2191",
+    "Down": "\u2193",
+    "Space": "Space",
+    "Enter": "\u21a9",
+    "Click": "Click",
+}
+_MAC_ORDER = ("Ctrl", "Alt", "Shift", "Cmd")
+
+
+def _is_mac(mac=None) -> bool:
+    if mac is not None:
+        return bool(mac)
+    try:
+        from .platform import is_mac
+        return bool(is_mac())
+    except Exception:
+        return False
+
+
+def _raw_keys(sc: Shortcut, mac: bool) -> str:
+    if mac and sc.mac_keys:
+        return sc.mac_keys
+    return sc.keys
+
+
+def _split_alt(alt: str) -> list:
+    mods = []
+    rest = alt
+    while True:
+        matched = False
+        for m in _MODS:
+            prefix = m + "+"
+            if rest.startswith(prefix):
+                mods.append(m)
+                rest = rest[len(prefix):]
+                matched = True
+                break
+        if not matched:
+            break
+    return mods + [rest]
+
+
+def _pretty_alt(alt: str, mac: bool) -> str:
+    if not mac:
+        return alt
+    tokens = _split_alt(alt)
+    mods = tokens[:-1]
+    key = tokens[-1]
+    ordered = [m for m in _MAC_ORDER if m in mods]
+    out = "".join(_MAC_MOD.get(m, m) for m in ordered)
+    out += _MAC_KEY.get(key, key)
+    return out
+
+
+def get(action_id: str):
+    for sc in SHORTCUTS:
+        if sc.id == action_id:
+            return sc
+    return None
+
+
+def keys_for(action_id: str, mac=None) -> str:
+    sc = get(action_id)
+    if sc is None:
+        return ""
+    return _raw_keys(sc, _is_mac(mac))
+
+
+def first_key(action_id: str, mac=None) -> str:
+    k = keys_for(action_id, mac)
+    if not k:
+        return ""
+    return k.split(" or ")[0]
+
+
+def pretty(keys: str, mac=None) -> str:
+    if not keys:
+        return ""
+    m = _is_mac(mac)
+    return " or ".join(_pretty_alt(a, m) for a in keys.split(" or "))
+
+
+def caps(keys: str, mac=None) -> list:
+    if not keys:
+        return []
+    m = _is_mac(mac)
+    result = []
+    for alt in keys.split(" or "):
+        tokens = _split_alt(alt)
+        if m:
+            mods = tokens[:-1]
+            key = tokens[-1]
+            ordered = [x for x in _MAC_ORDER if x in mods]
+            row = [_MAC_MOD.get(x, x) for x in ordered]
+            row.append(_MAC_KEY.get(key, key))
+        else:
+            row = tokens
+        result.append(row)
+    return result
+
+
+def groups(mac=None) -> list:
+    m = _is_mac(mac)
+    out = []
+    for g in GROUPS:
+        rows = []
+        for sc in SHORTCUTS:
+            if sc.group != g:
+                continue
+            if sc.id == "plain-english" or _raw_keys(sc, m):
+                rows.append(sc)
+        if rows:
+            out.append((g, rows))
+    return out
+
+
+def search(query: str, mac=None) -> list:
+    m = _is_mac(mac)
+    rows = [sc for _, lst in groups(m) for sc in lst]
+    q = query.strip().lower()
+    if not q:
+        return rows
+    words = q.split()
+    found = []
+    for sc in rows:
+        hay = (sc.label + " " + sc.group + " " + _raw_keys(sc, m) + " "
+               + sc.note + " " + sc.id).lower()
+        if all(w in hay for w in words):
+            found.append(sc)
+    return found
+
+
+def as_text(mac=None) -> str:
+    m = _is_mac(mac)
+    lines = []
+    for g, rows in groups(m):
+        lines.append(g)
+        for sc in rows:
+            k = pretty(_raw_keys(sc, m), m)
+            if not k:
+                k = "(no key)"
+            line = "  " + sc.label.ljust(44) + k
+            lines.append(line.rstrip())
+            if sc.note:
+                lines.append("      " + sc.note)
+        lines.append("")
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines)
+
+
+def as_markdown(mac=None) -> str:
+    m = _is_mac(mac)
+    blocks = []
+    for g, rows in groups(m):
+        block = ["### " + g, "| Action | Keys |", "| --- | --- |"]
+        for sc in rows:
+            k = pretty(_raw_keys(sc, m), m)
+            if not k:
+                k = "(no key)"
+            block.append("| " + sc.label + " | " + k + " |")
+        blocks.append("\n".join(block))
+    return "\n\n".join(blocks)
+
+
+def hint_line(mac=None) -> str:
+    if _is_mac(mac):
+        return "\u2318/  \u00b7  SHORTCUTS      \u2318K  \u00b7  EVERYTHING ELSE"
+    return "F1  \u00b7  SHORTCUTS      CTRL+SHIFT+P  \u00b7  EVERYTHING ELSE"
+
+
+def tip_for(action_id: str, mac=None) -> str:
+    sc = get(action_id)
+    if sc is None:
+        return ""
+    k = first_key(action_id, mac)
+    if not k:
+        return ""
+    return "Next time: " + pretty(k, mac) + "  \u00b7  " + sc.label
+
+
+def check() -> list:
+    problems = []
+    seen_ids = set()
+    for sc in SHORTCUTS:
+        if sc.id in seen_ids:
+            problems.append("duplicate id: " + sc.id)
+        seen_ids.add(sc.id)
+        if sc.group not in GROUPS:
+            problems.append("unknown group: " + sc.group + " (" + sc.id + ")")
+        if not sc.label:
+            problems.append("empty label: " + sc.id)
+        elif len(sc.label) > 34:
+            problems.append("label too long: " + sc.id + " (" + str(len(sc.label)) + ")")
+    for mac in (False, True):
+        seen = {}
+        for sc in SHORTCUTS:
+            raw = _raw_keys(sc, mac)
+            if not raw:
+                continue
+            for alt in raw.split(" or "):
+                if alt in seen:
+                    problems.append(
+                        "duplicate key on " + ("macOS" if mac else "Linux") + ": "
+                        + alt + " in " + seen[alt] + " and " + sc.id)
+                else:
+                    seen[alt] = sc.id
+    return problems
+
+
+if __name__ == "__main__":
+    print(as_text())
+    problems = check()
+    if problems:
+        print("keymap: " + str(len(problems)) + " problems")
+        for p in problems:
+            print("  " + p)
+    else:
+        print("keymap: OK, " + str(len(SHORTCUTS)) + " rows")

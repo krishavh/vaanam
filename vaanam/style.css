@@ -1,0 +1,379 @@
+/* Vaanam GTK 3.24 stylesheet: transparent chrome over the shader backdrop. */
+
+/* ---- Window shell ---------------------------------------------------- */
+
+window.vaanam-window {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    color: @vaanam_fg;
+}
+
+window.vaanam-window decoration {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 16px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(255, 255, 255, 0.04);
+    margin: 14px;
+}
+
+window.vaanam-window.maximized decoration,
+window.vaanam-window.fullscreen decoration {
+    border-radius: 0;
+    box-shadow: none;
+    margin: 0;
+}
+
+/* ---- Everything inside is transparent by default --------------------- */
+
+.vaanam-window overlay,
+.vaanam-window box,
+.vaanam-window stack,
+.vaanam-window scrolledwindow,
+.vaanam-window viewport,
+.vaanam-window revealer,
+.vaanam-window paned,
+.vaanam-window grid,
+.vaanam-window drawingarea,
+.vaanam-window glarea,
+.vaanam-window label,
+.vaanam-window separator,
+vte-terminal {
+    background-color: transparent;
+    background-image: none;
+}
+
+vte-terminal {
+    border: none;
+    padding: 0;
+}
+
+/* ---- Split pane separators ------------------------------------------- */
+
+.vaanam-paned > separator {
+    background-color: alpha(white, 0.10);
+    background-image: none;
+    -gtk-icon-source: none;
+    background-clip: content-box;
+    border: none;
+    min-width: 1px;
+    min-height: 1px;
+}
+
+.vaanam-paned.horizontal > separator {
+    padding: 0 4px;
+}
+
+.vaanam-paned.vertical > separator {
+    padding: 4px 0;
+}
+
+/* ---- Overlay scrollbars on the terminal ------------------------------ */
+
+.vaanam-scroll scrollbar {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+}
+
+.vaanam-scroll scrollbar trough {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    min-width: 0;
+    min-height: 0;
+}
+
+.vaanam-scroll scrollbar slider {
+    background-color: alpha(@vaanam_fg, 0.22);
+    background-image: none;
+    border: none;
+    border-radius: 6px;
+    min-width: 6px;
+    min-height: 40px;
+    margin: 3px;
+    transition: background-color 160ms ease;
+}
+
+.vaanam-scroll scrollbar slider:hover {
+    background-color: alpha(@vaanam_accent, 0.70);
+}
+
+.vaanam-scroll scrollbar slider:active {
+    background-color: alpha(@vaanam_accent, 0.90);
+}
+
+.vaanam-scroll scrollbar button {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    -gtk-icon-source: none;
+    min-width: 0;
+    min-height: 0;
+    padding: 0;
+}
+
+.vaanam-scroll scrollbar.overlay-indicator {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+/* ---- Toast ----------------------------------------------------------- */
+
+.vaanam-toast {
+    border-radius: 18px;
+    padding: 8px 18px;
+    background-color: rgba(8, 10, 18, 0.72);
+    background-image: none;
+    color: @vaanam_fg;
+    border: 1px solid alpha(white, 0.10);
+    font: 600 11px "Ubuntu Sans";
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45), 0 0 22px alpha(@vaanam_accent, 0.25);
+    letter-spacing: 1px;
+}
+
+/* ---- Command palette ------------------------------------------------ */
+
+.vaanam-palette {
+    padding-bottom: 10px;
+    background-image: none;
+}
+
+.vaanam-palette-entry {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    font: 300 19px "Ubuntu Sans";
+    color: @vaanam_fg;
+    caret-color: @vaanam_accent;
+    min-height: 40px;
+    padding: 4px 16px;
+}
+
+.vaanam-palette-entry:focus,
+.vaanam-palette-entry:backdrop {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.vaanam-palette-entry selection {
+    background-color: alpha(@vaanam_accent, 0.35);
+    color: @vaanam_fg;
+}
+
+.vaanam-palette-glyph {
+    font: 700 18px "Ubuntu Mono";
+    color: @vaanam_accent;
+    margin-right: 10px;
+}
+
+.vaanam-palette-hint {
+    font: 10px "Ubuntu Sans";
+    color: alpha(@vaanam_fg, 0.45);
+}
+
+.vaanam-palette-list {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+.vaanam-palette-list row {
+    padding: 9px 16px;
+    margin: 1px 8px;
+    border-radius: 9px;
+    color: alpha(@vaanam_fg, 0.85);
+    font: 13px "Ubuntu Sans";
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.vaanam-palette-list row:hover {
+    background-color: alpha(white, 0.05);
+}
+
+.vaanam-palette-list row:selected,
+.vaanam-palette-list row:selected:hover {
+    background-color: alpha(@vaanam_accent, 0.22);
+    color: @vaanam_fg;
+    box-shadow: inset 3px 0 0 @vaanam_accent;
+}
+
+.vaanam-palette-key {
+    font: 11px "Ubuntu Mono";
+    color: alpha(@vaanam_fg, 0.45);
+    padding: 2px 7px;
+    border-radius: 5px;
+    border: 1px solid alpha(white, 0.10);
+    background-color: transparent;
+    background-image: none;
+}
+
+.vaanam-palette-result {
+    margin: 6px 16px 8px 16px;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background-color: rgba(0, 0, 0, 0.28);
+    background-image: none;
+    border: 1px solid alpha(white, 0.07);
+    box-shadow: none;
+}
+
+.vaanam-palette-result label {
+    font: 14px "Ubuntu Mono";
+    color: @vaanam_fg;
+}
+
+.vaanam-palette-result.explain label {
+    font: 13px "Ubuntu Sans";
+}
+
+/* ---- Context menus --------------------------------------------------- */
+
+menu,
+.context-menu {
+    background-color: rgba(14, 16, 26, 0.96);
+    background-image: none;
+    border: 1px solid alpha(white, 0.10);
+    border-radius: 10px;
+    padding: 6px;
+    box-shadow: 0 10px 34px rgba(0, 0, 0, 0.55);
+}
+
+menu menuitem,
+.context-menu menuitem,
+menu modelbutton,
+.context-menu modelbutton {
+    border-radius: 6px;
+    padding: 6px 12px;
+    color: @vaanam_fg;
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+    font: 12px "Ubuntu Sans";
+}
+
+menu menuitem:hover,
+.context-menu menuitem:hover,
+menu modelbutton:hover,
+.context-menu modelbutton:hover {
+    background-color: alpha(@vaanam_accent, 0.22);
+    color: @vaanam_fg;
+}
+
+menu menuitem:disabled,
+.context-menu menuitem:disabled {
+    color: alpha(@vaanam_fg, 0.35);
+}
+
+menu separator,
+.context-menu separator {
+    background-color: alpha(white, 0.08);
+    background-image: none;
+    border: none;
+    min-height: 1px;
+    margin: 4px 8px;
+}
+
+menu arrow,
+.context-menu arrow {
+    background-color: transparent;
+    border: none;
+    box-shadow: none;
+}
+
+/* ---- Tooltips -------------------------------------------------------- */
+
+tooltip,
+tooltip.background {
+    background-color: rgba(14, 16, 26, 0.96);
+    background-image: none;
+    border: 1px solid alpha(white, 0.10);
+    border-radius: 8px;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.45);
+    padding: 5px 9px;
+}
+
+tooltip label {
+    color: @vaanam_fg;
+    font: 11px "Ubuntu Sans";
+}
+
+/* The palette floats above terminal text, so it needs its own near-opaque panel (shader glass sits below text). */
+.vaanam-window box.vaanam-palette {
+    background-color: rgba(9, 11, 19, 0.985);
+    border-radius: 16px;
+    border: 1px solid alpha(white, 0.10);
+    box-shadow: 0 22px 60px rgba(0, 0, 0, 0.62), 0 0 44px alpha(@vaanam_accent, 0.14);
+}
+.vaanam-palette-placeholder { font: 300 19px "Ubuntu Sans"; color: alpha(@vaanam_fg, 0.32); }
+.vaanam-palette-sep { min-height: 1px; background-color: alpha(white, 0.07); margin: 0 12px; }
+
+/* Scrollback search bar */
+.vaanam-window box.vaanam-search {
+    background-color: rgba(9, 11, 19, 0.92);
+    border-radius: 12px;
+    border: 1px solid alpha(white, 0.10);
+    padding: 4px 8px 4px 12px;
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5), 0 0 24px alpha(@vaanam_accent, 0.12);
+}
+.vaanam-search-glyph { font: 16px "Ubuntu Sans"; color: @vaanam_accent; margin-right: 6px; }
+.vaanam-search-entry { background: transparent; border: none; box-shadow: none; color: @vaanam_fg;
+    caret-color: @vaanam_accent; font: 14px "Ubuntu Sans"; min-height: 30px; }
+.vaanam-search-entry selection { background-color: alpha(@vaanam_accent, 0.35); }
+.vaanam-search-status { font: 10px "Ubuntu Sans"; color: alpha(@vaanam_fg, 0.5); margin: 0 8px; }
+.vaanam-search-btn { background: transparent; border: none; box-shadow: none; color: alpha(@vaanam_fg, 0.7);
+    min-width: 26px; min-height: 26px; padding: 0; border-radius: 13px; font: 13px "Ubuntu Sans"; }
+.vaanam-search-btn:hover { background-color: alpha(white, 0.08); color: @vaanam_accent; }
+
+/* Scrim behind the command palette: dims the terminals without offscreen groups.
+   It is windowless and paints its own dim layer in _on_scrim_draw, so no CSS fill. */
+.vaanam-scrim {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+/* Terminal pane badge (SSH target etc.) */
+.vaanam-badge {
+    background-color: rgba(9, 11, 19, 0.72);
+    border-radius: 9px;
+    border: 1px solid alpha(white, 0.12);
+    padding: 1px 9px 2px 9px;
+    font: 600 10px "Ubuntu Sans";
+}
+
+.vaanam-flag {
+    background-color: rgba(60, 12, 16, 0.80);
+    border-radius: 9px;
+    border: 1px solid rgba(255, 107, 107, 0.55);
+    color: #ff8f8f;
+    padding: 1px 9px 2px 9px;
+    font: 700 10px "Ubuntu Sans";
+}
+
+/* Type-ahead ghost text: the controller sets the terminal font itself. */
+.vaanam-ghost {
+    background: none;
+    padding: 0;
+    margin: 0;
+}

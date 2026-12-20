@@ -1,0 +1,85 @@
+#!/bin/bash
+# Scripted checks of the Rust window (rust/app). Opens real windows; the keyboard is locked for them.
+# Use: bash tools/rscheck.sh        (build first: cd rust/app && cargo build --release)
+# Works on a locked screen too (no pictures are taken). Prints one RESULT line; FAIL lines name the check.
+cd "$(dirname "$0")/.." || exit 2
+B="$PWD/rust/app/target/release/vaanam-rs"
+[ -x "$B" ] || { echo "no binary: build rust/app first"; exit 2; }
+T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
+R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout 90 "$@" 2>&1; }
+p=0; f=0
+chk(){ if echo "$2" | grep -q -- "$3"; then p=$((p+1)); else f=$((f+1)); echo "FAIL $1: wanted '$3'; last lines: $(echo "$2" | tail -2 | cut -c1-220)"; fi; }
+# nochk NAME OUTPUT PATTERN: passes when the pattern is NOT in the output.
+nochk(){ if echo "$2" | grep -q -- "$3"; then f=$((f+1)); echo "FAIL $1: not wanted '$3': $(echo "$2" | grep -m1 -- "$3" | cut -c1-220)"; else p=$((p+1)); fi; }
+o=$(R "$B" --self-test); chk selftest "$o" "SELFTEST 9/9"; chk keys-table "$o" "KEYS table OK"; chk nl-table "$o" "NL OK"
+o=$(R "$B" --theme aurora --script "wait:1500;ghost;keys:echo vaa;wait:400;ghost;press:Tab;wait:400;ghost;quit")
+chk ghost "$o" "typed=echo vaa suffix=nam-ghost-ok why=ok cap=ok"; chk ghost-tab "$o" "typed=echo vaanam-ghost-ok"
+o=$(R "$B" --theme aurora --exec "sleep 1.5; exec bash" --script "wait:300;keys:ec;wait:2500;ghost;keys:ho vaa;wait:500;ghost;quit")
+chk early-keys "$o" "typed=echo vaa suffix=nam-ghost-ok why=ok cap=ok-typed-ahead"
+o=$(R "$B" --theme aurora --exec "sleep 1.2; exec bash --norc" --script "wait:2500;ghost;keys:echo vaa;wait:500;ghost;quit")
+chk slow-rc "$o" "visible=true typed=echo vaa"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:echo vaa;wait:400;press:CtrlU;wait:300;ghost;quit"); chk ctrl-u "$o" "typed=- "
+o=$(R "$B" --theme aurora --script "wait:1500;keys:who is using port 8080;wait:700;nl?;press:CtrlEnter;wait:500;ghost;quit")
+chk nl-hint "$o" "NL shown=true kind=command cmd=sudo ss -ltnp"; chk nl-take "$o" "typed=sudo ss -ltnp"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:shortcuts;wait:500;press:Enter;wait:500;keys?;quit"); chk shortcuts-enter "$o" "KEYS open=true"
+o=$(R "$B" --theme aurora --script "wait:1200;shortcuts;wait:300;filter:split;wait:200;keys?;press:Down;keys?;press:Enter;wait:500;keys?;panes?;quit")
+chk overlay-sel "$o" "sel=split-down"; chk overlay-run "$o" "KEYS open=false"; chk overlay-ran "$o" "PANES n=2 active=2 tree=V(T,T)"
+o=$(R "$B" --theme aurora --script "wait:3500;hud?;act:toggle-hud;wait:300;hud?;quit"); chk hud "$o" "HUD shown=true seq=[1-9]"; chk hud-off "$o" "HUD shown=false"
+o=$(R "$B" --theme aurora --script "wait:1200;act:split-right;wait:500;act:split-down;wait:500;panes?;act:close-pane;wait:300;act:close-pane;wait:300;panes?;state;quit")
+chk panes3 "$o" "PANES n=3 active=3 tree=H(T,V(T,T))"; chk panes1 "$o" "panes=1"
+o=$(R "$B" --theme aurora --script "newtab;wait:300;state;sky:ember;state;quit"); chk tabs "$o" "STATE tabs=2"; chk sky "$o" "theme=ember"
+o=$(R "$B" --theme aurora --script "wait:1200;focus?;act:focus-start-15;wait:1500;focus?;hud?;act:focus-jot:buy milk;wait:300;act:focus-break;wait:1200;focus?;act:focus-break;wait:500;focus?;act:focus-stop;wait:300;focus?;hud?;quit")
+chk focus-sprint "$o" "state=sprint remaining=89[0-9].*shape=pill"; chk focus-break "$o" "state=break.*shape=card"
+chk focus-back "$o" "state=sprint.*shape=pill time=1[45]:.. text=\"Focus\""; chk focus-off "$o" "state=off.*hud=true.*shape=hidden"
+chk focus-jot "$(cat "$T/data/vaanam/parking-lot.md" 2>&1)" "buy milk"
+o=$(R "$B" --theme aurora --exec "sleep 30" --script "wait:1200;act:close-pane;wait:200;toast?;state;quit")
+chk guard "$o" "TOAST shown=true text=\"SLEEP IS RUNNING"; chk guard-kept "$o" "STATE tabs=1"
+o=$(R "$B" --theme aurora --script "wait:1200;newtab;wait:500;act:close-pane;wait:300;toast?;state;quit"); chk no-guard "$o" "TOAST shown=false"; chk no-guard-closed "$o" "STATE tabs=1"
+o=$(R "$B" --theme aurora --script "wait:1200;keys:echo needle-one;press:Enter;wait:300;keys:echo hay;press:Enter;wait:300;find:needle;wait:200;find?;press:Enter;find?;find:zzzz;wait:200;find?;press:Esc;wait:200;find?;quit")
+chk find-open "$o" 'FIND open=true text="needle" status=""'; chk find-none "$o" 'text="zzzz" status="no match"'; chk find-closed "$o" "FIND open=false"
+o=$(R env -u VAANAM_AI_URL -u OPENAI_BASE_URL "$B" --theme aurora --script "wait:1200;ask:list files;wait:800;ask?;press:Esc;wait:200;ask?;quit")
+chk ai-off "$o" 'mode=ask.*error="AI is off'; chk ai-closed "$o" "ASK open=false"
+# The real AI answer needs an endpoint: VAANAM_AI_URL=http://host:port/v1 bash tools/rscheck.sh
+if [ -n "$VAANAM_AI_URL" ]; then
+  o=$(R "$B" --theme aurora --script "wait:1200;ask:show the five biggest files in this folder;wait:12000;ask?;press:Enter;wait:500;ghost;quit")
+  chk ai-command "$o" 'command="[a-z]'; chk ai-on-line "$o" "GHOST .*typed=[a-z]"
+fi
+printf 'Host alpha\n  HostName 10.0.0.1\n  User pi\n\nHost beta\n  HostName beta.example\n\nHost *\n  ServerAliveInterval 30\n' > "$T/sshcfg"
+printf '{"ssh": {"command": "echo SSH-WOULD-RUN"}}' > "$T/config.json"
+o=$(VAANAM_SSH_CONFIG=$T/sshcfg R "$B" --theme aurora --script "wait:1200;ssh;wait:300;ssh?;ssh:be;wait:200;ssh?;press:Enter;wait:1200;ssh?;state;quit")
+chk ssh-list "$o" 'SSH open=true rows=2 sel=alpha'; chk ssh-filter "$o" 'rows=1 sel=beta filter="be"'; chk ssh-tab "$o" "STATE tabs=2"
+o=$(VAANAM_SSH_CONFIG=$T/sshcfg R "$B" --theme aurora --script "wait:1200;ssh;wait:300;ssh?;press:Esc;wait:200;ssh?;quit"); chk ssh-recent "$o" "rows=2 sel=beta"; chk ssh-esc "$o" "SSH open=false"
+rm -f "$T/config.json"
+o=$(R "$B" --theme aurora --script "wait:1500;act:split-right;wait:600;act:split-down;wait:600;act:close-pane;wait:400;act:close-pane;wait:400;panes?;quit")
+chk panes-back "$o" "PANES n=1"; nochk panes-no-gtk-warning "$o" "Gtk-WARNING\|Gtk-CRITICAL\|GLib-GObject-CRITICAL"
+o=$(R "$B" --theme aurora --script "wait:1200;act:zen;wait:300;state;toast?;act:zen;wait:300;state;quit")
+chk zen-on "$o" "zen=true"; chk zen-toast "$o" 'text="ZEN '; chk zen-off "$o" "zen=false"
+rm -f "$T/bc.txt"
+o=$(R "$B" --theme aurora --script "wait:1200;act:broadcast;toast?;act:split-right;wait:900;act:broadcast;wait:200;panes?;keys:echo bc >> $T/bc.txt;press:Enter;wait:700;act:broadcast;wait:200;keys:echo solo >> $T/bc.txt;press:Enter;wait:600;quit")
+chk broadcast-needs-2 "$o" "BROADCAST NEEDS 2 PANES"; chk broadcast-on "$o" "broadcast=true"
+chk broadcast-both "$(tr '\n' ' ' < "$T/bc.txt")" "^bc bc solo $"
+o=$(VAANAM_FIRST_RUN=1 R "$B" --theme aurora --script "wait:3300;toast?;quit"); chk first-run-hint "$o" 'TOAST shown=true text="F1 '
+rm -f "$T/data/vaanam/coach.json"   # the coach limits tips to 3 in 10 minutes: start clean
+o=$(R "$B" --theme aurora --script "wait:1200;actvia:overlay:toggle-hud;wait:300;toast?;actvia:overlay:toggle-hud;wait:300;coach?;actvia:key:next-sky;actvia:key:next-sky;actvia:key:next-sky;coach?;quit")
+chk coach-tip "$o" 'text="NEXT TIME  ·  CTRL+SHIFT+H'; chk coach-once "$o" "COACH enabled=true tips=1 learned=0"; chk coach-learned "$o" "learned=1 known=next-sky"
+rm -f "$T/data/vaanam/coach.json"
+o=$(R "$B" --theme aurora --script "wait:1200;shortcuts;wait:300;filter:split right;wait:300;press:Enter;wait:500;toast?;panes?;quit"); chk coach-overlay "$o" 'NEXT TIME  ·  CTRL+SHIFT+D'
+rm -f "$T/session.json"
+o=$(VAANAM_RESTORE=1 R "$B" --theme aurora --script "wait:1200;keys:cd /tmp;press:Enter;wait:500;act:new-tab;wait:900;quit")
+o=$(VAANAM_RESTORE=1 R "$B" --theme aurora --script "wait:1800;state;quit"); chk session-restore "$o" "STATE tabs=2 .*cwd=/tmp"
+rm -f "$T/session.json"; o=$(R "$B" --theme aurora --script "wait:1000;act:new-tab;wait:500;quit"); chk session-not-in-tests "$(ls "$T/session.json" 2>&1)" "No such file"
+o=$(R "$B" --theme aurora --script "wait:1200;act:palette;wait:300;keys?;act:palette;wait:300;keys?;quit"); chk palette-open "$o" "KEYS open=true"; chk palette-close "$o" "KEYS open=false"
+o=$(VAANAM_NEW_WINDOW_DRY=1 R "$B" --theme aurora --script "wait:1200;keys:cd /tmp;press:Enter;wait:500;act:new-window;wait:200;quit"); chk new-window "$o" "NEW-WINDOW exe=.*vaanam-rs cwd=/tmp"
+o=$(VAANAM_OPEN_DRY=1 R "$B" --theme aurora --script "wait:1200;act:open-link;wait:200;toast?;keys:echo see https://example.com/a?b=1, ok;press:Enter;wait:500;act:open-link;wait:200;toast?;quit")
+chk open-link-none "$o" "NO LINK ON SCREEN"; chk open-link "$o" "OPEN-LINK https://example.com/a?b=1$"
+o=$(R "$B" --no-sky --exec "exit 3" --seconds 2); chk early-exit "$o" "child exited after"
+o=$(R "$B" --nl "install codex"); chk nl-install "$o" "npm install -g @openai/codex"
+o=$(R "$B" --nl "ls -la"); chk nl-not-a-request "$o" "NL none"
+o=$(VAANAM_ROUTER=off R "$B" --nl "what is eating my disk"); chk model-off "$o" "NL none"
+if R "$B" --self-test | grep -q "^MODEL on"; then o=$(R "$B" --nl "what is eating my disk"); chk model "$o" "NL source=model"; else echo "note: on-device model not found, model check skipped"; fi
+o=$(VAANAM_TEST_OS=macos R "$B" --nl "who is using port 8080"); chk mac-nl "$o" "lsof -nP -iTCP:8080"
+o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;panes?;combo:Cmd+Shift+D;panes?;combo:Cmd+];panes?;combo:Alt+Right;quit")
+chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> none"
+echo "RESULT rscheck: $p passed, $f failed"
+rm -rf "$T"
+[ "$f" -eq 0 ]

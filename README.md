@@ -1,0 +1,401 @@
+# Vaanam
+
+A terminal under a living sky.
+
+Vaanam means sky in Tamil. A GPU-drawn sky fills the whole window, and a real VTE terminal sits on
+frosted glass above it. The backdrop reacts to typing, output and the bell. It is built for people who
+live in SSH sessions and talk to local AI servers.
+
+![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](site/img/hero.png)
+
+## What it does
+
+- Live sky: the default theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
+  and stars). Seven more scenes: Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
+  at dusk, with colossal walking machines, a gear moon and a glowing hex floor).
+- Tabs, split panes, grid layout, scrollback search, zen mode, session restore (tabs come back in their
+  folders).
+- SSH picker (Ctrl+Shift+S): fuzzy list from `~/.ssh/config`, recent hosts first; a colored badge on
+  every pane that is in an ssh session; the accent color changes with the host.
+- Clusters: a HUD panel with live reachability and latency of your servers; click a row to connect;
+  open all of them in a grid; broadcast typing to all panes (Ctrl+Shift+B).
+- Voice (Ctrl+Shift+M): "ping nova one", "connect to orion", "open all clusters", "split right",
+  "switch to the ember theme", "status", or a free question that becomes a shell command suggestion.
+  Speech runs on local Wyoming servers (faster-whisper, piper); nothing leaves your machine.
+- Local AI (Ctrl+Shift+Space): ask for a command in plain words, explain the selection or the last
+  output (Ctrl+Shift+X). Any OpenAI-compatible server. A suggested command is only inserted, never run
+  by itself.
+- Type-ahead ghost text: while you type, the rest of a known command appears in grey after the
+  cursor. Tab, Right arrow or End accepts it, Ctrl+Right accepts one word, Esc hides it. The line is
+  read from the screen, so passwords are never seen.
+- Plain English at the prompt: type `install codex` or `what is using port 8080` and press
+  Ctrl+Enter; the command is inserted, never run.
+- Smooth backdrop: frames follow the display's frame clock, so motion is even and the frame rate does
+  not change while you type (focused = `fps`, not focused = `idle_fps`).
+- Alerts when a long command ends in a background tab or while the window has no focus.
+- Small: about 60 MB of own memory, installed size about 1 MB, no pip packages. It draws no frames
+  when minimized.
+
+## Install
+
+| Distro | Packages |
+| --- | --- |
+| Debian / Ubuntu | `python3-gi gir1.2-gtk-3.0 gir1.2-vte-2.91 python3-cairo libepoxy0` |
+| Fedora | `python3-gobject gtk3 vte291 python3-cairo libepoxy` |
+| Arch | `python-gobject gtk3 vte3 python-cairo libepoxy` |
+
+```
+git clone <repo-url> && cd vaanam
+./install.sh            # copies the app to ~/.local/share/vaanam, adds a launcher and a menu entry
+vaanam --doctor         # shows which optional features work on this machine
+```
+
+`./install.sh --link` is developer mode (the installed launcher points at the checkout).
+`./install.sh --uninstall` removes the app again but keeps your focus notes (`focus.json` and
+`parking-lot.md` in `~/.local/share/vaanam`). `./install.sh --uninstall --purge` removes those too.
+To run without installing: `./bin/vaanam`.
+
+## Quick links
+
+Start straight into a session from the command line or the dock icon (right-click):
+
+- `vaanam --ssh HOST` - first terminal already connected (ssh alias, `user@host` or `ssh://[user@]host[:port]`).
+- `vaanam --clusters` - open the cluster grid, one pane per configured cluster.
+- `vaanam --ssh-picker` - open the SSH picker.
+
+The desktop entry has matching right-click actions: "Connect over SSH" and "Open Cluster Grid".
+
+`python3-gi-cairo` is not needed.
+
+## Plain English, on your machine
+
+Type a request in plain words at the prompt and press Ctrl+Enter. Vaanam turns it into a shell
+command and inserts it. You still press Enter yourself.
+
+| You type | You get |
+| --- | --- |
+| `what is using port 8080` | `ss -ltnp 'sport = :8080'` |
+| `install ripgrep` | `sudo apt install ripgrep` |
+| `how big is this folder` | `du -sh .` |
+| `find all python files` | `find . -name '*.py'` |
+| `show the last 50 lines of app.log` | `tail -n 50 app.log` |
+| `which process is eating memory` | `ps aux --sort=-%mem \| head -n 10` |
+
+Three tiers, tried in this order:
+
+1. Rules and recipes (`vaanam/nl.py`, `vaanam/recipes.py`): patterns and a reviewed recipe book.
+   Instant, no model.
+2. The on-device router model: FunctionGemma 270M, fine-tuned on 57 request types, run by the
+   `vaanam-router` helper (Rust, candle, pure CPU). It picks one function call from a fixed schema.
+3. Your AI model, if one is configured (`ai.base_url`).
+
+Safety rules:
+
+- The model never writes a command. It only picks a function name and fills slots.
+- The decoder walks the call grammar: a valid function name, and values that are whole words copied
+  from the request (ports are digits, themes are theme names).
+- `vaanam/routermap.py` builds the command from a reviewed table and the recipes.
+- Nothing is run without you pressing Enter.
+
+Numbers (4-core laptop CPU, no GPU):
+
+- Stock FunctionGemma 270M before tuning: 23.1 % exact on a hand-made check set of 169 requests.
+- Final model (round 2) with the grammar-locked decoder in `vaanam-router`: 95.6 % exact on the
+  final exam (135 hand-made requests, written before round 2, never used for training or for
+  tuning the decoder, run once); 95.3 % on 1,784 held-out generated rows (templates and slot
+  values not in the training data). Two earlier hand-made sets (153 and 169 requests) score
+  94.1 % and 95.9 %, but they were used to tune the decoder rules, so they are not clean.
+- 13 of the 135 exam requests are short phrases that also occur word for word in the generated
+  training data (for example `wifi scan`); without them the score is 95.1 % on 122. Of the 6 exam
+  misses, 3 fall back to `ask` (the request goes to the next tier), 2 lose a value (a focus goal,
+  a cluster name) and 1 reads a typed shell command as a request.
+- Training data: 4,949 request templates, filled by program into 17,250 training rows and 1,784
+  held-out rows (different templates, different slot values). Full fine-tune with frozen token
+  embedding, on the CPU: round 1 = 13,248 rows, 828 steps in 88 minutes; round 2 = 17,250 rows,
+  1,079 steps in 105 minutes, started from round 1 at half the learning rate. The final model is
+  round 2, stored as 16-bit floats (511 MB file).
+- Runtime: load 1.0 s, median 0.16 s per request, 90 % under 0.37 s; about 520 MB of memory after
+  load, up to about 660 MB in use (the tokenizer alone is 244 MB). The helper stops after 10 idle
+  minutes and frees it.
+
+Switch it off with `"suggest": {"model": "off"}` in `~/.config/vaanam/config.json`. Plain English
+then uses rules and recipes, and your AI model if one is configured.
+
+## Rust window
+
+The window also exists in Rust (GTK 4, VTE, OpenGL): `rust/app`, binary `vaanam-rs`. It is the
+build for macOS, and it will replace the Python window on Linux when it has every feature.
+
+| | Rust window | Python window |
+| --- | --- | --- |
+| Tabs, 8 skies, zoom, copy / paste | yes | yes |
+| Split panes | yes | yes |
+| Type-ahead suggestion (Tab takes it) | yes | yes |
+| Shortcuts overlay (F1): type, Enter runs the action | yes (with arrow keys) | yes |
+| Plain English: rules, recipes, on-device model | yes | yes |
+| Side panel (CPU, memory, disk, network) | yes | yes |
+| Focus mode (sprints, breaks, parked thoughts) | yes (no speech or sound yet) | yes |
+| "Press again to close" when a program runs | yes | not yet |
+| Find in scrollback, Ctrl+click links | yes | yes |
+| Ask AI for a command, explain the last output | yes | yes |
+| ssh picker (hosts from `~/.ssh/config`) | yes | yes |
+| Zen mode, broadcast, session restore, first-run hint | yes | yes |
+| Shortcut coach ("NEXT TIME · key" after a slow way; stops when learned) | yes | tip only |
+| Voice | not yet | yes |
+
+Cost on Linux (Iris Xe, 1320x783 window, aurora sky, side panel on): first frame after about
+220 ms. The sky draws 30 frames a second while you type, 12 after 8 s of rest (about 2 % of one
+core), and stands still after 3 minutes without activity (under 1 %; `still_after` in
+`config.json`, 0 = never). A key or new output wakes it. It stops when the window is hidden or
+the screen is locked.
+
+Check everything in one go: `bash tools/rscheck.sh` (72 scripted checks, about 4 minutes).
+
+Build on Linux:
+
+```
+curl https://sh.rustup.rs | sh
+sudo apt install libgtk-4-dev libvte-2.91-gtk4-dev
+cd rust/app && cargo build --release && ./target/release/vaanam-rs --self-test
+```
+
+`vaanam-rs --help` lists the options. `--script "wait:1500;ghost;keys:echo hi;..."` drives the
+window for tests (see `docs/TESTING.md`). The key table, the command table and the recipes are
+exported from the Python sources: run `python3 tools/gen_rust_data.py` after you change
+`vaanam/keymap.py`, `vaanam/recipes.py` or the command table (`--check` only compares).
+
+`rust/router` is the helper for the on-device model.
+
+## macOS
+
+The Mac build is the Rust window. Tested on an M3 Pro (macOS 27, GTK 4.24 and VTE from Homebrew).
+
+```
+brew install gtk4 vte3 rust
+./install-mac.sh --check     # changes nothing, says what is missing
+./install-mac.sh             # builds, installs ~/Applications/Vaanam.app and ~/.local/bin/vaanam
+```
+
+Shortcuts use Cmd (Cmd+T, Cmd+W, Cmd+C, Cmd+/ for the overlay). The app is not signed with a
+developer certificate: macOS asks once at the first start. Details and known limits:
+`docs/MACOS.md`.
+
+## Keys
+
+Press **F1** (or type `shortcuts` at the prompt and press Enter) to see this list in the app, with
+a search field. On macOS, Ctrl+Shift becomes Cmd for most keys. The table is made from
+`vaanam/keymap.py`.
+
+### Start here
+| Action | Keys |
+| --- | --- |
+| Show this list | Ctrl+Shift+/ or F1 |
+| Command palette: every action | Ctrl+Shift+P |
+| Ask AI for a command | Ctrl+Shift+Space |
+| Explain the last output | Ctrl+Shift+X |
+
+### Tabs and panes
+| Action | Keys |
+| --- | --- |
+| New tab | Ctrl+Shift+T |
+| Close pane or tab | Ctrl+Shift+W |
+| Split right | Ctrl+Shift+D |
+| Split down | Ctrl+Shift+E |
+| Next pane | Alt+Right or Alt+Down |
+| Previous pane | Alt+Left or Alt+Up |
+| Next tab | Ctrl+PageDown or Ctrl+Tab |
+| Previous tab | Ctrl+PageUp or Ctrl+Shift+Tab |
+| Go to tab 1 to 9 | Alt+1..9 |
+
+### Type-ahead and plain English
+| Action | Keys |
+| --- | --- |
+| Accept the grey suggestion | Tab or Right or End |
+| Accept one word | Ctrl+Right |
+| Hide the suggestion | Esc |
+| Type a request in plain English | (no key) |
+| Take the command for your words | Ctrl+Enter |
+
+### Copy, find, zoom
+| Action | Keys |
+| --- | --- |
+| Copy | Ctrl+Shift+C |
+| Paste | Ctrl+Shift+V |
+| Select all | Ctrl+Shift+A |
+| Find in scrollback | Ctrl+Shift+F |
+| Open a link | Ctrl+Click |
+| Bigger text | Ctrl++ |
+| Smaller text | Ctrl+- |
+| Normal text size | Ctrl+0 |
+
+### Look
+| Action | Keys |
+| --- | --- |
+| Next sky | Ctrl+Shift+Y |
+| Show or hide the side panel | Ctrl+Shift+H |
+| Zen mode: only terminal and sky | Ctrl+Shift+Z |
+| Full screen | F11 |
+
+### Focus mode
+| Action | Keys |
+| --- | --- |
+| Start a 15 minute sprint | Ctrl+Shift+G |
+| Break now / back to work | Ctrl+Shift+K |
+| Park a thought | Ctrl+Shift+J |
+
+### Remote and voice
+| Action | Keys |
+| --- | --- |
+| Connect to a host with SSH | Ctrl+Shift+S |
+| Type in all panes at once | Ctrl+Shift+B |
+| Voice command | Ctrl+Shift+M |
+
+## Configuration
+
+The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
+
+```json
+{
+  "theme": "sky",
+  "ai": {
+    "base_url": "http://localhost:8000/v1",
+    "health_url": "http://localhost:8000/health",
+    "label": "LOCAL AI"
+  },
+  "clusters": [
+    {"name": "nova1", "host": "10.0.0.11", "port": 22, "ssh": "nova1",
+     "health_url": "http://10.0.0.11:8000/health"},
+    {"name": "nova2", "host": "10.0.0.12", "port": 22, "ssh": "nova2"}
+  ],
+  "voice": {
+    "stt_url": "tcp://127.0.0.1:10300",
+    "tts_url": "tcp://127.0.0.1:10200",
+    "speak": true
+  },
+  "ssh": {"command": "ssh"},
+  "notify_after": 10,
+  "sky_time": null
+}
+```
+
+| Key | Default |
+| --- | --- |
+| `font` | `"Ubuntu Mono 13"` |
+| `font_scale` | `1.0` |
+| `fps` | `30` |
+| `idle_fps` | `15` |
+| `render_scale` | `0.5` |
+| `glass_blur` | `5.0` |
+| `dim` | `null` |
+| `opacity` | `1.0` |
+| `hud` | `true` |
+| `reactive` | `true` |
+| `scrollback` | `10000` |
+| `shell` | `null` |
+| `cursor_shape` | `"ibeam"` |
+| `cursor_blink` | `true` |
+| `restore_session` | `true` |
+| `clusters_interval` | `10` |
+| `suggest.enabled` | `true` |
+| `suggest.plain_english` | `true` |
+| `suggest.tab_accepts` | `true` |
+| `suggest.y_nudge` | `0` |
+
+`~/.config/vaanam/local.json` is a second, read-only settings file in the same folder. It takes the
+same keys as `config.json` and is merged on top of it (dicts deep-merge, lists replace). The app
+never writes it, so values managed by hand or by a provisioning script survive when Vaanam rewrites
+`config.json`. Example: `{"clusters": [{"name": "nova1", "host": "10.0.0.11", "port": 22}],
+"ai": {"base_url": "http://localhost:8000/v1"}}`.
+
+Environment: `VAANAM_AI_URL` / `OPENAI_BASE_URL` and `VAANAM_AI_KEY` / `OPENAI_API_KEY` are used when
+the config has no value.
+
+## Voice setup
+
+Voice needs a recorder (`pw-record`, `parecord` or `arecord`) and a speech-to-text server: Wyoming
+faster-whisper on port 10300 (the same one Home Assistant uses) or any OpenAI-style
+`/audio/transcriptions` endpoint (`voice.stt_url` set to an http URL). Text-to-speech is optional
+(Wyoming piper, port 10200). The microphone is open only between Ctrl+Shift+M and the end of the
+sentence; a pill at the bottom shows it. `voice.enabled: false` turns it off.
+
+## Focus mode (made for ADHD)
+
+- 15 minute sprints with a calm time bar; the bar never blinks or shouts.
+- Stand-up breaks with a breathing card and a spoken line.
+- One pinned goal, and small steps (the AI can split the goal into steps).
+- Park a stray thought with one key; it goes to a plain text file, never lost.
+- "Where was I" after you were away: goal, current step, last command and folder.
+- Hyperfocus guard: a gentle reminder after 90 minutes without a real break.
+- Optional brown noise while you work.
+- Calm visuals: the backdrop dims and the HUD stays out of the way.
+- Everything stays on this machine.
+
+Keys: Ctrl+Shift+G focus / goal, Ctrl+Shift+J park a thought, Ctrl+Shift+K break now / back to work.
+
+Voice: "start focus", "focus on write the report", "take a break", "skip break",
+"back to work", "stop focus", "where was I", "note buy milk", "next step".
+
+Start in focus mode: `vaanam --focus` (or `vaanam --goal "write the report"`).
+
+Config keys (defaults): `focus.sprint_minutes` 15, `focus.break_minutes` 2,
+`focus.long_break_minutes` 10, `focus.sprints_per_set` 4, `focus.auto_break` true,
+`focus.auto_next` true, `focus.away_minutes` 5, `focus.hyperfocus_minutes` 90,
+`focus.time_scale` 1.0, `focus.sound` true.
+
+## Privacy and safety
+
+No telemetry. The app talks only to the servers in your config. AI commands are inserted, not run.
+Voice can run window actions and start an ssh session to a host from your own ssh config, nothing
+else. Cluster checks are one TCP connect per interval.
+
+## Performance
+
+Tips: `render_scale` 0.35 and `fps` 20 on weak GPUs; `hud: false`; `reactive: false`. The frame rate
+is `fps` when focused and `idle_fps` when not focused; it stops when minimized.
+
+## How it is built
+
+- `app.py` - Gtk.Application, CLI, `--doctor`, `--screenshot`, `--demo`.
+- `window.py` - the window: overlay, tabs, panes, HUD, palette, search, voice, intents.
+- `shaderbg.py` + `shaders/` - two-pass GL renderer: scene to an offscreen texture, then post.
+- `gl.py` - OpenGL 3.3 / GLES 3.0 through ctypes over libepoxy.
+- `cairoshim.py` - GTK to pycairo bridge, so `python3-gi-cairo` is not needed.
+- `terminal.py` - one VTE terminal pane, transparent, with activity and bell signals.
+- `panes.py` - split tree of terminal panes, one per tab.
+- `topbar.py` - custom drawn tabs and window buttons.
+- `hud.py` - cairo-drawn side panel: machine, clusters, remote host.
+- `palette.py` - command palette: actions, AI command, explain, ssh.
+- `searchbar.py` - scrollback search bar.
+- `hosts.py` - ssh config parsing, recent hosts, ssh argv helpers.
+- `clusters.py` - cluster reachability and latency monitor.
+- `intents.py` - spoken text to intent (ping, ssh, theme, action, ask).
+- `voice.py` - microphone capture, Wyoming / OpenAI speech-to-text, piper TTS.
+- `voiceorb.py` - the floating pill that shows the microphone state.
+- `ai.py` - OpenAI-compatible streaming client on threads.
+- `suggest.py` - type-ahead suggestions (history, PATH, command table, paths, ssh hosts).
+- `cmdtable.py` - table of about 200 commands with sub commands and flags.
+- `ghost.py` - draws the ghost text over the terminal and handles the accept keys.
+- `nl.py` - plain-English decision layer (patterns, recipes, package lookups).
+- `recipes.py` - reviewed recipe book and request patterns.
+- `routermodel.py` - talks to the `vaanam-router` helper over a pipe.
+- `routermap.py` - turns a router function call into a shell command.
+- `sysmon.py` - `/proc` sampler and cluster health poller.
+- `themes.py` - theme colors and scene names.
+- `config.py` - JSON config with dotted keys.
+- `doctor.py` - checks which optional features work on this machine.
+
+Scenes are plain GLSL files: copy one in `vaanam/shaders/`, add a theme in `themes.py`. Tests:
+`tools/checkall.sh`.
+
+## Credits
+
+Vaanam is a home project by a dad and his son (Krishav & Haarith). Most of the code was written
+by an open-weight AI model that runs on two small computers at home, from written
+specifications, one file or one patch per request. People and an AI assistant wrote the
+specifications, the tests and the reviews, and decided what to keep.
+
+Contact: support@genwhy.ai
+
+## License
+
+MIT. See `LICENSE`.

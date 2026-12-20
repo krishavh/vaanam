@@ -1,0 +1,135 @@
+{"text": "add htop pls", "fn": "install", "args": {"name": "htop"}, "call": "<start_function_call>call:install{name:<escape>htop<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "i need sqlite3 here", "fn": "install", "args": {"name": "sqlite3"}, "call": "<start_function_call>call:install{name:<escape>sqlite3<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "could you install Visual Studio Code", "fn": "install", "args": {"name": "visual studio code"}, "call": "<start_function_call>call:install{name:<escape>visual studio code<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "grab fzf for me", "fn": "install", "args": {"name": "fzf"}, "call": "<start_function_call>call:install{name:<escape>fzf<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "delete vlc from my system", "fn": "uninstall", "args": {"name": "vlc"}, "call": "<start_function_call>call:uninstall{name:<escape>vlc<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "remove the zoom app", "fn": "uninstall", "args": {"name": "zoom"}, "call": "<start_function_call>call:uninstall{name:<escape>zoom<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "update gemini to the newest", "fn": "update_tool", "args": {"name": "gemini"}, "call": "<start_function_call>call:update_tool{name:<escape>gemini<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "upgrade only docker", "fn": "update_tool", "args": {"name": "docker"}, "call": "<start_function_call>call:update_tool{name:<escape>docker<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "is curl installed", "fn": "is_installed", "args": {"name": "curl"}, "call": "<start_function_call>call:is_installed{name:<escape>curl<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "do we have kubectl on this box", "fn": "is_installed", "args": {"name": "kubectl"}, "call": "<start_function_call>call:is_installed{name:<escape>kubectl<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "run all system updates", "fn": "update_system", "args": {}, "call": "<start_function_call>call:update_system{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "update my packages", "fn": "update_system", "args": {}, "call": "<start_function_call>call:update_system{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "please reboot", "fn": "reboot", "args": {}, "call": "<start_function_call>call:reboot{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "restart the machine", "fn": "reboot", "args": {}, "call": "<start_function_call>call:reboot{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what is running on 6379", "fn": "port_user", "args": {"port": "6379"}, "call": "<start_function_call>call:port_user{port:<escape>6379<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "find out who uses port 9000", "fn": "port_user", "args": {"port": "9000"}, "call": "<start_function_call>call:port_user{port:<escape>9000<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "kill the process on port 4200", "fn": "kill_port", "args": {"port": "4200"}, "call": "<start_function_call>call:kill_port{port:<escape>4200<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "port 7860 is stuck free it", "fn": "kill_port", "args": {"port": "7860"}, "call": "<start_function_call>call:kill_port{port:<escape>7860<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show open ports", "fn": "open_ports", "args": {}, "call": "<start_function_call>call:open_ports{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which ports are bound", "fn": "open_ports", "args": {}, "call": "<start_function_call>call:open_ports{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "my ip address", "fn": "my_ip", "args": {}, "call": "<start_function_call>call:my_ip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what is this machines ip", "fn": "my_ip", "args": {}, "call": "<start_function_call>call:my_ip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "public ip please", "fn": "public_ip", "args": {}, "call": "<start_function_call>call:public_ip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "my internet facing address", "fn": "public_ip", "args": {}, "call": "<start_function_call>call:public_ip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "default gateway?", "fn": "default_route", "args": {}, "call": "<start_function_call>call:default_route{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show me my default route", "fn": "default_route", "args": {}, "call": "<start_function_call>call:default_route{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "wifi scan", "fn": "wifi_networks", "args": {}, "call": "<start_function_call>call:wifi_networks{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what wireless networks can i see", "fn": "wifi_networks", "args": {}, "call": "<start_function_call>call:wifi_networks{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "is nova4 online", "fn": "ping_host", "args": {"host": "nova4"}, "call": "<start_function_call>call:ping_host{host:<escape>nova4<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "can you ping 192.0.2.99", "fn": "ping_host", "args": {"host": "192.0.2.99"}, "call": "<start_function_call>call:ping_host{host:<escape>192.0.2.99<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "check that web01.lab.example is reachable", "fn": "ping_host", "args": {"host": "web01.lab.example"}, "call": "<start_function_call>call:ping_host{host:<escape>web01.lab.example<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "how full is my disk", "fn": "disk_space", "args": {}, "call": "<start_function_call>call:disk_space{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "remaining storage", "fn": "disk_space", "args": {}, "call": "<start_function_call>call:disk_space{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show the largest files here", "fn": "biggest_files", "args": {}, "call": "<start_function_call>call:biggest_files{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what are the heaviest files in this folder", "fn": "biggest_files", "args": {}, "call": "<start_function_call>call:biggest_files{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "sizes of the folders here", "fn": "folder_sizes", "args": {}, "call": "<start_function_call>call:folder_sizes{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which directory is the biggest in here", "fn": "folder_sizes", "args": {}, "call": "<start_function_call>call:folder_sizes{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "free memory", "fn": "memory_usage", "args": {}, "call": "<start_function_call>call:memory_usage{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "how much ram do i have left", "fn": "memory_usage", "args": {}, "call": "<start_function_call>call:memory_usage{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "cpu model", "fn": "cpu_info", "args": {}, "call": "<start_function_call>call:cpu_info{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "number of cpu threads", "fn": "cpu_info", "args": {}, "call": "<start_function_call>call:cpu_info{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "check the gpu", "fn": "gpu_status", "args": {}, "call": "<start_function_call>call:gpu_status{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "gpu memory and load", "fn": "gpu_status", "args": {}, "call": "<start_function_call>call:gpu_status{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "how warm is the cpu", "fn": "temperature", "args": {}, "call": "<start_function_call>call:temperature{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show temperatures", "fn": "temperature", "args": {}, "call": "<start_function_call>call:temperature{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "how long since the last restart", "fn": "uptime", "args": {}, "call": "<start_function_call>call:uptime{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "system uptime", "fn": "uptime", "args": {}, "call": "<start_function_call>call:uptime{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show kernel version", "fn": "kernel_version", "args": {}, "call": "<start_function_call>call:kernel_version{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which linux kernel is this", "fn": "kernel_version", "args": {}, "call": "<start_function_call>call:kernel_version{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what version of ubuntu am i running", "fn": "os_version", "args": {}, "call": "<start_function_call>call:os_version{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "distro info", "fn": "os_version", "args": {}, "call": "<start_function_call>call:os_version{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which programs use the most ram", "fn": "top_mem", "args": {}, "call": "<start_function_call>call:top_mem{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "memory hogs", "fn": "top_mem", "args": {}, "call": "<start_function_call>call:top_mem{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what is using all the cpu", "fn": "top_cpu", "args": {}, "call": "<start_function_call>call:top_cpu{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "top cpu processes", "fn": "top_cpu", "args": {}, "call": "<start_function_call>call:top_cpu{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "extract archive.zip", "fn": "extract", "args": {"file": "archive.zip"}, "call": "<start_function_call>call:extract{file:<escape>archive.zip<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "unpack ~/Downloads/theme-pack_v2.tar.gz", "fn": "extract", "args": {"file": "~/Downloads/theme-pack_v2.tar.gz"}, "call": "<start_function_call>call:extract{file:<escape>~/Downloads/theme-pack_v2.tar.gz<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "can you open models.tar.xz", "fn": "extract", "args": {"file": "models.tar.xz"}, "call": "<start_function_call>call:extract{file:<escape>models.tar.xz<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "is postgresql running", "fn": "unit_status", "args": {"unit": "postgresql"}, "call": "<start_function_call>call:unit_status{unit:<escape>postgresql<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "check the nginx service", "fn": "unit_status", "args": {"unit": "nginx"}, "call": "<start_function_call>call:unit_status{unit:<escape>nginx<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "restart docker", "fn": "unit_restart", "args": {"unit": "docker"}, "call": "<start_function_call>call:unit_restart{unit:<escape>docker<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "restart the grafana service please", "fn": "unit_restart", "args": {"unit": "grafana"}, "call": "<start_function_call>call:unit_restart{unit:<escape>grafana<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show logs for docker", "fn": "unit_logs", "args": {"unit": "docker"}, "call": "<start_function_call>call:unit_logs{unit:<escape>docker<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what does the journal say about nginx", "fn": "unit_logs", "args": {"unit": "nginx"}, "call": "<start_function_call>call:unit_logs{unit:<escape>nginx<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "list failed units", "fn": "failed_services", "args": {}, "call": "<start_function_call>call:failed_services{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "did any service fail", "fn": "failed_services", "args": {}, "call": "<start_function_call>call:failed_services{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show running services", "fn": "list_services", "args": {}, "call": "<start_function_call>call:list_services{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which services are active", "fn": "list_services", "args": {}, "call": "<start_function_call>call:list_services{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "who else is logged in", "fn": "who", "args": {}, "call": "<start_function_call>call:who{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show logged in users", "fn": "who", "args": {}, "call": "<start_function_call>call:who{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show usb devices", "fn": "list_usb", "args": {}, "call": "<start_function_call>call:list_usb{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "whats connected over usb", "fn": "list_usb", "args": {}, "call": "<start_function_call>call:list_usb{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "list my disks", "fn": "list_disks", "args": {}, "call": "<start_function_call>call:list_disks{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show partitions", "fn": "list_disks", "args": {}, "call": "<start_function_call>call:list_disks{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "print my PATH", "fn": "show_path", "args": {}, "call": "<start_function_call>call:show_path{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what is in my path variable", "fn": "show_path", "args": {}, "call": "<start_function_call>call:show_path{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "undo last commit", "fn": "git_undo_commit", "args": {}, "call": "<start_function_call>call:git_undo_commit{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "take back my last commit but keep the code", "fn": "git_undo_commit", "args": {}, "call": "<start_function_call>call:git_undo_commit{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what changed in the repo", "fn": "git_changes", "args": {}, "call": "<start_function_call>call:git_changes{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show my local changes", "fn": "git_changes", "args": {}, "call": "<start_function_call>call:git_changes{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show the last 10 commits", "fn": "git_log", "args": {"n": "10"}, "call": "<start_function_call>call:git_log{n:<escape>10<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "last 3 commits please", "fn": "git_log", "args": {"n": "3"}, "call": "<start_function_call>call:git_log{n:<escape>3<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "find files named report", "fn": "find_files", "args": {"name": "report"}, "call": "<start_function_call>call:find_files{name:<escape>report<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "look for a file called config.yaml", "fn": "find_files", "args": {"name": "config.yaml"}, "call": "<start_function_call>call:find_files{name:<escape>config.yaml<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "search the files for password", "fn": "grep_files", "args": {"name": "password"}, "call": "<start_function_call>call:grep_files{name:<escape>password<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "which files contain the word deprecated", "fn": "grep_files", "args": {"name": "deprecated"}, "call": "<start_function_call>call:grep_files{name:<escape>deprecated<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show running containers", "fn": "docker_ps", "args": {}, "call": "<start_function_call>call:docker_ps{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what docker containers are up", "fn": "docker_ps", "args": {}, "call": "<start_function_call>call:docker_ps{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "show all docker containers", "fn": "docker_ps_all", "args": {}, "call": "<start_function_call>call:docker_ps_all{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "list containers including stopped", "fn": "docker_ps_all", "args": {}, "call": "<start_function_call>call:docker_ps_all{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "docker prune", "fn": "docker_cleanup", "args": {}, "call": "<start_function_call>call:docker_cleanup{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "clean up unused docker stuff", "fn": "docker_cleanup", "args": {}, "call": "<start_function_call>call:docker_cleanup{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "create a venv", "fn": "python_venv", "args": {}, "call": "<start_function_call>call:python_venv{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "make a python virtual env here", "fn": "python_venv", "args": {}, "call": "<start_function_call>call:python_venv{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "start focus", "fn": "focus_start", "args": {"goal": ""}, "call": "<start_function_call>call:focus_start{goal:<escape><escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "start a sprint", "fn": "focus_start", "args": {"goal": ""}, "call": "<start_function_call>call:focus_start{goal:<escape><escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "focus on the quarterly report", "fn": "focus_start", "args": {"goal": "the quarterly report"}, "call": "<start_function_call>call:focus_start{goal:<escape>the quarterly report<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "lets do a sprint on refactoring auth", "fn": "focus_start", "args": {"goal": "refactoring auth"}, "call": "<start_function_call>call:focus_start{goal:<escape>refactoring auth<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "take a break", "fn": "focus_break", "args": {}, "call": "<start_function_call>call:focus_break{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "i want my break now", "fn": "focus_break", "args": {}, "call": "<start_function_call>call:focus_break{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "skip this break", "fn": "focus_skip", "args": {}, "call": "<start_function_call>call:focus_skip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "no break, back to it", "fn": "focus_skip", "args": {}, "call": "<start_function_call>call:focus_skip{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "stop focusing", "fn": "focus_stop", "args": {}, "call": "<start_function_call>call:focus_stop{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "exit focus mode", "fn": "focus_stop", "args": {}, "call": "<start_function_call>call:focus_stop{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what am i supposed to be doing", "fn": "focus_where", "args": {}, "call": "<start_function_call>call:focus_where{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what was my goal again", "fn": "focus_where", "args": {}, "call": "<start_function_call>call:focus_where{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "park this thought: order new headphones", "fn": "focus_jot", "args": {"text": "order new headphones"}, "call": "<start_function_call>call:focus_jot{text:<escape>order new headphones<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "note for later water the plants", "fn": "focus_jot", "args": {"text": "water the plants"}, "call": "<start_function_call>call:focus_jot{text:<escape>water the plants<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "finished this step", "fn": "focus_next", "args": {}, "call": "<start_function_call>call:focus_next{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "go to the next step", "fn": "focus_next", "args": {}, "call": "<start_function_call>call:focus_next{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "set theme to nebula", "fn": "theme", "args": {"name": "nebula"}, "call": "<start_function_call>call:theme{name:<escape>nebula<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "ember theme please", "fn": "theme", "args": {"name": "ember"}, "call": "<start_function_call>call:theme{name:<escape>ember<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "i want the aurora one", "fn": "theme", "args": {"name": "aurora"}, "call": "<start_function_call>call:theme{name:<escape>aurora<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "ssh to orion", "fn": "ssh", "args": {"host": "orion"}, "call": "<start_function_call>call:ssh{host:<escape>orion<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "open a session on nova1", "fn": "ssh", "args": {"host": "nova1"}, "call": "<start_function_call>call:ssh{host:<escape>nova1<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "connect me to db.lab.example", "fn": "ssh", "args": {"host": "db.lab.example"}, "call": "<start_function_call>call:ssh{host:<escape>db.lab.example<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "check my clusters", "fn": "ping_clusters", "args": {"target": "all"}, "call": "<start_function_call>call:ping_clusters{target:<escape>all<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "ping all clusters", "fn": "ping_clusters", "args": {"target": "all"}, "call": "<start_function_call>call:ping_clusters{target:<escape>all<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "is cluster orion up", "fn": "ping_clusters", "args": {"target": "orion"}, "call": "<start_function_call>call:ping_clusters{target:<escape>orion<escape>}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "cd ..", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "git diff HEAD~1", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "docker compose up -d", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "python3 app.py --port 8080", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "ls | wc -l", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "sudo systemctl restart nginx", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "cargo build --release", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "top", "fn": "shell", "args": {}, "call": "<start_function_call>call:shell{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "how do i exit vim", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "write a script that backs up my home folder to an external drive", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "why is my wifi slow", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "convert video.mov to mp4", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "what does this awk command do", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "set up nginx as a reverse proxy for port 3000", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "whats the weather like", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}
+{"text": "generate an ssh key and add it to github", "fn": "ask", "args": {}, "call": "<start_function_call>call:ask{}<end_function_call>", "style": "human3", "tid": "human3"}

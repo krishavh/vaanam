@@ -1,0 +1,3603 @@
+// Port of vaanam/app.py, vaanam/window.py and the stage-1 window wiring.
+// Vaanam in Rust, stage 1: tabs, living skies, theme switch, config, reactive backdrop.
+
+mod ai;
+mod askbar;
+mod coach;
+mod config;
+mod decide;
+mod findbar;
+mod focus;
+mod focusbar;
+mod ghost;
+mod hud;
+mod importer;
+mod os;
+mod keymap;
+mod keys_overlay;
+mod macwin;
+mod nl;
+mod panes;
+mod routermap;
+mod routermodel;
+mod sky;
+mod sshpick;
+mod suggest;
+mod sysinfo;
+mod term;
+mod themes;
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{gdk, gio, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, EventControllerKey, EventControllerMotion, Orientation, Overlay, Stack};
+
+use crate::askbar::AskBar;
+use crate::findbar::FindBar;
+use crate::focus::FocusSession;
+use crate::focusbar::FocusBar;
+use crate::ghost::Ghost;
+use crate::hud::Hud;
+use crate::keys_overlay::KeysOverlay;
+use crate::panes::{Dir, PaneTree};
+use crate::sky::Sky;
+use crate::sshpick::SshPick;
+use crate::suggest::SuggestEngine;
+use crate::term::{Activity, Term};
+use crate::themes::Theme;
+
+const APP_ID: &str = "net.hd.VaanamRs";
+const APP_TITLE: &str = "Vaanam";
+
+struct Opts {
+    theme: Option<String>,
+    exec: Option<String>,
+    cwd: Option<String>,
+    no_sky: bool,
+    no_hud: bool,
+    seconds: Option<f64>,
+    shot: Option<PathBuf>,
+    shot_at: f64,
+    self_test: bool,
+    version: bool,
+    help: bool,
+    script: Option<String>,
+    nl: Option<String>,
+}
+
+fn parse_args() -> Opts {
+    let mut o = Opts {
+        theme: None,
+        exec: None,
+        cwd: None,
+        no_sky: false,
+        no_hud: false,
+        seconds: None,
+        shot: None,
+        shot_at: 3.0,
+        self_test: false,
+        version: false,
+        help: false,
+        script: None,
+        nl: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--theme" => {
+                if let Some(v) = it.next() {
+                    o.theme = Some(v);
+                }
+            }
+            "--exec" => {
+                if let Some(v) = it.next() {
+                    o.exec = Some(v);
+                }
+            }
+            "--cwd" => {
+                if let Some(v) = it.next() {
+                    o.cwd = Some(v);
+                }
+            }
+            "--no-sky" => o.no_sky = true,
+            "--no-hud" => o.no_hud = true,
+            "--seconds" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<f64>() {
+                        Ok(n) if n > 0.0 => o.seconds = Some(n),
+                        _ => eprintln!("vaanam-rs: bad --seconds value: {}", v),
+                    }
+                }
+            }
+            "--shot" => {
+                if let Some(v) = it.next() {
+                    o.shot = Some(PathBuf::from(v));
+                }
+            }
+            "--shot-at" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<f64>() {
+                        Ok(n) if n > 0.0 => o.shot_at = n,
+                        _ => eprintln!("vaanam-rs: bad --shot-at value: {}", v),
+                    }
+                }
+            }
+            "--self-test" => o.self_test = true,
+            "--version" => o.version = true,
+            "--script" => {
+                if let Some(v) = it.next() {
+                    o.script = Some(v);
+                }
+            }
+            "--nl" => {
+                if let Some(v) = it.next() {
+                    o.nl = Some(v);
+                }
+            }
+            "-h" | "--help" => o.help = true,
+            other => eprintln!("vaanam-rs: unknown option: {}", other),
+        }
+    }
+    o
+}
+
+fn usage() {
+    println!("vaanam-rs [--theme NAME] [--exec CMD] [--cwd DIR] [--no-sky] [--no-hud] [--seconds N]");
+    println!("          [--shot PATH] [--shot-at S] [--self-test] [--script STEPS]");
+    println!("          [--nl TEXT] [--version] [--help]");
+}
+
+fn shader_dir() -> PathBuf {
+    if let Ok(v) = std::env::var("VAANAM_SHADERS") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let p1 = dir.join("../share/vaanam/shaders");
+            if p1.is_dir() {
+                return p1;
+            }
+            let p2 = dir.join("../vaanam/shaders");
+            if p2.is_dir() {
+                return p2;
+            }
+        }
+    }
+    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vaanam/shaders"))
+}
+
+struct Tab {
+    id: usize,
+    panes: Rc<PaneTree>,
+    tab_box: GtkBox,
+    title_button: Button,
+    title: String,
+}
+
+struct State {
+    window: ApplicationWindow,
+    overlay: Overlay,
+    stack: Stack,
+    strip: GtkBox,
+    tabs_box: GtkBox,
+    tabs: Vec<Tab>,
+    active_id: usize,
+    next_id: usize,
+    theme: &'static Theme,
+    sky: Option<Rc<Sky>>,
+    hud: Rc<Hud>,
+    css: CssProvider,
+    reactive: bool,
+    font_scale: f64,
+    engine: Rc<RefCell<SuggestEngine>>,
+    keys_overlay: Rc<KeysOverlay>,
+    input_locked: Rc<Cell<bool>>,
+    focus: Rc<RefCell<FocusSession>>,
+    focusbar: Rc<FocusBar>,
+    focus_tick: Rc<Cell<bool>>,
+    focus_calm: Rc<Cell<bool>>,
+    focus_hud_hidden: Rc<Cell<bool>>,
+    focus_last_input: Rc<Cell<Instant>>,
+    focus_jot_entry: gtk4::Entry,
+    zen: Cell<bool>,
+    zen_hud_was_on: Cell<bool>,
+    confirm_close: bool,
+    session_save_ok: bool,
+    close_guard_key: RefCell<Option<String>>,
+    close_guard_at: Cell<Option<Instant>>,
+    close_guard_skip: Cell<bool>,
+    toast_label: gtk4::Label,
+    toast_source: Rc<Cell<Option<glib::SourceId>>>,
+    findbar: Rc<FindBar>,
+    find_term: RefCell<Option<Rc<Term>>>,
+    askbar: Rc<AskBar>,
+    ai_client: Rc<ai::AiClient>,
+    ai_request: RefCell<Option<ai::AiRequest>>,
+    sshpick: Rc<SshPick>,
+    coach: coach::Coach,
+}
+
+fn apply_css(provider: &CssProvider, theme: &Theme) {
+    let accent = theme.accent;
+    let css = format!(
+        r#"
+window {{ background-color: transparent; }}
+.term-page {{ background: transparent; }}
+.tabstrip {{
+    background-color: rgba(8, 10, 20, 0.55);
+    border-radius: 10px;
+    padding: 4px 6px;
+}}
+.tab {{
+    background: transparent;
+    border-radius: 8px;
+    padding: 2px 4px;
+}}
+.tab.active-tab {{
+    box-shadow: inset 0 -2px 0 {accent};
+}}
+.tab-title {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #dfe6f5;
+    font-size: 12px;
+    padding: 4px 8px;
+}}
+.tab-close {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #9fb4ff;
+    font-size: 12px;
+    padding: 2px 6px;
+}}
+.tab-close:hover {{ color: #ffffff; }}
+.plus-button {{
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    color: #dfe6f5;
+    font-size: 14px;
+    padding: 4px 8px;
+}}
+vte-terminal {{
+    background-color: transparent;
+    background-image: none;
+}}
+.vaanam-keys {{ background-color: rgba(8, 11, 20, 0.92); border-radius: 18px; border: 1px solid rgba(255,255,255,0.10); padding: 16px 20px; }}
+.vaanam-keys entry {{ background: transparent; border: none; box-shadow: none; outline: none; font-size: 17px; color: #e6edf7; min-height: 34px; }}
+.vaanam-keys-group {{ font-size: 10px; font-weight: 600; letter-spacing: 2px; opacity: 0.95; margin: 4px 6px 6px 6px; }}
+.vaanam-keys-row {{ padding: 3px 6px; border-radius: 8px; min-height: 0; }}
+.vaanam-keys-row label {{ font-size: 13px; }}
+.vaanam-keycap {{ font-size: 11px; font-weight: 600; background-color: rgba(255,255,255,0.10); border: 1px solid rgba(255,255,255,0.18); border-bottom-width: 2px; border-radius: 6px; padding: 1px 7px; margin-left: 4px; }}
+.vaanam-keys-or {{ font-size: 10px; opacity: 0.45; margin-left: 6px; margin-right: 2px; }}
+.vaanam-keys-hint {{ font-size: 11px; opacity: 0.5; }}
+.vaanam-toast {{ background-color: rgba(8, 11, 20, 0.86); border-radius: 14px; padding: 8px 16px; font-size: 11pt; letter-spacing: 1px; border: 1px solid rgba(255,255,255,0.10); color: #e6edf7; }}
+.vfb-jot {{ background-color: rgba(8, 10, 20, 0.88); border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 6px 10px; color: #e6edf7; font-size: 13px; }}
+paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: alpha(@fg, 0.14); }}
+"#
+    );
+    provider.load_from_string(&css);
+}
+
+fn active_tab(state: &State) -> Option<&Tab> {
+    state.tabs.iter().find(|t| t.id == state.active_id)
+}
+
+fn sync_hud_cwd(state: &Rc<RefCell<State>>) {
+    let (hud, term) = {
+        let s = state.borrow();
+        let hud = s.hud.clone();
+        let term = active_tab(&s).map(|t| t.panes.active());
+        (hud, term)
+    };
+    let cwd = term.and_then(|t| t.cwd());
+    hud.set_cwd(cwd.as_deref());
+}
+
+fn find_tab_index(state: &State, id: usize) -> Option<usize> {
+    state.tabs.iter().position(|t| t.id == id)
+}
+
+fn update_tab_strip(state: &mut State) {
+    state.strip.set_visible(state.tabs.len() > 1);
+}
+
+fn set_active_tab(state: &mut State, id: usize) {
+    if find_tab_index(state, id).is_none() {
+        return;
+    }
+    state.active_id = id;
+    for t in state.tabs.iter() {
+        if t.id == id {
+            t.tab_box.add_css_class("active-tab");
+        } else {
+            t.tab_box.remove_css_class("active-tab");
+        }
+    }
+    let name = format!("tab-{}", id);
+    state.stack.set_visible_child_name(&name);
+}
+
+fn switch_to_tab(state: &Rc<RefCell<State>>, id: usize) {
+    {
+        let mut st = state.borrow_mut();
+        set_active_tab(&mut st, id);
+    }
+    sync_hud_cwd(state);
+}
+
+fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
+    let mut close_window = false;
+    {
+        let mut st = state.borrow_mut();
+        let idx = match find_tab_index(&st, id) {
+            Some(i) => i,
+            None => return,
+        };
+        let tab = st.tabs.remove(idx);
+        st.tabs_box.remove(&tab.tab_box);
+        let name = format!("tab-{}", id);
+        let _ = &tab;
+        if let Some(child) = st.stack.child_by_name(&name) {
+            st.stack.remove(&child);
+        }
+        if st.tabs.is_empty() {
+            close_window = true;
+        } else {
+            if st.active_id == id {
+                let new_idx = if idx < st.tabs.len() { idx } else { st.tabs.len() - 1 };
+                let new_id = st.tabs[new_idx].id;
+                set_active_tab(&mut st, new_id);
+            }
+            update_tab_strip(&mut st);
+        }
+    }
+    if close_window {
+        let w = state.borrow().window.clone();
+        w.close();
+        return;
+    }
+    sync_hud_cwd(state);
+    sync_focus_margin(state);
+}
+
+fn make_term(
+    state: &Rc<RefCell<State>>,
+    cfg: &config::Config,
+    cwd: Option<&str>,
+    exec: Option<&str>,
+) -> Rc<Term> {
+    let (theme, engine) = {
+        let st = state.borrow();
+        (st.theme, st.engine.clone())
+    };
+    let term = Term::new(cfg, theme, engine);
+    term.apply_theme(theme);
+    term.spawn(cwd, exec);
+    if state.borrow().input_locked.get() {
+        term.set_input_enabled(false);
+    }
+    term
+}
+
+fn wire_term(
+    state: &Rc<RefCell<State>>,
+    term: &Rc<Term>,
+    tab_id: usize,
+    panes: &Rc<PaneTree>,
+) {
+    {
+        let st = state.clone();
+        let weak_term: Weak<Term> = Rc::downgrade(term);
+        let sky = state.borrow().sky.clone();
+        let reactive = state.borrow().reactive;
+        term.connect_activity(move |act| {
+            if !reactive {
+                return;
+            }
+            if let Some(s) = &sky {
+                match act {
+                    Activity::Key => {
+                        s.add_energy(0.08);
+                        if let Some(t) = weak_term.upgrade() {
+                            if let Some((x, y)) = t.cursor_norm() {
+                                s.ripple(x, y, 1.0);
+                            }
+                        }
+                    }
+                    Activity::Output => s.add_energy(0.02),
+                    Activity::Bell => s.add_energy(0.12),
+                }
+            }
+            let _ = &st;
+        });
+    }
+
+    {
+        let st = state.clone();
+        let panes_c = panes.clone();
+        let term_c = term.clone();
+        term.connect_exited(move || {
+            if panes_c.len() <= 1 {
+                close_tab_by_id(&st, tab_id);
+            } else {
+                panes_c.remove(&term_c);
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
+        term.connect_intent(move |name, query| {
+            if name != "shortcuts" {
+                return;
+            }
+            let (w, h, ov, learned) = {
+                let s = st.borrow();
+                let ov = s.keys_overlay.clone();
+                let learned = s.coach.learned();
+                (s.window.width(), s.window.height(), ov, learned)
+            };
+            if !ov.is_open() {
+                ov.set_learned(&learned);
+                ov.open(w, h);
+            }
+            ov.set_filter(query);
+        });
+    }
+
+    {
+        let panes_c = panes.clone();
+        let term_c = term.clone();
+        let focus = gtk4::EventControllerFocus::new();
+        focus.connect_enter(move |_| {
+            panes_c.set_active(&term_c);
+        });
+        term.widget().add_controller(focus);
+    }
+}
+
+fn add_tab(
+    state: &Rc<RefCell<State>>,
+    cfg: &config::Config,
+    cwd: Option<&str>,
+    exec: Option<&str>,
+) -> usize {
+    let term = make_term(state, cfg, cwd, exec);
+    let panes = PaneTree::new(term.clone());
+
+    let id = {
+        let mut st = state.borrow_mut();
+        let id = st.next_id;
+        st.next_id += 1;
+        id
+    };
+
+    let tab_box = GtkBox::new(Orientation::Horizontal, 0);
+    tab_box.add_css_class("tab");
+
+    let title_button = Button::with_label("shell");
+    title_button.add_css_class("tab-title");
+    title_button.set_has_frame(false);
+
+    let close_button = Button::with_label("x");
+    close_button.add_css_class("tab-close");
+    close_button.set_has_frame(false);
+
+    tab_box.append(&title_button);
+    tab_box.append(&close_button);
+
+    let page = panes.widget();
+    page.add_css_class("term-page");
+    page.set_margin_top(10);
+    page.set_margin_bottom(10);
+    page.set_margin_start(10);
+    page.set_margin_end(10);
+    page.set_hexpand(true);
+    page.set_vexpand(true);
+
+    let page_name = format!("tab-{}", id);
+
+    {
+        let mut st = state.borrow_mut();
+        st.stack.add_named(&page, Some(&page_name));
+        st.tabs_box.append(&tab_box);
+        st.tabs.push(Tab {
+            id,
+            panes: panes.clone(),
+            tab_box: tab_box.clone(),
+            title_button: title_button.clone(),
+            title: "shell".to_string(),
+        });
+        update_tab_strip(&mut st);
+        set_active_tab(&mut st, id);
+    }
+    sync_hud_cwd(state);
+    sync_focus_margin(state);
+
+    {
+        let st = state.clone();
+        title_button.connect_clicked(move |_| {
+            switch_to_tab(&st, id);
+        });
+    }
+    {
+        let st = state.clone();
+        close_button.connect_clicked(move |_| {
+            let terms = {
+                let s = st.borrow();
+                match find_tab_index(&s, id) {
+                    Some(i) => s.tabs[i].panes.terms(),
+                    None => Vec::new(),
+                }
+            };
+            let key = format!("tab:{}", id);
+            if !close_guard(&st, key, &terms) {
+                return;
+            }
+            close_tab_by_id(&st, id);
+            coach_after(&st, "close-tab", coach::Via::Click);
+        });
+    }
+
+    wire_term(state, &term, id, &panes);
+
+    id
+}
+
+fn next_theme(state: &Rc<RefCell<State>>) {
+    let mut st = state.borrow_mut();
+    let next = themes::next(st.theme.name);
+    st.theme = next;
+    st.hud.set_theme(next);
+    st.sshpick.set_accent(next.accent);
+    if let Some(s) = &st.sky {
+        s.set_theme(next, true);
+    }
+    for t in st.tabs.iter() {
+        for term in t.panes.terms() {
+            term.apply_theme(next);
+        }
+    }
+    apply_css(&st.css, next);
+    config::save_theme(next.name);
+}
+
+fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
+    let next = themes::get(name);
+    let mut st = state.borrow_mut();
+    st.theme = next;
+    st.hud.set_theme(next);
+    st.sshpick.set_accent(next.accent);
+    if let Some(s) = &st.sky {
+        s.set_theme(next, true);
+    }
+    for t in st.tabs.iter() {
+        for term in t.panes.terms() {
+            term.apply_theme(next);
+        }
+    }
+    apply_css(&st.css, next);
+    config::save_theme(next.name);
+}
+
+// ------------------------------------------------------------------ actions
+
+fn action_new_tab(state: &Rc<RefCell<State>>, cfg: &config::Config) {
+    println!("ACTION new_tab");
+    let cwd = {
+        let s = state.borrow();
+        active_tab(&*s).and_then(|t| t.panes.active().cwd())
+    };
+    add_tab(state, cfg, cwd.as_deref(), None);
+}
+
+fn action_close_tab(state: &Rc<RefCell<State>>) {
+    println!("ACTION close_tab");
+    let (id, terms) = {
+        let s = state.borrow();
+        let id = s.active_id;
+        let terms = match find_tab_index(&s, id) {
+            Some(i) => s.tabs[i].panes.terms(),
+            None => Vec::new(),
+        };
+        (id, terms)
+    };
+    let key = format!("tab:{}", id);
+    if !close_guard(state, key, &terms) {
+        return;
+    }
+    close_tab_by_id(state, id);
+}
+
+fn action_close_pane(state: &Rc<RefCell<State>>) {
+    println!("ACTION close_pane");
+    let (panes, term, tab_id) = {
+        let s = state.borrow();
+        match active_tab(&s) {
+            Some(t) => (t.panes.clone(), t.panes.active(), t.id),
+            None => return,
+        }
+    };
+    let key = format!("pane:{}", term.pid());
+    if !close_guard(state, key, &[term.clone()]) {
+        return;
+    }
+    if panes.len() <= 1 {
+        close_tab_by_id(state, tab_id);
+    } else {
+        panes.remove(&term);
+    }
+}
+
+fn action_quit(state: &Rc<RefCell<State>>) {
+    println!("ACTION quit");
+    let terms = all_terms(state);
+    if !close_guard(state, "window".to_string(), &terms) {
+        return;
+    }
+    if state.borrow().session_save_ok {
+        save_session(state);
+    }
+    state.borrow().close_guard_skip.set(true);
+    let w = state.borrow().window.clone();
+    w.close();
+}
+
+fn action_next_tab(state: &Rc<RefCell<State>>) {
+    println!("ACTION next_tab");
+    {
+        let mut s = state.borrow_mut();
+        if !s.tabs.is_empty() {
+            let idx = s.tabs.iter().position(|t| t.id == s.active_id).unwrap_or(0);
+            let next = (idx + 1) % s.tabs.len();
+            let id = s.tabs[next].id;
+            set_active_tab(&mut s, id);
+        }
+    }
+    sync_hud_cwd(state);
+}
+
+fn action_prev_tab(state: &Rc<RefCell<State>>) {
+    println!("ACTION prev_tab");
+    {
+        let mut s = state.borrow_mut();
+        if !s.tabs.is_empty() {
+            let idx = s.tabs.iter().position(|t| t.id == s.active_id).unwrap_or(0);
+            let prev = if idx == 0 { s.tabs.len() - 1 } else { idx - 1 };
+            let id = s.tabs[prev].id;
+            set_active_tab(&mut s, id);
+        }
+    }
+    sync_hud_cwd(state);
+}
+
+fn action_goto_tab(state: &Rc<RefCell<State>>, n: usize) {
+    println!("ACTION goto_tab");
+    {
+        let mut s = state.borrow_mut();
+        if n >= 1 && n <= s.tabs.len() {
+            let id = s.tabs[n - 1].id;
+            set_active_tab(&mut s, id);
+        }
+    }
+    sync_hud_cwd(state);
+}
+
+fn action_copy(state: &Rc<RefCell<State>>) {
+    println!("ACTION copy");
+    let s = state.borrow();
+    if let Some(t) = active_tab(&*s) {
+        t.panes.active().copy();
+    }
+}
+
+fn action_paste(state: &Rc<RefCell<State>>) {
+    println!("ACTION paste");
+    let s = state.borrow();
+    if let Some(t) = active_tab(&*s) {
+        t.panes.active().paste();
+    }
+}
+
+fn action_zoom_in(state: &Rc<RefCell<State>>) {
+    println!("ACTION zoom_in");
+    let mut s = state.borrow_mut();
+    s.font_scale = (s.font_scale + 0.1).clamp(0.5, 3.0);
+    if let Some(t) = active_tab(&*s) {
+        for term in t.panes.terms() {
+            term.zoom(0.1);
+        }
+    }
+}
+
+fn action_zoom_out(state: &Rc<RefCell<State>>) {
+    println!("ACTION zoom_out");
+    let mut s = state.borrow_mut();
+    s.font_scale = (s.font_scale - 0.1).clamp(0.5, 3.0);
+    if let Some(t) = active_tab(&*s) {
+        for term in t.panes.terms() {
+            term.zoom(-0.1);
+        }
+    }
+}
+
+fn action_zoom_reset(state: &Rc<RefCell<State>>) {
+    println!("ACTION zoom_reset");
+    let mut s = state.borrow_mut();
+    s.font_scale = 1.0;
+    if let Some(t) = active_tab(&*s) {
+        for term in t.panes.terms() {
+            term.zoom_reset();
+        }
+    }
+}
+
+fn action_next_sky(state: &Rc<RefCell<State>>) {
+    println!("ACTION next_sky");
+    next_theme(state);
+}
+
+fn zen_key_text() -> String {
+    let mac = crate::os::is_mac();
+    keymap::pretty(&keymap::first_key("zen", mac), mac).to_uppercase()
+}
+
+fn split_key_text() -> String {
+    let mac = crate::os::is_mac();
+    keymap::pretty(&keymap::first_key("split-right", mac), mac).to_uppercase()
+}
+
+fn action_zen(state: &Rc<RefCell<State>>) {
+    println!("ACTION zen");
+    let entering = !state.borrow().zen.get();
+    if entering {
+        {
+            let s = state.borrow();
+            let shown = s.hud.is_shown();
+            s.zen.set(true);
+            s.zen_hud_was_on.set(shown);
+            s.strip.set_visible(false);
+            if shown {
+                s.hud.set_shown(false);
+            }
+        }
+        let key = zen_key_text();
+        toast(state, &format!("ZEN  \u{00b7}  {} TO LEAVE", key), 3000);
+        sync_findbar_margin(state);
+        sync_focus_margin(state);
+    } else {
+        {
+            let mut s = state.borrow_mut();
+            s.zen.set(false);
+            let was_on = s.zen_hud_was_on.get();
+            s.zen_hud_was_on.set(false);
+            update_tab_strip(&mut *s);
+            let hidden_by_focus = s.focus_hud_hidden.get();
+            if was_on && !hidden_by_focus {
+                s.hud.set_shown(true);
+            }
+        }
+        toast(state, "ZEN OFF", 2000);
+        sync_findbar_margin(state);
+        sync_focus_margin(state);
+    }
+}
+
+fn action_broadcast(state: &Rc<RefCell<State>>) {
+    println!("ACTION broadcast");
+    let (panes, n) = {
+        let s = state.borrow();
+        match active_tab(&s) {
+            Some(t) => (t.panes.clone(), t.panes.len()),
+            None => return,
+        }
+    };
+    if n < 2 {
+        let key = split_key_text();
+        toast(
+            state,
+            &format!("BROADCAST NEEDS 2 PANES  \u{00b7}  {}", key),
+            2500,
+        );
+        return;
+    }
+    let on = !panes.broadcast();
+    panes.set_broadcast(on);
+    if on {
+        toast(
+            state,
+            &format!("\u{25c9} BROADCAST ON  \u{00b7}  {} PANES", n),
+            2500,
+        );
+    } else {
+        toast(state, "BROADCAST OFF", 2000);
+    }
+}
+
+fn action_fullscreen(state: &Rc<RefCell<State>>) {
+    println!("ACTION fullscreen");
+    let w = state.borrow().window.clone();
+    if w.is_fullscreen() {
+        w.unfullscreen();
+    } else {
+        w.fullscreen();
+    }
+}
+
+fn action_select_all(state: &Rc<RefCell<State>>) {
+    println!("ACTION select_all");
+    let s = state.borrow();
+    if let Some(t) = active_tab(&*s) {
+        t.panes.active().select_all();
+    }
+}
+
+fn is_supported(id: &str) -> bool {
+    matches!(
+        id,
+        "shortcuts"
+            | "palette"
+            | "focus-start-15"
+            | "focus-start-25"
+            | "focus-start-45"
+            | "focus-break"
+            | "focus-extend"
+            | "focus-pause"
+            | "focus-stop"
+            | "focus-jot"
+            | "new-tab"
+            | "close-pane"
+            | "next-tab"
+            | "prev-tab"
+            | "goto-tab"
+            | "copy"
+            | "paste"
+            | "select-all"
+            | "zoom-in"
+            | "zoom-out"
+            | "zoom-reset"
+            | "next-sky"
+            | "fullscreen"
+            | "toggle-hud"
+            | "zen"
+            | "broadcast"
+            | "ghost-accept"
+            | "ghost-word"
+            | "ghost-hide"
+            | "plain-english"
+            | "resolve"
+            | "split-right"
+            | "split-down"
+            | "next-pane"
+            | "prev-pane"
+            | "find"
+            | "ask-ai"
+            | "explain"
+            | "ssh"
+            | "new-window"
+            | "open-link"
+            | "quit"
+    )
+}
+
+// Coach tip after an action. If the action itself raised a toast (zen,
+// broadcast, close guard) the tip waits 1.6 s so the two do not fight.
+fn coach_after(state: &Rc<RefCell<State>>, id: &str, via: coach::Via) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let tip = {
+        let mut s = state.borrow_mut();
+        let mac = crate::os::is_mac();
+        s.coach.on_action(id, via, mac, now)
+    };
+    let tip = match tip {
+        Some(t) => t,
+        None => return,
+    };
+    let busy = {
+        let s = state.borrow();
+        let cur = s.toast_source.take();
+        let busy = cur.is_some();
+        s.toast_source.set(cur);
+        busy
+    };
+    if !busy {
+        toast(state, &tip, 3500);
+        return;
+    }
+    let (src, st) = {
+        let s = state.borrow();
+        (s.toast_source.clone(), state.clone())
+    };
+    if let Some(old) = src.take() {
+        old.remove();
+    }
+    let src_c = src.clone();
+    let id = glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+        src_c.set(None);
+        toast(&st, &tip, 3500);
+    });
+    src.set(Some(id));
+}
+
+fn run_action(
+    state: &Rc<RefCell<State>>,
+    cfg: &config::Config,
+    id: &str,
+    digit: Option<usize>,
+    via: coach::Via,
+) -> bool {
+    if let Some(text) = id.strip_prefix("focus-jot:") {
+        focus_jot_text(state, text);
+        return true;
+    }
+    let ran = run_action_inner(state, cfg, id, digit);
+    if ran {
+        coach_after(state, id, via);
+    }
+    ran
+}
+
+fn run_action_inner(
+    state: &Rc<RefCell<State>>,
+    cfg: &config::Config,
+    id: &str,
+    digit: Option<usize>,
+) -> bool {
+    match id {
+        "focus-start-15" => {
+            focus_action_start(state, cfg, 15.0);
+            true
+        }
+        "focus-start-25" => {
+            focus_action_start(state, cfg, 25.0);
+            true
+        }
+        "focus-start-45" => {
+            focus_action_start(state, cfg, 45.0);
+            true
+        }
+        "focus-break" => {
+            focus_action_break(state);
+            true
+        }
+        "focus-extend" => {
+            focus_action_extend(state);
+            true
+        }
+        "focus-pause" => {
+            focus_action_pause(state);
+            true
+        }
+        "focus-stop" => {
+            focus_action_stop(state);
+            true
+        }
+        "focus-jot" => {
+            focus_jot_prompt(state);
+            true
+        }
+        "shortcuts" => {
+            let (w, h, ov, learned) = {
+                let s = state.borrow();
+                let ov = s.keys_overlay.clone();
+                let learned = s.coach.learned();
+                (s.window.width(), s.window.height(), ov, learned)
+            };
+            if !ov.is_open() {
+                ov.set_learned(&learned);
+            }
+            ov.toggle(w, h);
+            true
+        }
+        "palette" => {
+            let (w, h, ov, learned) = {
+                let s = state.borrow();
+                let ov = s.keys_overlay.clone();
+                let learned = s.coach.learned();
+                (s.window.width(), s.window.height(), ov, learned)
+            };
+            if ov.is_open() {
+                ov.close();
+            } else {
+                ov.set_learned(&learned);
+                ov.open(w, h);
+                ov.set_filter("");
+            }
+            true
+        }
+        "new-tab" => {
+            action_new_tab(state, cfg);
+            true
+        }
+        "close-pane" => {
+            action_close_pane(state);
+            true
+        }
+        "next-tab" => {
+            action_next_tab(state);
+            true
+        }
+        "prev-tab" => {
+            action_prev_tab(state);
+            true
+        }
+        "goto-tab" => {
+            if let Some(n) = digit {
+                action_goto_tab(state, n);
+            }
+            true
+        }
+        "copy" => {
+            action_copy(state);
+            true
+        }
+        "paste" => {
+            action_paste(state);
+            true
+        }
+        "select-all" => {
+            action_select_all(state);
+            true
+        }
+        "zoom-in" => {
+            action_zoom_in(state);
+            true
+        }
+        "zoom-out" => {
+            action_zoom_out(state);
+            true
+        }
+        "zoom-reset" => {
+            action_zoom_reset(state);
+            true
+        }
+        "next-sky" => {
+            action_next_sky(state);
+            true
+        }
+        "fullscreen" => {
+            action_fullscreen(state);
+            true
+        }
+        "toggle-hud" => {
+            if state.borrow().zen.get() {
+                action_zen(state);
+            } else {
+                let hud = { state.borrow().hud.clone() };
+                hud.set_shown(!hud.is_shown());
+                sync_findbar_margin(state);
+            }
+            true
+        }
+        "zen" => {
+            action_zen(state);
+            true
+        }
+        "broadcast" => {
+            action_broadcast(state);
+            true
+        }
+        "ghost-accept" => {
+            ghost_key(state, "Tab");
+            true
+        }
+        "ghost-word" => {
+            ghost_key(state, "CtrlRight");
+            true
+        }
+        "ghost-hide" => {
+            ghost_key(state, "Esc");
+            true
+        }
+        "split-right" => {
+            action_split(state, cfg, true);
+            true
+        }
+        "split-down" => {
+            action_split(state, cfg, false);
+            true
+        }
+        "next-pane" => {
+            action_next_pane(state, 1);
+            true
+        }
+        "prev-pane" => {
+            action_next_pane(state, -1);
+            true
+        }
+        "find" => {
+            action_find(state);
+            true
+        }
+        "ask-ai" => {
+            action_ask_ai(state);
+            true
+        }
+        "explain" => {
+            action_explain(state);
+            true
+        }
+        "ssh" => {
+            action_ssh(state);
+            true
+        }
+        "new-window" => {
+            action_new_window(state);
+            true
+        }
+        "open-link" => {
+            action_open_link(state);
+            true
+        }
+        "quit" => {
+            action_quit(state);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn action_split(state: &Rc<RefCell<State>>, cfg: &config::Config, vertical_divider: bool) {
+    println!("ACTION split");
+    let (panes, cwd) = {
+        let s = state.borrow();
+        match active_tab(&s) {
+            Some(t) => (t.panes.clone(), t.panes.active().cwd()),
+            None => return,
+        }
+    };
+    let term = make_term(state, cfg, cwd.as_deref(), None);
+    let tab_id = {
+        let s = state.borrow();
+        s.active_id
+    };
+    wire_term(state, &term, tab_id, &panes);
+    panes.split(vertical_divider, term);
+}
+
+fn action_next_pane(state: &Rc<RefCell<State>>, step: i32) {
+    println!("ACTION next_pane");
+    let panes = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.clone())
+    };
+    if let Some(p) = panes {
+        p.focus_next(step);
+    }
+}
+
+fn active_term(state: &Rc<RefCell<State>>) -> Option<Rc<Term>> {
+    let s = state.borrow();
+    active_tab(&s).map(|t| t.panes.active())
+}
+
+enum AiMsg {
+    Delta(String),
+    Done(Result<String, String>),
+}
+
+fn sync_findbar_margin(state: &Rc<RefCell<State>>) {
+    let (fb, margin) = {
+        let s = state.borrow();
+        let fb = s.findbar.clone();
+        let panel_visible = s.hud.is_shown() && !s.zen.get() && !s.focus_calm.get();
+        let margin = if panel_visible {
+            let w = s.hud.widget().width();
+            let panel_w = if w > 0 { w } else { 274 };
+            26 + panel_w
+        } else {
+            26
+        };
+        (fb, margin)
+    };
+    fb.widget().set_margin_end(margin);
+}
+
+fn sync_focus_margin(state: &Rc<RefCell<State>>) {
+    let (inset, widgets) = {
+        let s = state.borrow();
+        let shape = s.focusbar.shape();
+        let strip_visible = s.strip.is_visible();
+        let inset = if shape == "pill" && strip_visible {
+            0
+        } else {
+            s.focusbar.top_inset()
+        };
+        let widgets: Vec<gtk4::Widget> = s.tabs.iter().map(|t| t.panes.widget()).collect();
+        (inset, widgets)
+    };
+    for w in widgets {
+        w.set_margin_top(10 + inset);
+    }
+}
+
+fn action_find(state: &Rc<RefCell<State>>) {
+    println!("ACTION find");
+    let findbar = state.borrow().findbar.clone();
+    if findbar.is_open() {
+        let text = findbar.text();
+        findbar.open(&text);
+        sync_findbar_margin(state);
+        return;
+    }
+    let initial = active_term(state)
+        .and_then(|t| t.selection_text())
+        .unwrap_or_default();
+    findbar.open(&initial);
+    sync_findbar_margin(state);
+}
+
+fn action_ask_ai(state: &Rc<RefCell<State>>) {
+    println!("ACTION ask_ai");
+    let askbar = state.borrow().askbar.clone();
+    askbar.open_ask();
+}
+
+fn action_ssh(state: &Rc<RefCell<State>>) {
+    println!("ACTION ssh");
+    let data_dir = focus_data_dir();
+    let path = std::env::var("VAANAM_SSH_CONFIG")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
+    let hosts = sshpick::load_hosts(path.as_deref());
+    let recent = sshpick::recent_aliases(&data_dir);
+    let sorted = sshpick::sorted_hosts(hosts, &recent);
+    let picker = state.borrow().sshpick.clone();
+    picker.open(sorted);
+}
+
+fn new_window_args(cwd: Option<&str>) -> Vec<String> {
+    match cwd {
+        Some(d) if !d.is_empty() => vec!["--cwd".to_string(), d.to_string()],
+        _ => Vec::new(),
+    }
+}
+
+fn action_new_window(state: &Rc<RefCell<State>>) {
+    println!("ACTION new_window");
+    let cwd = active_term(state).and_then(|t| t.cwd());
+    let exe = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("vaanam-rs: current_exe: {}", e);
+            toast(state, "COULD NOT OPEN A NEW WINDOW", 2500);
+            return;
+        }
+    };
+    let dry = std::env::var("VAANAM_NEW_WINDOW_DRY")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if dry {
+        println!(
+            "NEW-WINDOW exe={} cwd={}",
+            exe.display(),
+            cwd.as_deref().unwrap_or("")
+        );
+        return;
+    }
+    let args = new_window_args(cwd.as_deref());
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(&args);
+    cmd.env_remove("VAANAM_RESTORE");
+    cmd.env("VAANAM_RESTORE", "0");
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(mut child) => {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
+        Err(e) => {
+            eprintln!("vaanam-rs: spawn new window: {}", e);
+            toast(state, "COULD NOT OPEN A NEW WINDOW", 2500);
+        }
+    }
+}
+
+fn action_open_link(state: &Rc<RefCell<State>>) {
+    println!("ACTION open_link");
+    let url = match active_term(state).and_then(|t| t.last_link()) {
+        Some(u) => u,
+        None => {
+            toast(state, "NO LINK ON SCREEN", 2500);
+            return;
+        }
+    };
+    let dry = std::env::var("VAANAM_OPEN_DRY")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if dry {
+        println!("OPEN-LINK {}", url);
+    } else {
+        let window = state.borrow().window.clone();
+        let launcher = gtk4::UriLauncher::new(&url);
+        launcher.launch(Some(&window), gio::Cancellable::NONE, |_| {});
+    }
+    let short: String = url.chars().take(60).collect();
+    toast(state, &format!("OPENED  \u{00b7}  {}", short), 2500);
+}
+
+fn action_explain(state: &Rc<RefCell<State>>) {
+    println!("ACTION explain");
+    let term = match active_term(state) {
+        Some(t) => t,
+        None => return,
+    };
+    let text = match term.selection_text() {
+        Some(s) if !s.trim().is_empty() => s,
+        _ => term.recent_text(40),
+    };
+    if text.trim().is_empty() {
+        toast(state, "NOTHING TO EXPLAIN", 2500);
+        return;
+    }
+    let askbar = state.borrow().askbar.clone();
+    askbar.open_explain();
+    let client = state.borrow().ai_client.clone();
+    let ctx = ai::AiContext {
+        shell: std::env::var("SHELL").unwrap_or_default(),
+        cwd: term.cwd().unwrap_or_default(),
+        recent: term.recent_text(40),
+        mac: crate::os::is_mac(),
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<AiMsg>();
+    let done = Rc::new(Cell::new(false));
+    let done_t = done.clone();
+    let ask_c = askbar.clone();
+    let tx_delta = tx.clone();
+    let req = client.explain(
+        &text,
+        &ctx,
+        Box::new(move |piece| {
+            let _ = tx_delta.send(AiMsg::Delta(piece.to_string()));
+        }),
+        Box::new(move |res| {
+            let _ = tx.send(AiMsg::Done(res));
+        }),
+    );
+    *state.borrow().ai_request.borrow_mut() = Some(req);
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if !ask_c.is_open() || done_t.get() {
+            return glib::ControlFlow::Break;
+        }
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                AiMsg::Delta(piece) => ask_c.append_text(&piece),
+                AiMsg::Done(res) => {
+                    done_t.set(true);
+                    match res {
+                        Ok(_) => ask_c.set_busy(false),
+                        Err(e) => ask_c.set_error(&e),
+                    }
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
+    let askbar = state.borrow().askbar.clone();
+    askbar.set_busy(true);
+    let term = match active_term(state) {
+        Some(t) => t,
+        None => {
+            askbar.set_error("no terminal");
+            return;
+        }
+    };
+    let ctx = ai::AiContext {
+        shell: std::env::var("SHELL").unwrap_or_default(),
+        cwd: term.cwd().unwrap_or_default(),
+        recent: term.recent_text(40),
+        mac: crate::os::is_mac(),
+    };
+    let client = state.borrow().ai_client.clone();
+    let (tx, rx) = std::sync::mpsc::channel::<AiMsg>();
+    let done = Rc::new(Cell::new(false));
+    let done_t = done.clone();
+    let ask_c = askbar.clone();
+    let req = client.suggest_command(
+        query,
+        &ctx,
+        Box::new(move |res| {
+            let _ = tx.send(AiMsg::Done(res));
+        }),
+    );
+    *state.borrow().ai_request.borrow_mut() = Some(req);
+    glib::timeout_add_local(Duration::from_millis(50), move || {
+        if !ask_c.is_open() || done_t.get() {
+            return glib::ControlFlow::Break;
+        }
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                AiMsg::Delta(_) => {}
+                AiMsg::Done(res) => {
+                    done_t.set(true);
+                    match res {
+                        Ok(cmd) => ask_c.set_command(&cmd),
+                        Err(e) => ask_c.set_error(&e),
+                    }
+                    return glib::ControlFlow::Break;
+                }
+            }
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+// ------------------------------------------------------------------ close guard
+
+fn all_terms(state: &Rc<RefCell<State>>) -> Vec<Rc<Term>> {
+    let s = state.borrow();
+    let mut v = Vec::new();
+    for t in s.tabs.iter() {
+        v.extend(t.panes.terms());
+    }
+    v
+}
+
+fn running_in(terms: &[Rc<Term>]) -> Vec<String> {
+    let mut names = Vec::new();
+    for t in terms {
+        let pid = t.pid();
+        if let Some(name) = crate::os::foreground_name(pid) {
+            let base = name.trim_start_matches('-');
+            if !base.is_empty()
+                && !matches!(base, "zsh" | "bash" | "sh" | "fish" | "dash" | "login")
+            {
+                names.push(base.to_string());
+            }
+        }
+    }
+    names
+}
+
+fn close_guard_text(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    if names.len() == 1 {
+        format!(
+            "{} IS RUNNING  \u{00b7}  PRESS AGAIN TO CLOSE",
+            names[0].to_uppercase()
+        )
+    } else {
+        format!(
+            "{} PROGRAMS ARE RUNNING  \u{00b7}  PRESS AGAIN TO CLOSE",
+            names.len()
+        )
+    }
+}
+
+fn toast(state: &Rc<RefCell<State>>, text: &str, ms: u64) {
+    let (label, src) = {
+        let s = state.borrow();
+        (s.toast_label.clone(), s.toast_source.clone())
+    };
+    if let Some(id) = src.take() {
+        id.remove();
+    }
+    label.set_text(text);
+    label.set_visible(true);
+    let src_c = src.clone();
+    let label_c = label.clone();
+    let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+        src_c.set(None);
+        label_c.set_visible(false);
+    });
+    src.set(Some(id));
+}
+
+fn close_guard(state: &Rc<RefCell<State>>, key: String, terms: &[Rc<Term>]) -> bool {
+    let names = running_in(terms);
+    if names.is_empty() {
+        return true;
+    }
+    if !state.borrow().confirm_close {
+        return true;
+    }
+    let now = Instant::now();
+    let same = {
+        let s = state.borrow();
+        let last_key = s.close_guard_key.borrow().clone();
+        let last_at = s.close_guard_at.get();
+        match (last_key, last_at) {
+            (Some(k), Some(t)) => k == key && now.duration_since(t) < Duration::from_secs(3),
+            _ => false,
+        }
+    };
+    if same {
+        let s = state.borrow();
+        *s.close_guard_key.borrow_mut() = None;
+        s.close_guard_at.set(None);
+        return true;
+    }
+    {
+        let s = state.borrow();
+        *s.close_guard_key.borrow_mut() = Some(key);
+        s.close_guard_at.set(Some(now));
+    }
+    let text = close_guard_text(&names);
+    toast(state, &text, 3000);
+    false
+}
+
+// ------------------------------------------------------------------ focus
+
+fn focus_data_dir() -> PathBuf {
+    let base = match std::env::var("XDG_DATA_HOME") {
+        Ok(v) if !v.is_empty() => PathBuf::from(v),
+        _ => {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+            PathBuf::from(home).join(".local").join("share")
+        }
+    };
+    base.join("vaanam")
+}
+
+fn config_dir_path() -> PathBuf {
+    if let Ok(v) = std::env::var("VAANAM_CONFIG_DIR") {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
+    }
+    if let Ok(v) = std::env::var("XDG_CONFIG_HOME") {
+        if !v.is_empty() {
+            return PathBuf::from(v).join("vaanam");
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+    PathBuf::from(home).join(".config").join("vaanam")
+}
+
+fn session_path() -> PathBuf {
+    config_dir_path().join("session.json")
+}
+
+fn first_run_marker() -> PathBuf {
+    config_dir_path().join(".first-run-done")
+}
+
+fn config_file_exists() -> bool {
+    config_dir_path().join("config.json").is_file()
+}
+
+fn session_to_json(tabs: &[Option<String>], active: usize) -> String {
+    let mut out = String::from("{\"tabs\":[");
+    for (i, t) in tabs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        match t {
+            Some(p) => {
+                let mut esc = String::new();
+                for ch in p.chars() {
+                    match ch {
+                        '"' => esc.push_str("\\\""),
+                        '\\' => esc.push_str("\\\\"),
+                        '\n' => esc.push_str("\\n"),
+                        '\r' => esc.push_str("\\r"),
+                        '\t' => esc.push_str("\\t"),
+                        c if (c as u32) < 0x20 => {
+                            esc.push_str(&format!("\\u{:04x}", c as u32));
+                        }
+                        c => esc.push(c),
+                    }
+                }
+                out.push('"');
+                out.push_str(&esc);
+                out.push('"');
+            }
+            None => out.push_str("null"),
+        }
+    }
+    out.push_str("],\"active\":");
+    out.push_str(&active.to_string());
+    out.push('}');
+    out
+}
+
+fn session_from_json(text: &str) -> Option<(Vec<Option<String>>, usize)> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let obj = v.as_object()?;
+    let arr = obj.get("tabs")?.as_array()?;
+    let mut tabs: Vec<Option<String>> = Vec::new();
+    for item in arr.iter().take(12) {
+        match item {
+            serde_json::Value::Null => tabs.push(None),
+            serde_json::Value::String(s) => tabs.push(Some(s.clone())),
+            _ => return None,
+        }
+    }
+    let active = obj
+        .get("active")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0) as usize;
+    let active = if tabs.is_empty() {
+        0
+    } else if active >= tabs.len() {
+        tabs.len() - 1
+    } else {
+        active
+    };
+    Some((tabs, active))
+}
+
+fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
+    match std::env::var("VAANAM_RESTORE").ok().as_deref() {
+        Some("1") => true,
+        Some("0") => false,
+        _ => {
+            let blocking = opts.exec.is_some()
+                || opts.script.is_some()
+                || opts.self_test
+                || opts.seconds.is_some()
+                || opts.shot.is_some()
+                || opts.cwd.is_some();
+            cfg.restore_session && !blocking
+        }
+    }
+}
+
+fn save_session(state: &Rc<RefCell<State>>) {
+    let tabs: Vec<Option<String>> = {
+        let s = state.borrow();
+        s.tabs.iter().map(|t| t.panes.active().cwd()).collect()
+    };
+    let active = {
+        let s = state.borrow();
+        s.tabs
+            .iter()
+            .position(|t| t.id == s.active_id)
+            .unwrap_or(0)
+    };
+    let text = session_to_json(&tabs, active);
+    let path = session_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, text.as_bytes()).is_ok() {
+        let _ = std::fs::rename(&tmp, &path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+fn load_session() -> Option<(Vec<Option<String>>, usize)> {
+    let path = session_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    session_from_json(&text)
+}
+
+fn first_run_hint_text() -> String {
+    if crate::os::is_mac() {
+        "\u{2318}/  \u{00b7}  SHORTCUTS      \u{2318}K  \u{00b7}  EVERYTHING ELSE".to_string()
+    } else {
+        "F1  \u{00b7}  SHORTCUTS      CTRL+SHIFT+P  \u{00b7}  EVERYTHING ELSE".to_string()
+    }
+}
+
+fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {
+    let st = state.clone();
+    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+        let text = first_run_hint_text();
+        toast(&st, &text, 2500);
+        let marker = first_run_marker();
+        if let Some(dir) = marker.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&marker, b"");
+        let st2 = st.clone();
+        glib::timeout_add_local_once(Duration::from_millis(4500), move || {
+            let text2 = first_run_hint_text();
+            toast(&st2, &text2, 2500);
+        });
+    });
+}
+
+fn focus_cfg_f64(cfg: &config::Config, key: &str, default: f64) -> f64 {
+    match cfg.focus.get(key) {
+        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(default),
+        Some(serde_json::Value::String(s)) => s.parse().unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn focus_cfg_bool(cfg: &config::Config, key: &str, default: bool) -> bool {
+    match cfg.focus.get(key) {
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_i64().map(|v| v != 0).unwrap_or(default),
+        _ => default,
+    }
+}
+
+fn focus_interval_ms(cfg: &config::Config) -> u64 {
+    let scale = focus_cfg_f64(cfg, "focus.time_scale", 1.0);
+    let scale = if scale.is_finite() && scale > 1.0 {
+        scale
+    } else {
+        1.0
+    };
+    let ms = (1000.0 / scale).round() as u64;
+    ms.max(20)
+}
+
+fn focus_update_bar(state: &Rc<RefCell<State>>) {
+    let snap = {
+        let s = state.borrow();
+        let sess = s.focus.borrow();
+        sess.snapshot()
+    };
+    let bar = state.borrow().focusbar.clone();
+    bar.update(&snap);
+    sync_focus_margin(state);
+}
+
+fn focus_focus_terminal(state: &Rc<RefCell<State>>) {
+    let panes = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.clone())
+    };
+    if let Some(p) = panes {
+        p.focus_active();
+    }
+}
+
+fn focus_calm_on(state: &Rc<RefCell<State>>, cfg: &config::Config) {
+    if !focus_cfg_bool(cfg, "focus.calm", true) {
+        return;
+    }
+    state.borrow().focus_calm.set(true);
+    if !focus_cfg_bool(cfg, "focus.hide_hud", true) {
+        return;
+    }
+    let (hud, shown) = {
+        let s = state.borrow();
+        (s.hud.clone(), s.hud.is_shown())
+    };
+    if shown {
+        hud.set_shown(false);
+        state.borrow().focus_hud_hidden.set(true);
+        sync_findbar_margin(state);
+    }
+}
+
+fn focus_calm_off(state: &Rc<RefCell<State>>) {
+    state.borrow().focus_calm.set(false);
+    let hidden = state.borrow().focus_hud_hidden.get();
+    if hidden {
+        state.borrow().focus_hud_hidden.set(false);
+        let hud = state.borrow().hud.clone();
+        hud.set_shown(true);
+        sync_findbar_margin(state);
+    }
+}
+
+fn focus_where_line(state: &Rc<RefCell<State>>) -> String {
+    let info = {
+        let s = state.borrow();
+        let sess = s.focus.borrow();
+        sess.where_was_i()
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let step = info.get("step").and_then(|v| v.as_str()).unwrap_or("");
+    let goal = info.get("goal").and_then(|v| v.as_str()).unwrap_or("");
+    if !step.is_empty() {
+        parts.push(format!("You were on: {}.", step));
+    } else if !goal.is_empty() {
+        parts.push(format!("You were on: {}.", goal));
+    }
+    let cmd = info
+        .get("last_command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if !cmd.is_empty() {
+        let ago = info.get("ago_s").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mins = ago / 60;
+        if mins < 1 {
+            parts.push(format!("Last command: {} (just now).", cmd));
+        } else {
+            parts.push(format!("Last command: {} ({} min ago).", cmd, mins));
+        }
+    }
+    if parts.is_empty() {
+        "Nothing to go back to yet.".to_string()
+    } else {
+        parts.join(" ")
+    }
+}
+
+fn focus_handle_event(state: &Rc<RefCell<State>>, ev: &focus::Event) {
+    match ev.name.as_str() {
+        "sprint-done" => {
+            let bar = state.borrow().focusbar.clone();
+            bar.celebrate();
+        }
+        "break-start" => {}
+        "hyperfocus" => {
+            let mins = ev.data.get("minutes").and_then(|v| v.as_i64()).unwrap_or(0);
+            let text = format!(
+                "{} minutes without a real break. Stand up now. The code will wait.",
+                mins
+            );
+            let bar = state.borrow().focusbar.clone();
+            bar.flash_text(&text, 4.0);
+        }
+        "welcome-back" => {
+            let line = focus_where_line(state);
+            if !line.is_empty() {
+                let bar = state.borrow().focusbar.clone();
+                bar.flash_text(&line, 4.0);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn focus_ensure_tick(state: &Rc<RefCell<State>>, cfg: &config::Config) {
+    if state.borrow().focus_tick.get() {
+        return;
+    }
+    state.borrow().focus_tick.set(true);
+    let st = state.clone();
+    let interval = focus_interval_ms(cfg);
+    glib::timeout_add_local(Duration::from_millis(interval), move || {
+        let (events, snap, is_off) = {
+            let s = st.borrow();
+            let mut sess = s.focus.borrow_mut();
+            let events = sess.tick();
+            let snap = sess.snapshot();
+            let is_off = sess.state() == "off";
+            (events, snap, is_off)
+        };
+        for ev in &events {
+            focus_handle_event(&st, ev);
+        }
+        {
+            let bar = st.borrow().focusbar.clone();
+            bar.update(&snap);
+        }
+        sync_focus_margin(&st);
+        if is_off {
+            st.borrow().focus_tick.set(false);
+            return glib::ControlFlow::Break;
+        }
+        glib::ControlFlow::Continue
+    });
+}
+
+fn focus_action_start(state: &Rc<RefCell<State>>, cfg: &config::Config, minutes: f64) {
+    let state_name = {
+        let s = state.borrow();
+        let sess = s.focus.borrow();
+        sess.state().to_string()
+    };
+    if minutes == 15.0 && state_name == "sprint" {
+        let next = {
+            let s = state.borrow();
+            let mut sess = s.focus.borrow_mut();
+            let _ = sess.check_next();
+            sess.current_step().map(|(_, _, t)| t)
+        };
+        let text = next.unwrap_or_else(|| "step done".to_string());
+        let bar = state.borrow().focusbar.clone();
+        bar.flash_text(&text, 4.0);
+        focus_update_bar(state);
+        return;
+    }
+    if minutes == 15.0 && state_name == "break" {
+        {
+            let s = state.borrow();
+            s.focus.borrow_mut().skip_break();
+        }
+        focus_update_bar(state);
+        return;
+    }
+    {
+        let s = state.borrow();
+        s.focus.borrow_mut().start(None, Some(minutes));
+    }
+    focus_calm_on(state, cfg);
+    focus_ensure_tick(state, cfg);
+    focus_update_bar(state);
+}
+
+fn focus_action_break(state: &Rc<RefCell<State>>) {
+    let state_name = {
+        let s = state.borrow();
+        let sess = s.focus.borrow();
+        sess.state().to_string()
+    };
+    match state_name.as_str() {
+        "sprint" => {
+            let s = state.borrow();
+            s.focus.borrow_mut().take_break(None);
+        }
+        "break" => {
+            let s = state.borrow();
+            s.focus.borrow_mut().skip_break();
+        }
+        _ => {}
+    }
+    focus_update_bar(state);
+}
+
+fn focus_action_extend(state: &Rc<RefCell<State>>) {
+    {
+        let s = state.borrow();
+        s.focus.borrow_mut().extend(5.0);
+    }
+    focus_update_bar(state);
+}
+
+fn focus_action_pause(state: &Rc<RefCell<State>>) {
+    let state_name = {
+        let s = state.borrow();
+        let sess = s.focus.borrow();
+        sess.state().to_string()
+    };
+    {
+        let s = state.borrow();
+        let mut sess = s.focus.borrow_mut();
+        if state_name == "paused" {
+            sess.resume();
+        } else {
+            sess.pause("user");
+        }
+    }
+    focus_update_bar(state);
+}
+
+fn focus_action_stop(state: &Rc<RefCell<State>>) {
+    {
+        let s = state.borrow();
+        s.focus.borrow_mut().stop();
+    }
+    focus_calm_off(state);
+    focus_update_bar(state);
+}
+
+fn focus_jot_text(state: &Rc<RefCell<State>>, text: &str) {
+    let path = {
+        let s = state.borrow();
+        let mut sess = s.focus.borrow_mut();
+        sess.jot(text)
+    };
+    if !path.is_empty() {
+        let bar = state.borrow().focusbar.clone();
+        bar.flash_text("parked", 4.0);
+    }
+}
+
+fn focus_jot_prompt(state: &Rc<RefCell<State>>) {
+    let entry = state.borrow().focus_jot_entry.clone();
+    entry.set_text("");
+    entry.set_visible(true);
+    entry.grab_focus();
+}
+
+fn focus_note_input(state: &Rc<RefCell<State>>) {
+    let now = Instant::now();
+    let last = state.borrow().focus_last_input.get();
+    if now.duration_since(last) < Duration::from_secs(1) {
+        return;
+    }
+    state.borrow().focus_last_input.set(now);
+    {
+        let s = state.borrow();
+        s.focus.borrow_mut().note_input();
+    }
+    focus_update_bar(state);
+}
+
+fn normalize_key(keyval: gdk::Key) -> String {
+    use gdk::Key;
+    if keyval == Key::Page_Down {
+        return "pagedown".to_string();
+    }
+    if keyval == Key::Page_Up {
+        return "pageup".to_string();
+    }
+    if keyval == Key::Tab || keyval == Key::ISO_Left_Tab {
+        return "tab".to_string();
+    }
+    if keyval == Key::Right {
+        return "right".to_string();
+    }
+    if keyval == Key::Left {
+        return "left".to_string();
+    }
+    if keyval == Key::Up {
+        return "up".to_string();
+    }
+    if keyval == Key::Down {
+        return "down".to_string();
+    }
+    if keyval == Key::End {
+        return "end".to_string();
+    }
+    if keyval == Key::F1 {
+        return "f1".to_string();
+    }
+    if keyval == Key::F11 {
+        return "f11".to_string();
+    }
+    if keyval == Key::plus || keyval == Key::equal || keyval == Key::KP_Add {
+        return "+".to_string();
+    }
+    if keyval == Key::minus || keyval == Key::underscore || keyval == Key::KP_Subtract {
+        return "-".to_string();
+    }
+    if keyval == Key::slash || keyval == Key::question {
+        return "/".to_string();
+    }
+    if keyval == Key::space {
+        return "space".to_string();
+    }
+    if keyval == Key::Return || keyval == Key::KP_Enter {
+        return "enter".to_string();
+    }
+    if keyval == Key::Escape {
+        return "esc".to_string();
+    }
+    if let Some(c) = keyval.to_unicode() {
+        return c.to_ascii_lowercase().to_string();
+    }
+    format!("{:?}", keyval).to_ascii_lowercase()
+}
+
+// ------------------------------------------------------------------ ghost keys
+
+/// Run the ghost key path for a named key. Returns true when the key was
+/// consumed (the caller should stop propagation).
+fn note_typed_active(state: &Rc<RefCell<State>>) {
+    let s = state.borrow();
+    if let Some(t) = active_tab(&s) {
+        t.panes.active().ghost().note_typed();
+    }
+}
+
+fn is_modifier_key(keyval: gdk::Key) -> bool {
+    use gdk::Key;
+    matches!(
+        keyval,
+        Key::Shift_L
+            | Key::Shift_R
+            | Key::Control_L
+            | Key::Control_R
+            | Key::Alt_L
+            | Key::Alt_R
+            | Key::Super_L
+            | Key::Super_R
+            | Key::Meta_L
+            | Key::Meta_R
+            | Key::Caps_Lock
+            | Key::Shift_Lock
+            | Key::ISO_Level3_Shift
+            | Key::ISO_Level5_Shift
+    )
+}
+
+fn ghost_key(state: &Rc<RefCell<State>>, name: &str) -> bool {
+    let ghost: Option<Rc<Ghost>> = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.active().ghost().clone())
+    };
+    let g = match ghost {
+        Some(g) => g,
+        None => return false,
+    };
+    match name {
+        "CtrlEnter" => g.ctrl_enter(),
+        "Tab" => g.accept_all(),
+        "Right" | "End" => g.accept_all(),
+        "CtrlRight" => g.accept_word(),
+        "Esc" => g.dismiss(),
+        "Enter" => {
+            if g.enter_intent() {
+                return true;
+            }
+            g.note_enter();
+            false
+        }
+        _ => false,
+    }
+}
+
+// ------------------------------------------------------------------ screenshot
+
+fn take_shot(overlay: &Overlay, win: &ApplicationWindow, path: &std::path::Path) {
+    let w = overlay.width().max(1) as f64;
+    let h = overlay.height().max(1) as f64;
+    let paintable = gtk4::WidgetPaintable::new(Some(overlay));
+    let snapshot = gtk4::Snapshot::new();
+    paintable.snapshot(&snapshot, w, h);
+    let node = match snapshot.to_node() {
+        Some(n) => n,
+        None => {
+            eprintln!("vaanam-rs: snapshot produced no node");
+            return;
+        }
+    };
+    let native = match win.native() {
+        Some(n) => n,
+        None => {
+            eprintln!("vaanam-rs: window has no native surface");
+            return;
+        }
+    };
+    let renderer = match native.renderer() {
+        Some(r) => r,
+        None => {
+            eprintln!("vaanam-rs: window has no renderer");
+            return;
+        }
+    };
+    let texture = renderer.render_texture(&node, None);
+    match texture.save_to_png(path) {
+        Ok(()) => println!("SHOT {}", path.display()),
+        Err(e) => eprintln!("vaanam-rs: save png {}: {}", path.display(), e),
+    }
+}
+
+// ------------------------------------------------------------------ script
+
+fn print_state(state: &Rc<RefCell<State>>) {
+    let s = state.borrow();
+    let tabs = s.tabs.len();
+    let active = s
+        .tabs
+        .iter()
+        .position(|t| t.id == s.active_id)
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let theme = s.theme.name;
+    let titles: Vec<String> = s.tabs.iter().map(|t| t.title.clone()).collect();
+    let titles_str = titles.join("|");
+    let font_scale = s.font_scale;
+    let strip_visible = s.strip.is_visible();
+    let cwd = active_tab(&s)
+        .and_then(|t| t.panes.active().cwd())
+        .unwrap_or_default();
+    let panes = active_tab(&s).map(|t| t.panes.len()).unwrap_or(0);
+    let zen = s.zen.get();
+    println!(
+        "STATE tabs={} active={} theme={} titles={} font_scale={:.2} strip_visible={} cwd={} panes={} zen={}",
+        tabs, active, theme, titles_str, font_scale, strip_visible, cwd, panes, zen
+    );
+}
+
+fn run_script_step(
+    step: &str,
+    state: &Rc<RefCell<State>>,
+    cfg: &config::Config,
+) -> bool {
+    let step = step.trim();
+    if step.is_empty() {
+        return false;
+    }
+    if step == "newtab" {
+        action_new_tab(state, cfg);
+    } else if step == "closetab" {
+        action_close_tab(state);
+    } else if step == "next" {
+        action_next_tab(state);
+    } else if step == "prev" {
+        action_prev_tab(state);
+    } else if let Some(n) = step.strip_prefix("goto:") {
+        match n.parse::<usize>() {
+            Ok(v) => action_goto_tab(state, v),
+            Err(_) => println!("SCRIPT bad step {}", step),
+        }
+    } else if step == "sky" {
+        action_next_sky(state);
+    } else if let Some(name) = step.strip_prefix("sky:") {
+        if name.is_empty() {
+            println!("SCRIPT bad step {}", step);
+        } else {
+            set_theme_by_name(state, name);
+        }
+    } else if step == "zoom+" {
+        action_zoom_in(state);
+    } else if step == "zoom-" {
+        action_zoom_out(state);
+    } else if step == "zoom0" {
+        action_zoom_reset(state);
+    } else if let Some(text) = step.strip_prefix("type:") {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&*s) {
+            let term = t.panes.active();
+            term.feed_text(&format!("{}\n", text));
+            let cwd = term.cwd();
+            s.focus.borrow_mut().note_command(text, cwd.as_deref());
+        }
+    } else if let Some(text) = step.strip_prefix("keys:") {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&*s) {
+            let term = t.panes.active();
+            term.ghost().note_typed();
+            term.feed_text(text);
+        }
+    } else if let Some(name) = step.strip_prefix("press:") {
+        let fb = state.borrow().findbar.clone();
+        let ab = state.borrow().askbar.clone();
+        let ov = state.borrow().keys_overlay.clone();
+        let sp = state.borrow().sshpick.clone();
+        if sp.is_open() && matches!(name, "Down" | "Up" | "Enter" | "Esc") {
+            match name {
+                "Down" => sp.move_selection(1),
+                "Up" => sp.move_selection(-1),
+                "Enter" => {
+                    sp.activate_selected();
+                }
+                "Esc" => sp.close(),
+                _ => {}
+            }
+        } else if fb.is_open() && (name == "Enter" || name == "Esc") {
+            if name == "Enter" {
+                fb.step(false);
+            } else {
+                fb.close();
+            }
+        } else if ab.is_open() && (name == "Enter" || name == "Esc") {
+            if name == "Enter" {
+                ab.press_enter();
+            } else {
+                ab.close();
+            }
+        } else if ov.is_open() && matches!(name, "Down" | "Up" | "Enter" | "Esc") {
+            match name {
+                "Down" => ov.move_selection(1),
+                "Up" => ov.move_selection(-1),
+                "Enter" => {
+                    ov.activate_selected();
+                }
+                "Esc" => ov.close(),
+                _ => {}
+            }
+        } else if name == "CtrlU" {
+            let s = state.borrow();
+            if let Some(t) = active_tab(&*s) {
+                t.panes.active().feed_text("\x15");
+            }
+        } else if name == "Down" || name == "Up" {
+            let s = state.borrow();
+            if let Some(t) = active_tab(&*s) {
+                let seq = if name == "Down" { "\x1b[B" } else { "\x1b[A" };
+                t.panes.active().feed_text(seq);
+            }
+        } else {
+            let typed_before = if name == "Enter" {
+                let s = state.borrow();
+                active_tab(&s).and_then(|t| t.panes.active().ghost().typed())
+            } else {
+                None
+            };
+            let consumed = ghost_key(state, name);
+            if name == "Enter" {
+                let s = state.borrow();
+                if let Some(t) = active_tab(&*s) {
+                    let term = t.panes.active();
+                    term.feed_text("\n");
+                    if !consumed {
+                        if let Some(line) = typed_before {
+                            if !line.is_empty() {
+                                let cwd = term.cwd();
+                                s.focus.borrow_mut().note_command(&line, cwd.as_deref());
+                            }
+                        }
+                    }
+                }
+            }
+            let _ = consumed;
+        }
+    } else if step == "nl?" {
+        let (shown, kind, cmd, source) = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active();
+                    let g = term.ghost();
+                    let vis = g.shows_plain_english();
+                    let (kind, cmd, source) = g.nl_debug();
+                    (vis, kind, cmd, source)
+                }
+                None => (false, "none".to_string(), String::new(), String::new()),
+            }
+        };
+        let cmd_s = if cmd.is_empty() { "-".to_string() } else { cmd };
+        let src_s = if source.is_empty() { "-".to_string() } else { source };
+        println!(
+            "NL shown={} kind={} cmd={} source={}",
+            shown, kind, cmd_s, src_s
+        );
+    } else if step == "ghost" {
+        let (visible, typed, suffix) = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active();
+                    let g = term.ghost();
+                    let vis = g.visible_suffix().is_some();
+                    let typed = g.typed().unwrap_or_default();
+                    let suffix = g.visible_suffix().unwrap_or_default();
+                    (vis, typed, suffix)
+                }
+                None => (false, String::new(), String::new()),
+            }
+        };
+        let typed_s = if typed.is_empty() { "-".to_string() } else { typed };
+        let suffix_s = if suffix.is_empty() { "-".to_string() } else { suffix };
+        let dbg = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => t.panes.active().ghost().debug_line(),
+                None => "why=no-prompt fg=- prompt=- keyed=false".to_string(),
+            }
+        };
+        println!(
+            "GHOST visible={} typed={} suffix={} {}",
+            visible, typed_s, suffix_s, dbg
+        );
+    } else if step == "panes?" {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&s) {
+            println!("{}", t.panes.dump());
+        }
+    } else if step == "text?" {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&s) {
+            let terms = t.panes.terms();
+            for (i, term) in terms.iter().enumerate() {
+                let text = term.recent_text(200);
+                let last = text
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                println!("TEXT pane={} {}", i + 1, last);
+            }
+        }
+    } else if let Some(path) = step.strip_prefix("shot:") {
+        let s = state.borrow();
+        take_shot(&s.overlay, &s.window, std::path::Path::new(path));
+    } else if step == "hud?" {
+        let hud = { state.borrow().hud.clone() };
+        println!("{}", hud.dump());
+    } else if step == "focus?" {
+        let (state_name, remaining, goal, step_i, step_n, sprints, hud_shown, bar_dump) = {
+            let s = state.borrow();
+            let sess = s.focus.borrow();
+            let snap = sess.snapshot();
+            let hud_shown = s.hud.is_shown();
+            let bar_dump = s.focusbar.dump();
+            (
+                snap.state.clone(),
+                snap.remaining_s,
+                snap.goal.clone(),
+                snap.step_index,
+                snap.step_total,
+                snap.sprints_today,
+                hud_shown,
+                bar_dump,
+            )
+        };
+        println!(
+            "FOCUS state={} remaining={} goal=\"{}\" step={}/{} sprints_today={} hud={} | {}",
+            state_name, remaining, goal, step_i, step_n, sprints, hud_shown, bar_dump
+        );
+    } else if step == "state" {
+        print_state(state);
+    } else if step == "keys?" {
+        let s = state.borrow();
+        let ov = s.keys_overlay.clone();
+        let open = ov.is_open();
+        let ids = ov.visible_ids();
+        let first = ids.first().cloned().unwrap_or_default();
+        let sel = ov.selected_id().unwrap_or_else(|| "-".to_string());
+        let learned = ov.learned_count();
+        println!(
+            "KEYS open={} rows={} first={} sel={} learned={}",
+            open, ids.len(), first, sel, learned
+        );
+    } else if step == "toast?" {
+        let s = state.borrow();
+        let shown = s.toast_label.is_visible();
+        let text = s.toast_label.text().to_string();
+        println!("TOAST shown={} text=\"{}\"", shown, text);
+    } else if step == "shortcuts" {
+        let (w, h, ov, learned) = {
+            let s = state.borrow();
+            let ov = s.keys_overlay.clone();
+            let learned = s.coach.learned();
+            (s.window.width(), s.window.height(), ov, learned)
+        };
+        if !ov.is_open() {
+            ov.set_learned(&learned);
+        }
+        ov.toggle(w, h);
+    } else if let Some(text) = step.strip_prefix("find:") {
+        let fb = state.borrow().findbar.clone();
+        fb.open(text);
+        sync_findbar_margin(state);
+    } else if step == "find?" {
+        let fb = state.borrow().findbar.clone();
+        println!("{}", fb.dump());
+    } else if let Some(text) = step.strip_prefix("ask:") {
+        let ab = state.borrow().askbar.clone();
+        ab.open_ask();
+        ab.submit(text);
+    } else if step == "ask?" {
+        let ab = state.borrow().askbar.clone();
+        println!("{}", ab.dump());
+    } else if step == "ssh" {
+        action_ssh(state);
+    } else if let Some(text) = step.strip_prefix("ssh:") {
+        let sp = state.borrow().sshpick.clone();
+        if !sp.is_open() {
+            action_ssh(state);
+        }
+        sp.set_filter(text);
+    } else if step == "ssh?" {
+        let sp = state.borrow().sshpick.clone();
+        println!("{}", sp.dump());
+    } else if step == "explain" {
+        action_explain(state);
+    } else if let Some(text) = step.strip_prefix("filter:") {
+        let ov = state.borrow().keys_overlay.clone();
+        ov.set_filter(text);
+    } else if let Some(id) = step.strip_prefix("act:") {
+        run_action(state, cfg, id, None, coach::Via::Script);
+    } else if let Some(rest) = step.strip_prefix("actvia:") {
+        let mut parts = rest.splitn(2, ':');
+        let how = parts.next().unwrap_or("");
+        let id = parts.next().unwrap_or("");
+        let via = match how {
+            "overlay" => Some(coach::Via::Overlay),
+            "click" => Some(coach::Via::Click),
+            "key" => Some(coach::Via::Key),
+            "typed" => Some(coach::Via::Typed),
+            "script" => Some(coach::Via::Script),
+            _ => None,
+        };
+        match via {
+            Some(v) if !id.is_empty() => {
+                run_action(state, cfg, id, None, v);
+            }
+            _ => println!("SCRIPT bad step {}", step),
+        }
+    } else if step == "coach?" {
+        let line = {
+            let s = state.borrow();
+            s.coach.dump()
+        };
+        println!("{}", line);
+    } else if let Some(text) = step.strip_prefix("combo:") {
+        let mac = keymap::is_mac();
+        let result = match keymap::parse_combo(text) {
+            Some(c) => {
+                let mut shift = c.shift;
+                if c.key == "+" || c.key == "-" {
+                    shift = false;
+                }
+                let digit = if c.key.len() == 1 && c.key.as_bytes()[0].is_ascii_digit() {
+                    c.key.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                match keymap::action_for(c.ctrl, shift, c.alt, c.cmd, &c.key, mac, &is_supported) {
+                    Some(id) => {
+                        run_action(state, cfg, id, digit, coach::Via::Script);
+                        Some(id)
+                    }
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        match result {
+            Some(id) => println!("COMBO {} -> {}", text, id),
+            None => println!("COMBO {} -> none", text),
+        }
+    } else if step == "quit" {
+        if state.borrow().session_save_ok {
+            save_session(state);
+        }
+        return true;
+    } else {
+        println!("SCRIPT bad step {}", step);
+    }
+    false
+}
+
+fn schedule_script(
+    steps: Rc<Vec<String>>,
+    idx: Rc<RefCell<usize>>,
+    state: Rc<RefCell<State>>,
+    cfg: Rc<config::Config>,
+    delay_ms: u64,
+) {
+    glib::timeout_add_local(Duration::from_millis(delay_ms), move || {
+        let i = *idx.borrow();
+        if i >= steps.len() {
+            std::process::exit(0);
+        }
+        let step = steps[i].clone();
+        *idx.borrow_mut() = i + 1;
+
+        let mut next_delay = 600u64;
+        if let Some(ms_str) = step.strip_prefix("wait:") {
+            match ms_str.parse::<u64>() {
+                Ok(ms) => next_delay = ms,
+                Err(_) => println!("SCRIPT bad step {}", step),
+            }
+        } else {
+            let quit = run_script_step(&step, &state, &cfg);
+            if quit {
+                std::process::exit(0);
+            }
+        }
+
+        if *idx.borrow() >= steps.len() {
+            std::process::exit(0);
+        }
+        schedule_script(steps.clone(), idx.clone(), state.clone(), cfg.clone(), next_delay);
+        glib::ControlFlow::Break
+    });
+}
+
+fn run_script(
+    script: &str,
+    state: Rc<RefCell<State>>,
+    cfg: Rc<config::Config>,
+) {
+    let steps: Vec<String> = script
+        .split(';')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if steps.is_empty() {
+        std::process::exit(0);
+    }
+    let steps = Rc::new(steps);
+    let idx = Rc::new(RefCell::new(0usize));
+    schedule_script(steps, idx, state, cfg, 600);
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::{new_window_args, session_from_json, session_to_json};
+
+    #[test]
+    fn roundtrip() {
+        let tabs = vec![Some("/tmp".to_string()), None, Some("/a b".to_string())];
+        let s = session_to_json(&tabs, 1);
+        let (t2, a2) = session_from_json(&s).unwrap();
+        assert_eq!(t2, tabs);
+        assert_eq!(a2, 1);
+    }
+
+    #[test]
+    fn bad_json() {
+        assert!(session_from_json("{not json").is_none());
+    }
+
+    #[test]
+    fn wrong_types() {
+        assert!(session_from_json(r#"{"tabs":"x","active":0}"#).is_none());
+        assert!(session_from_json(r#"{"tabs":[1,2],"active":0}"#).is_none());
+    }
+
+    #[test]
+    fn active_clamped() {
+        let (_, a) = session_from_json(r#"{"tabs":["/a","/b"],"active":9}"#).unwrap();
+        assert_eq!(a, 1);
+        let (_, a) = session_from_json(r#"{"tabs":[],"active":3}"#).unwrap();
+        assert_eq!(a, 0);
+    }
+
+    #[test]
+    fn max_twelve() {
+        let mut tabs = Vec::new();
+        for i in 0..20 {
+            tabs.push(Some(format!("/p{}", i)));
+        }
+        let s = session_to_json(&tabs, 0);
+        let (t2, _) = session_from_json(&s).unwrap();
+        assert_eq!(t2.len(), 12);
+    }
+
+    #[test]
+    fn new_window_args_with_cwd() {
+        assert_eq!(
+            new_window_args(Some("/tmp")),
+            vec!["--cwd".to_string(), "/tmp".to_string()]
+        );
+    }
+
+    #[test]
+    fn new_window_args_none() {
+        assert!(new_window_args(None).is_empty());
+        assert!(new_window_args(Some("")).is_empty());
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let proc_start = Instant::now();
+    if let Some((old, new)) = os::clamp_nofile() {
+        eprintln!("vaanam-rs: open-file limit {} -> {}", old, new);
+    }
+    let opts = parse_args();
+
+    if opts.help {
+        usage();
+        return glib::ExitCode::SUCCESS;
+    }
+    if opts.version {
+        println!("vaanam-rs {}", env!("CARGO_PKG_VERSION"));
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(text) = opts.nl.clone() {
+        let router = nl::Router::new();
+        match router.resolve(&text) {
+            Some(a) => {
+                println!(
+                    "NL source={} confident={} cmd={}",
+                    a.source, a.confident, a.command
+                );
+            }
+            None => println!("NL none"),
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+
+    let mut cfg = config::load();
+    if let Some(t) = &opts.theme {
+        if !t.is_empty() {
+            cfg.theme = t.clone();
+        }
+    }
+    if opts.script.is_some() && std::env::var("VAANAM_CONFIG_DIR").is_err() {
+        let tmp = std::env::temp_dir().join(format!("vaanam-script-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&tmp);
+        std::env::set_var("VAANAM_CONFIG_DIR", &tmp);
+    }
+    let cfg = Rc::new(cfg);
+    let theme = themes::get(&cfg.theme);
+
+    let app = Application::builder()
+        .application_id(APP_ID)
+        .flags(gio::ApplicationFlags::NON_UNIQUE)
+        .build();
+
+    let opts = Rc::new(opts);
+    let cfg_for_activate = cfg.clone();
+    let opts_for_activate = opts.clone();
+
+    app.connect_activate(move |app| {
+        let win = ApplicationWindow::builder()
+            .application(app)
+            .title(APP_TITLE)
+            .default_width(cfg_for_activate.width)
+            .default_height(cfg_for_activate.height)
+            .build();
+
+        let overlay = Overlay::new();
+        win.set_child(Some(&overlay));
+
+        let sky = if opts_for_activate.no_sky {
+            None
+        } else {
+            let s = Sky::new(shader_dir(), &cfg_for_activate);
+            s.set_theme(theme, false);
+            overlay.set_child(Some(s.widget()));
+            Some(s)
+        };
+
+        if sky.is_none() {
+            let bg = GtkBox::new(Orientation::Vertical, 0);
+            bg.set_hexpand(true);
+            bg.set_vexpand(true);
+            overlay.set_child(Some(&bg));
+        }
+
+        let content = GtkBox::new(Orientation::Vertical, 0);
+        content.set_margin_top(10);
+        content.set_margin_bottom(10);
+        content.set_margin_start(10);
+        content.set_margin_end(10);
+        content.set_hexpand(true);
+        content.set_vexpand(true);
+
+        let strip = GtkBox::new(Orientation::Horizontal, 4);
+        strip.add_css_class("tabstrip");
+        strip.set_halign(gtk4::Align::Start);
+        strip.set_margin_bottom(6);
+
+        let tabs_box = GtkBox::new(Orientation::Horizontal, 2);
+        let plus_button = Button::with_label("+");
+        plus_button.add_css_class("plus-button");
+        plus_button.set_has_frame(false);
+        strip.append(&tabs_box);
+        strip.append(&plus_button);
+
+        let stack = Stack::new();
+        stack.set_hexpand(true);
+        stack.set_vexpand(true);
+        stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
+        stack.set_transition_duration(120);
+
+        content.append(&strip);
+        content.append(&stack);
+
+        let hud = Hud::new(theme);
+        hud.set_theme(theme);
+        hud.set_shown(
+            cfg_for_activate.hud
+                && !opts_for_activate.no_hud
+                && !opts_for_activate.self_test,
+        );
+
+        let main_row = GtkBox::new(Orientation::Horizontal, 0);
+        main_row.set_hexpand(true);
+        main_row.set_vexpand(true);
+        main_row.append(&content);
+        main_row.append(&hud.widget());
+        overlay.add_overlay(&main_row);
+
+        let css = CssProvider::new();
+        apply_css(&css, theme);
+        if let Some(display) = gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let history = std::env::var("VAANAM_HISTORY_FILE")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+        let mut eng = SuggestEngine::new(history.as_deref(), 4000, None, None);
+        eng.load();
+        let engine = Rc::new(RefCell::new(eng));
+
+        let keys_overlay = KeysOverlay::new(is_supported);
+        keys_overlay.set_accent(theme.accent);
+        keys_overlay.widget().set_halign(gtk4::Align::Center);
+        keys_overlay.widget().set_valign(gtk4::Align::Center);
+        keys_overlay.widget().set_visible(false);
+
+        let sshpick = SshPick::new();
+        sshpick.set_accent(theme.accent);
+
+        let focusbar = FocusBar::new(theme);
+        overlay.add_overlay(&focusbar.widget());
+
+        let findbar = FindBar::new();
+        overlay.add_overlay(&findbar.widget());
+
+        let askbar = AskBar::new();
+        askbar.set_accent(theme.accent);
+        overlay.add_overlay(&askbar.widget());
+
+        let toast_label = gtk4::Label::new(None);
+        toast_label.add_css_class("vaanam-toast");
+        toast_label.set_halign(gtk4::Align::Center);
+        toast_label.set_valign(gtk4::Align::End);
+        toast_label.set_margin_bottom(28);
+        toast_label.set_can_target(false);
+        toast_label.set_visible(false);
+        overlay.add_overlay(&toast_label);
+
+        let focus_jot_entry = gtk4::Entry::new();
+        focus_jot_entry.add_css_class("vfb-jot");
+        focus_jot_entry.set_placeholder_text(Some("Park a thought, then Enter"));
+        focus_jot_entry.set_size_request(420, -1);
+        focus_jot_entry.set_halign(gtk4::Align::Center);
+        focus_jot_entry.set_valign(gtk4::Align::Start);
+        focus_jot_entry.set_margin_top(60);
+        focus_jot_entry.set_visible(false);
+        overlay.add_overlay(&focus_jot_entry);
+
+        overlay.add_overlay(keys_overlay.widget());
+        overlay.add_overlay(&sshpick.widget());
+
+        let focus_start_instant = Instant::now();
+        let focus_clock: Box<dyn Fn() -> f64> =
+            Box::new(move || focus_start_instant.elapsed().as_secs_f64());
+        let focus_wall: Box<dyn Fn() -> f64> = Box::new(|| {
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs_f64())
+                .unwrap_or(0.0)
+        });
+        let focus_session = FocusSession::new(
+            Box::new(focus::MapConfig(cfg_for_activate.focus.clone())),
+            focus_clock,
+            focus_wall,
+            focus_data_dir(),
+        );
+        let focus = Rc::new(RefCell::new(focus_session));
+        let focus_tick = Rc::new(Cell::new(false));
+        let focus_calm = Rc::new(Cell::new(false));
+        let focus_hud_hidden = Rc::new(Cell::new(false));
+        let focus_last_input = Rc::new(Cell::new(Instant::now()));
+
+        let input_locked = Rc::new(Cell::new(
+            opts_for_activate.script.is_some() || opts_for_activate.self_test,
+        ));
+        if input_locked.get() {
+            println!("vaanam-rs: input locked for the scripted run");
+        }
+
+        let env_fn = |k: &str| std::env::var(k).ok();
+        let ai_settings = ai::resolve(
+            ai::AiSettings {
+                enabled: cfg_for_activate.ai.enabled,
+                base_url: cfg_for_activate.ai.base_url.clone(),
+                model: cfg_for_activate.ai.model.clone(),
+                api_key: cfg_for_activate.ai.api_key.clone(),
+            },
+            &env_fn,
+        );
+        let ai_on = ai_settings.enabled && !ai_settings.base_url.is_empty();
+        let ai_base_for_test = ai_settings.base_url.clone();
+        let ai_client = Rc::new(ai::AiClient::new(ai_settings));
+
+        let state = Rc::new(RefCell::new(State {
+            window: win.clone(),
+            overlay: overlay.clone(),
+            stack,
+            strip,
+            tabs_box,
+            tabs: Vec::new(),
+            active_id: 0,
+            next_id: 1,
+            theme,
+            sky: sky.clone(),
+            hud: hud.clone(),
+            css,
+            reactive: cfg_for_activate.reactive,
+            font_scale: cfg_for_activate.font_scale,
+            engine,
+            keys_overlay: keys_overlay.clone(),
+            input_locked: input_locked.clone(),
+            focus,
+            focusbar: focusbar.clone(),
+            focus_tick,
+            focus_calm,
+            focus_hud_hidden,
+            focus_last_input,
+            focus_jot_entry: focus_jot_entry.clone(),
+            zen: Cell::new(false),
+            zen_hud_was_on: Cell::new(false),
+            confirm_close: cfg_for_activate.confirm_close,
+            session_save_ok: session_save_allowed(&opts_for_activate, &cfg_for_activate),
+            close_guard_key: RefCell::new(None),
+            close_guard_at: Cell::new(None),
+            close_guard_skip: Cell::new(false),
+            toast_label: toast_label.clone(),
+            toast_source: Rc::new(Cell::new(None)),
+            findbar: findbar.clone(),
+            find_term: RefCell::new(None),
+            askbar: askbar.clone(),
+            ai_client: ai_client.clone(),
+            ai_request: RefCell::new(None),
+            sshpick: sshpick.clone(),
+            coach: coach::Coach::load(&focus_data_dir(), cfg_for_activate.coach),
+        }));
+
+        {
+            let st = state.clone();
+            findbar.connect_changed(move |text| {
+                let term = active_term(&st);
+                if let Some(t) = term {
+                    *st.borrow().find_term.borrow_mut() = Some(t.clone());
+                    let ok = t.search_set(text);
+                    if !ok {
+                        return false;
+                    }
+                    if text.is_empty() {
+                        return true;
+                    }
+                    t.search_prev()
+                } else {
+                    false
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            findbar.connect_step(move |forward| {
+                let term = active_term(&st);
+                if let Some(t) = term {
+                    *st.borrow().find_term.borrow_mut() = Some(t.clone());
+                    if forward {
+                        t.search_next()
+                    } else {
+                        t.search_prev()
+                    }
+                } else {
+                    false
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            findbar.connect_closed(move || {
+                let term = st.borrow().find_term.borrow_mut().take();
+                if let Some(t) = term {
+                    t.search_clear();
+                }
+                let panes = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.panes.clone())
+                };
+                if let Some(p) = panes {
+                    p.focus_active();
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            askbar.connect_ask(move |query| {
+                action_ask_query(&st, query);
+            });
+        }
+        {
+            let st = state.clone();
+            askbar.connect_use(move |cmd| {
+                let term = active_term(&st);
+                if let Some(t) = term {
+                    t.set_prompt_text(cmd);
+                    let panes = {
+                        let s = st.borrow();
+                        active_tab(&s).map(|t| t.panes.clone())
+                    };
+                    if let Some(p) = panes {
+                        p.focus_active();
+                    }
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            askbar.connect_closed(move || {
+                let req = st.borrow().ai_request.borrow_mut().take();
+                if let Some(r) = req {
+                    r.cancel();
+                }
+                let panes = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.panes.clone())
+                };
+                if let Some(p) = panes {
+                    p.focus_active();
+                }
+            });
+        }
+
+        {
+            let st = state.clone();
+            focus_jot_entry.connect_activate(move |entry| {
+                let text = entry.text().to_string();
+                entry.set_text("");
+                entry.set_visible(false);
+                focus_jot_text(&st, &text);
+                focus_focus_terminal(&st);
+            });
+        }
+        {
+            let st = state.clone();
+            let entry_c = focus_jot_entry.clone();
+            let key = EventControllerKey::new();
+            key.connect_key_pressed(move |_c, keyval, _kc, _mods| {
+                if keyval == gdk::Key::Escape {
+                    entry_c.set_text("");
+                    entry_c.set_visible(false);
+                    focus_focus_terminal(&st);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            focus_jot_entry.add_controller(key);
+        }
+
+        {
+            let st = state.clone();
+            let cfg_run = cfg_for_activate.clone();
+            keys_overlay.connect_run(move |id| {
+                run_action(&st, &cfg_run, id, None, coach::Via::Overlay)
+            });
+        }
+        {
+            let st = state.clone();
+            keys_overlay.connect_closed(move || {
+                let panes = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.panes.clone())
+                };
+                if let Some(p) = panes {
+                    p.focus_active();
+                }
+            });
+        }
+        {
+            let st = state.clone();
+            let cfg_pick = cfg_for_activate.clone();
+            sshpick.connect_pick(move |alias| {
+                let data_dir = focus_data_dir();
+                sshpick::remember(&data_dir, alias);
+                let cmd = match sshpick::ssh_command(&cfg_pick.ssh_command, alias) {
+                    Some(c) => c,
+                    None => {
+                        toast(&st, "NOT A VALID HOST NAME", 2500);
+                        return;
+                    }
+                };
+                add_tab(&st, &cfg_pick, None, Some(&cmd));
+                coach_after(&st, "ssh", coach::Via::Click);
+            });
+        }
+        {
+            let st = state.clone();
+            sshpick.connect_closed(move || {
+                let panes = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.panes.clone())
+                };
+                if let Some(p) = panes {
+                    p.focus_active();
+                }
+            });
+        }
+
+        {
+            let st = state.clone();
+            let cfg_plus = cfg_for_activate.clone();
+            plus_button.connect_clicked(move |_| {
+                let cwd = {
+                    let s = st.borrow();
+                    match active_tab(&s) {
+                        Some(t) => {
+                            let term = t.panes.active();
+                            term.cwd()
+                        }
+                        None => None,
+                    }
+                };
+                add_tab(&st, &cfg_plus, cwd.as_deref(), None);
+                coach_after(&st, "new-tab", coach::Via::Click);
+            });
+        }
+
+        let restore_env = std::env::var("VAANAM_RESTORE").ok();
+        let restore_forced = match restore_env.as_deref() {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        };
+        let no_restore_opts = opts_for_activate.exec.is_some()
+            || opts_for_activate.script.is_some()
+            || opts_for_activate.self_test
+            || opts_for_activate.seconds.is_some()
+            || opts_for_activate.shot.is_some()
+            || opts_for_activate.cwd.is_some();
+        let want_restore = match restore_forced {
+            Some(v) => v,
+            None => cfg_for_activate.restore_session && !no_restore_opts,
+        };
+        let mut restored = false;
+        if want_restore {
+            if let Some((tabs, active)) = load_session() {
+                if tabs.len() >= 2 {
+                    let mut opened = 0usize;
+                    let mut active_id: Option<usize> = None;
+                    for (i, t) in tabs.iter().enumerate() {
+                        if opened >= 12 {
+                            break;
+                        }
+                        let dir = match t {
+                            Some(p) if std::path::Path::new(p).is_dir() => Some(p.as_str()),
+                            _ => continue,
+                        };
+                        let id = add_tab(&state, &cfg_for_activate, dir, None);
+                        if i == active {
+                            active_id = Some(id);
+                        }
+                        opened += 1;
+                    }
+                    if opened > 0 {
+                        restored = true;
+                        if let Some(id) = active_id {
+                            switch_to_tab(&state, id);
+                        }
+                    }
+                }
+            }
+        }
+        if !restored {
+            add_tab(
+                &state,
+                &cfg_for_activate,
+                opts_for_activate.cwd.as_deref(),
+                opts_for_activate.exec.as_deref(),
+            );
+        }
+
+        if opts_for_activate.script.is_some() {
+            let s = state.borrow();
+            for t in s.tabs.iter() {
+                for term in t.panes.terms() {
+                    term.ghost().set_require_focus(false);
+                }
+            }
+        }
+
+        if input_locked.get() {
+            let s = state.borrow();
+            for t in s.tabs.iter() {
+                for term in t.panes.terms() {
+                    term.set_input_enabled(false);
+                }
+            }
+        }
+
+        // Key controller in capture phase so the terminal does not consume shortcuts.
+        let key = EventControllerKey::new();
+        key.set_propagation_phase(gtk4::PropagationPhase::Capture);
+        {
+            let st = state.clone();
+            let cfg_key = cfg_for_activate.clone();
+            key.connect_key_pressed(move |_controller, keyval, _keycode, mods| {
+                if st.borrow().input_locked.get() {
+                    return glib::Propagation::Stop;
+                }
+                let jot_entry = st.borrow().focus_jot_entry.clone();
+                if gtk4::prelude::WidgetExt::is_visible(&jot_entry) {
+                    return glib::Propagation::Proceed;
+                }
+                focus_note_input(&st);
+                let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+                let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+                let alt = mods.contains(gdk::ModifierType::ALT_MASK);
+                let cmd = mods.contains(gdk::ModifierType::SUPER_MASK)
+                    || mods.contains(gdk::ModifierType::META_MASK);
+
+                // Overlay open: Esc closes, everything else goes to the entry.
+                {
+                    let ov = st.borrow().keys_overlay.clone();
+                    if ov.is_open() {
+                        if keyval == gdk::Key::Escape {
+                            ov.close();
+                            return glib::Propagation::Stop;
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Find bar open: let its entry handle keys, but keep the find shortcut.
+                {
+                    let fb = st.borrow().findbar.clone();
+                    if fb.is_open() {
+                        let mac = keymap::is_mac();
+                        let is_find = keyval == gdk::Key::f
+                            && ((ctrl && shift && !alt) || (mac && cmd && !alt));
+                        if is_find {
+                            action_find(&st);
+                            return glib::Propagation::Stop;
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Ask card open: let its entry handle keys.
+                {
+                    let ab = st.borrow().askbar.clone();
+                    if ab.is_open() {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // SSH picker open: let its entry handle keys.
+                {
+                    let sp = st.borrow().sshpick.clone();
+                    if sp.is_open() {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Ghost keys first, for the active tab.
+                if !ctrl && !shift && !alt {
+                    if keyval == gdk::Key::Tab || keyval == gdk::Key::ISO_Left_Tab {
+                        if ghost_key(&st, "Tab") {
+                            return glib::Propagation::Stop;
+                        }
+                        note_typed_active(&st);
+                        return glib::Propagation::Proceed;
+                    }
+                    if keyval == gdk::Key::Right || keyval == gdk::Key::End {
+                        if ghost_key(&st, "Right") {
+                            return glib::Propagation::Stop;
+                        }
+                        note_typed_active(&st);
+                        return glib::Propagation::Proceed;
+                    }
+                    if keyval == gdk::Key::Escape {
+                        if ghost_key(&st, "Esc") {
+                            return glib::Propagation::Stop;
+                        }
+                        note_typed_active(&st);
+                        return glib::Propagation::Proceed;
+                    }
+                    if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
+                        let line = {
+                            let s = st.borrow();
+                            active_tab(&s).and_then(|t| t.panes.active().ghost().typed())
+                        };
+                        let consumed = ghost_key(&st, "Enter");
+                        if !consumed {
+                            if let Some(line) = line {
+                                if !line.is_empty() {
+                                    let s = st.borrow();
+                                    if let Some(t) = active_tab(&s) {
+                                        let cwd = t.panes.active().cwd();
+                                        s.focus.borrow_mut().note_command(&line, cwd.as_deref());
+                                    }
+                                }
+                            }
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+                }
+                if ctrl && !shift && !alt && keyval == gdk::Key::Right {
+                    if ghost_key(&st, "CtrlRight") {
+                        return glib::Propagation::Stop;
+                    }
+                    note_typed_active(&st);
+                    return glib::Propagation::Proceed;
+                }
+                if ctrl && !shift && !alt
+                    && (keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter)
+                {
+                    if ghost_key(&st, "CtrlEnter") {
+                        return glib::Propagation::Stop;
+                    }
+                    return glib::Propagation::Proceed;
+                }
+
+                // Alt+Arrow pane navigation.
+                if alt && !ctrl && !shift {
+                    let dir = match keyval {
+                        gdk::Key::Left => Some(Dir::Left),
+                        gdk::Key::Right => Some(Dir::Right),
+                        gdk::Key::Up => Some(Dir::Up),
+                        gdk::Key::Down => Some(Dir::Down),
+                        _ => None,
+                    };
+                    if let Some(d) = dir {
+                        let panes = {
+                            let s = st.borrow();
+                            active_tab(&s).map(|t| t.panes.clone())
+                        };
+                        if let Some(p) = panes {
+                            p.focus_dir(d);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                // Table lookup.
+                let key_name = normalize_key(keyval);
+                let mut shift_eff = shift;
+                if key_name == "+" || key_name == "-" {
+                    shift_eff = false;
+                }
+                let digit = if key_name.len() == 1 && key_name.as_bytes()[0].is_ascii_digit() {
+                    key_name.parse::<usize>().ok()
+                } else {
+                    None
+                };
+                let mac = keymap::is_mac();
+                if let Some(id) =
+                    keymap::action_for(ctrl, shift_eff, alt, cmd, &key_name, mac, &is_supported)
+                {
+                    run_action(&st, &cfg_key, id, digit, coach::Via::Key);
+                    return glib::Propagation::Stop;
+                }
+
+                if !is_modifier_key(keyval) {
+                    note_typed_active(&st);
+                }
+                glib::Propagation::Proceed
+            });
+        }
+        win.add_controller(key);
+
+        // Pointer motion for parallax.
+        let motion = EventControllerMotion::new();
+        {
+            let sky = sky.clone();
+            let area = sky.as_ref().map(|s| s.widget().clone());
+            motion.connect_motion(move |_c, x, y| {
+                if let (Some(s), Some(a)) = (&sky, &area) {
+                    let w = a.width().max(1) as f32;
+                    let h = a.height().max(1) as f32;
+                    s.set_pointer((x as f32 / w).clamp(0.0, 1.0), (y as f32 / h).clamp(0.0, 1.0));
+                }
+            });
+        }
+        win.add_controller(motion);
+
+        // Window focus -> sky active state.
+        {
+            let sky = sky.clone();
+            let st = state.clone();
+            win.connect_is_active_notify(move |w| {
+                let active = w.is_active();
+                if let Some(s) = &sky {
+                    s.set_active(active);
+                }
+                let s = st.borrow();
+                s.focus.borrow_mut().note_window(active);
+            });
+        }
+
+        // Cursor position to the shader, 20 times a second while focused.
+        {
+            let st = state.clone();
+            glib::timeout_add_local(Duration::from_millis(50), move || {
+                let (focused, sky, cursor) = {
+                    let s = st.borrow();
+                    let focused = s.window.is_active();
+                    let sky = s.sky.clone();
+                    let cursor = active_tab(&s).and_then(|t| t.panes.active().cursor_norm());
+                    (focused, sky, cursor)
+                };
+                if let Some(s) = sky {
+                    if focused {
+                        if let Some((x, y)) = cursor {
+                            s.set_cursor(x, y, true);
+                        } else {
+                            s.set_cursor(0.0, 0.0, false);
+                        }
+                    } else {
+                        s.set_cursor(0.0, 0.0, false);
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Keep the HUD folder in sync while the panel is visible.
+        {
+            let st = state.clone();
+            glib::timeout_add_local(Duration::from_millis(1000), move || {
+                let (hud, term) = {
+                    let s = st.borrow();
+                    if !s.hud.is_shown() {
+                        return glib::ControlFlow::Continue;
+                    }
+                    (s.hud.clone(), active_tab(&s).map(|t| t.panes.active()))
+                };
+                let cwd = term.and_then(|t| t.cwd());
+                hud.set_cwd(cwd.as_deref());
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Refresh tab titles.
+        {
+            let st = state.clone();
+            glib::timeout_add_local(Duration::from_millis(500), move || {
+                let mut s = st.borrow_mut();
+                for t in s.tabs.iter_mut() {
+                    let title = t.panes.active().title();
+                    if title != t.title {
+                        t.title = title.clone();
+                        t.title_button.set_label(&title);
+                    }
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // First-frame report.
+        if let Some(s) = sky.clone() {
+            let started = Instant::now();
+            glib::timeout_add_local(Duration::from_millis(5), move || {
+                let stats = s.stats();
+                if stats.frames > 0 {
+                    println!("FIRST-FRAME {}", proc_start.elapsed().as_millis());
+                    return glib::ControlFlow::Break;
+                }
+                if started.elapsed() >= Duration::from_secs(10) {
+                    println!("FIRST-FRAME none");
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Optional screenshot: whole window content via WidgetPaintable.
+        if let Some(path) = opts_for_activate.shot.clone() {
+            let overlay_shot = overlay.clone();
+            let win_shot = win.clone();
+            let shot_at = opts_for_activate.shot_at;
+            glib::timeout_add_local(Duration::from_secs_f64(shot_at), move || {
+                take_shot(&overlay_shot, &win_shot, &path);
+                glib::ControlFlow::Break
+            });
+        }
+
+        // Self-test of all shaders.
+        if opts_for_activate.self_test {
+            let sky = sky.clone();
+            glib::timeout_add_local(Duration::from_millis(500), move || {
+                let results = match &sky {
+                    Some(s) => s.compile_all(),
+                    None => Vec::new(),
+                };
+                let total = results.len();
+                let mut ok = 0usize;
+                for (name, res) in results {
+                    match res {
+                        Ok(()) => {
+                            ok += 1;
+                            println!("SHADER {} OK", name);
+                        }
+                        Err(e) => {
+                            let first = e.lines().next().unwrap_or("");
+                            println!("SHADER {} FAIL {}", name, first);
+                        }
+                    }
+                }
+                println!("SELFTEST {}/{}", ok, total);
+                println!("GHOST engine OK {} commands", SuggestEngine::table_len());
+                println!("KEYS table OK {} rows", keymap::all().len());
+                println!(
+                    "NL OK {} recipes {} patterns",
+                    nl::recipe_count(),
+                    nl::pattern_count()
+                );
+                println!("{}", nl::Router::new().model_line());
+                let ai_line = if ai_on {
+                    let host = ai_base_for_test
+                        .split("://")
+                        .nth(1)
+                        .unwrap_or(&ai_base_for_test)
+                        .split('/')
+                        .next()
+                        .unwrap_or("");
+                    format!("AI on {}", host)
+                } else {
+                    "AI off".to_string()
+                };
+                println!("{}", ai_line);
+                let code = if ok == total && total > 0 { 0 } else { 1 };
+                std::process::exit(code);
+            });
+        }
+
+        // Scripted run: steps executed on a glib timeout after the first frame.
+        if let Some(script) = opts_for_activate.script.clone() {
+            let st_script = state.clone();
+            let cfg_script = cfg_for_activate.clone();
+            let started = Instant::now();
+            glib::timeout_add_local(Duration::from_millis(5), move || {
+                let ready = match &st_script.borrow().sky {
+                    Some(s) => s.stats().frames > 0,
+                    None => true,
+                };
+                if ready {
+                    run_script(&script, st_script.clone(), cfg_script.clone());
+                    return glib::ControlFlow::Break;
+                }
+                if started.elapsed() >= Duration::from_millis(1500) {
+                    eprintln!("vaanam-rs: script starts without a sky frame");
+                    run_script(&script, st_script.clone(), cfg_script.clone());
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Timed run: wall-clock glib timeout, independent of frame ticks.
+        if let Some(secs) = opts_for_activate.seconds {
+            let sky = sky.clone();
+            glib::timeout_add_local(Duration::from_secs_f64(secs), move || {
+                let (frames, ticks) = match &sky {
+                    Some(s) => {
+                        let st = s.stats();
+                        (st.frames, st.ticks)
+                    }
+                    None => (0, 0),
+                };
+                let fps = if secs > 0.0 { frames as f64 / secs } else { 0.0 };
+                let cpu = if secs > 0.0 {
+                    sky::cpu_seconds() / secs * 100.0
+                } else {
+                    0.0
+                };
+                println!(
+                    "FRAMES {} SECONDS {:.1} FPS {:.1} TICKS {} CPU {:.1}",
+                    frames, secs, fps, ticks, cpu
+                );
+                std::process::exit(0);
+            });
+        }
+
+        win.present();
+
+        if let Some(s) = &sky {
+            s.play_intro();
+        }
+
+        // First-run hint.
+        {
+            let first_run_env = std::env::var("VAANAM_FIRST_RUN").ok();
+            let forced = first_run_env.as_deref() == Some("1");
+            let quiet = opts_for_activate.script.is_some()
+                || opts_for_activate.exec.is_some()
+                || opts_for_activate.self_test
+                || opts_for_activate.seconds.is_some()
+                || opts_for_activate.shot.is_some();
+            let marker = first_run_marker();
+            let marker_exists = marker.is_file();
+            let should_hint = if forced {
+                true
+            } else {
+                !quiet && !config_file_exists() && !marker_exists
+            };
+            if should_hint {
+                schedule_first_run_hint(&state);
+            }
+        }
+
+        {
+            let st = state.clone();
+            win.connect_close_request(move |_| {
+                if st.borrow().close_guard_skip.get() {
+                    st.borrow().close_guard_skip.set(false);
+                    let s = st.borrow();
+                    s.focus.borrow_mut().save();
+                    return glib::Propagation::Proceed;
+                }
+                let terms = all_terms(&st);
+                if !close_guard(&st, "window".to_string(), &terms) {
+                    return glib::Propagation::Stop;
+                }
+                if st.borrow().session_save_ok {
+                    save_session(&st);
+                }
+                let s = st.borrow();
+                s.focus.borrow_mut().save();
+                glib::Propagation::Proceed
+            });
+        }
+    });
+
+    app.run_with_args::<&str>(&[])
+}

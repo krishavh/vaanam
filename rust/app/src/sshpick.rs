@@ -1,0 +1,1061 @@
+// SSH host discovery (port of vaanam/hosts.py) and the SSH picker card.
+// Recent hosts: Python stores ~/.config/vaanam/recent_hosts.json as a JSON array of
+// strings (newest first, max 20). We use the same file name and format under the
+// given data_dir so both apps share the data folder.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{pango, Align, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType, ScrolledWindow};
+
+const MAX_INCLUDE_DEPTH: usize = 5;
+const MAX_RECENT: usize = 20;
+const DEFAULT_PORT: &str = "22";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Host {
+    pub alias: String,
+    pub hostname: String,
+    pub user: String,
+    pub port: String,
+}
+
+fn home_dir() -> PathBuf {
+    match std::env::var_os("HOME") {
+        Some(h) => PathBuf::from(h),
+        None => PathBuf::from("/"),
+    }
+}
+
+fn expand_tilde(s: &str) -> PathBuf {
+    if s == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = s.strip_prefix("~/") {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(s)
+}
+
+fn ssh_dir() -> PathBuf {
+    home_dir().join(".ssh")
+}
+
+fn is_glob_name(s: &str) -> bool {
+    s.contains('*') || s.contains('?') || s.contains('[')
+}
+
+fn glob_match(pat: &str, name: &str) -> bool {
+    // Only '*' and '?' in the file name part; '[' is treated literally.
+    let p: Vec<char> = pat.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let mut pi = 0usize;
+    let mut ni = 0usize;
+    let mut star: Option<usize> = None;
+    let mut mark = 0usize;
+    while ni < n.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == n[ni]) {
+            pi += 1;
+            ni += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some(pi);
+            mark = ni;
+            pi += 1;
+        } else if let Some(s) = star {
+            pi = s + 1;
+            mark += 1;
+            ni = mark;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn expand_glob(pattern: &Path) -> Vec<PathBuf> {
+    let s = pattern.to_string_lossy().to_string();
+    let (dir_part, file_part) = match s.rfind('/') {
+        Some(i) => (&s[..i], &s[i + 1..]),
+        None => ("", s.as_str()),
+    };
+    if !is_glob_name(file_part) {
+        return vec![pattern.to_path_buf()];
+    }
+    let dir = if dir_part.is_empty() {
+        PathBuf::from(".")
+    } else {
+        PathBuf::from(dir_part)
+    };
+    let mut out = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for ent in rd.flatten() {
+            let name = ent.file_name().to_string_lossy().to_string();
+            if glob_match(file_part, &name) {
+                out.push(ent.path());
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+fn parse_line(line: &str) -> Option<(String, String)> {
+    let t = line.trim();
+    if t.is_empty() || t.starts_with('#') {
+        return None;
+    }
+    // key [=] value
+    let mut key_end = 0usize;
+    for (i, c) in t.char_indices() {
+        if c.is_whitespace() || c == '=' {
+            key_end = i;
+            break;
+        }
+        key_end = i + c.len_utf8();
+    }
+    if key_end == 0 {
+        return None;
+    }
+    let key = t[..key_end].to_lowercase();
+    let mut rest = &t[key_end..];
+    rest = rest.trim_start();
+    if let Some(r) = rest.strip_prefix('=') {
+        rest = r.trim_start();
+    }
+    Some((key, rest.trim().to_string()))
+}
+
+fn parse_file(
+    path: &Path,
+    depth: usize,
+    seen: &mut Vec<PathBuf>,
+    out: &mut Vec<Host>,
+    explicit: bool,
+) {
+    let rp = match fs::canonicalize(path) {
+        Ok(p) => p,
+        Err(_) => path.to_path_buf(),
+    };
+    if seen.iter().any(|p| p == &rp) {
+        return;
+    }
+    seen.push(rp);
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(_) => return,
+    };
+
+    let mut current: Vec<usize> = Vec::new();
+    let mut in_match = false;
+    let mut assigned: Vec<(usize, &'static str)> = Vec::new();
+
+    for raw in text.lines() {
+        let (key, args) = match parse_line(raw) {
+            Some(kv) => kv,
+            None => continue,
+        };
+        match key.as_str() {
+            "host" => {
+                in_match = false;
+                current.clear();
+                for alias in args.split_whitespace() {
+                    if alias.is_empty() || alias.starts_with('!') || alias.contains('*') || alias.contains('?') {
+                        continue;
+                    }
+                    if out.iter().any(|h| h.alias == alias) {
+                        continue;
+                    }
+                    let idx = out.len();
+                    out.push(Host {
+                        alias: alias.to_string(),
+                        hostname: alias.to_string(),
+                        user: String::new(),
+                        port: DEFAULT_PORT.to_string(),
+                    });
+                    current.push(idx);
+                }
+            }
+            "match" => {
+                in_match = true;
+                current.clear();
+            }
+            "include" => {
+                if depth >= MAX_INCLUDE_DEPTH {
+                    continue;
+                }
+                let base = if explicit {
+                    path.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
+                } else {
+                    ssh_dir()
+                };
+                for pat in args.split_whitespace() {
+                    let p = expand_tilde(pat);
+                    let full = if p.is_absolute() { p } else { base.join(p) };
+                    for fp in expand_glob(&full) {
+                        parse_file(&fp, depth + 1, seen, out, explicit);
+                    }
+                }
+            }
+            _ => {
+                if in_match || current.is_empty() {
+                    continue;
+                }
+                match key.as_str() {
+                    "hostname" => {
+                        if !args.is_empty() {
+                            for &idx in &current {
+                                if !assigned.iter().any(|(i, k)| *i == idx && *k == "hostname") {
+                                    out[idx].hostname = args.clone();
+                                    assigned.push((idx, "hostname"));
+                                }
+                            }
+                        }
+                    }
+                    "user" => {
+                        if !args.is_empty() {
+                            for &idx in &current {
+                                if !assigned.iter().any(|(i, k)| *i == idx && *k == "user") {
+                                    out[idx].user = args.clone();
+                                    assigned.push((idx, "user"));
+                                }
+                            }
+                        }
+                    }
+                    "port" => {
+                        if let Ok(port) = args.parse::<u16>() {
+                            if port > 0 {
+                                for &idx in &current {
+                                    if !assigned.iter().any(|(i, k)| *i == idx && *k == "port") {
+                                        out[idx].port = port.to_string();
+                                        assigned.push((idx, "port"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+pub fn load_hosts(path: Option<&Path>) -> Vec<Host> {
+    let explicit = path.is_some();
+    let p = match path {
+        Some(p) => p.to_path_buf(),
+        None => ssh_dir().join("config"),
+    };
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    parse_file(&p, 0, &mut seen, &mut out, explicit);
+    out
+}
+
+#[cfg(test)]
+pub fn parse_config_text(text: &str) -> Vec<Host> {
+    let mut out = Vec::new();
+    let mut current: Vec<usize> = Vec::new();
+    let mut in_match = false;
+    let mut assigned: Vec<(usize, &'static str)> = Vec::new();
+
+    for raw in text.lines() {
+        let (key, args) = match parse_line(raw) {
+            Some(kv) => kv,
+            None => continue,
+        };
+        match key.as_str() {
+            "host" => {
+                in_match = false;
+                current.clear();
+                for alias in args.split_whitespace() {
+                    if alias.is_empty() || alias.starts_with('!') || alias.contains('*') || alias.contains('?') {
+                        continue;
+                    }
+                    if out.iter().any(|h: &Host| h.alias == alias) {
+                        continue;
+                    }
+                    let idx = out.len();
+                    out.push(Host {
+                        alias: alias.to_string(),
+                        hostname: alias.to_string(),
+                        user: String::new(),
+                        port: DEFAULT_PORT.to_string(),
+                    });
+                    current.push(idx);
+                }
+            }
+            "match" => {
+                in_match = true;
+                current.clear();
+            }
+            "include" => {}
+            _ => {
+                if in_match || current.is_empty() {
+                    continue;
+                }
+                match key.as_str() {
+                    "hostname" => {
+                        if !args.is_empty() {
+                            for &idx in &current {
+                                if !assigned.iter().any(|(i, k)| *i == idx && *k == "hostname") {
+                                    out[idx].hostname = args.clone();
+                                    assigned.push((idx, "hostname"));
+                                }
+                            }
+                        }
+                    }
+                    "user" => {
+                        if !args.is_empty() {
+                            for &idx in &current {
+                                if !assigned.iter().any(|(i, k)| *i == idx && *k == "user") {
+                                    out[idx].user = args.clone();
+                                    assigned.push((idx, "user"));
+                                }
+                            }
+                        }
+                    }
+                    "port" => {
+                        if let Ok(port) = args.parse::<u16>() {
+                            if port > 0 {
+                                for &idx in &current {
+                                    if !assigned.iter().any(|(i, k)| *i == idx && *k == "port") {
+                                        out[idx].port = port.to_string();
+                                        assigned.push((idx, "port"));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn sorted_hosts(hosts: Vec<Host>, recent: &[String]) -> Vec<Host> {
+    let mut idx: Vec<(String, usize)> = Vec::new();
+    for (i, a) in recent.iter().enumerate() {
+        if !idx.iter().any(|(x, _)| x == a) {
+            idx.push((a.clone(), i));
+        }
+    }
+    let mut first: Vec<(usize, Host)> = Vec::new();
+    let mut rest: Vec<Host> = Vec::new();
+    for h in hosts {
+        if let Some((_, i)) = idx.iter().find(|(a, _)| a == &h.alias) {
+            first.push((*i, h));
+        } else {
+            rest.push(h);
+        }
+    }
+    first.sort_by_key(|(i, _)| *i);
+    let mut out: Vec<Host> = first.into_iter().map(|(_, h)| h).collect();
+    rest.sort_by(|a, b| a.alias.cmp(&b.alias));
+    out.extend(rest);
+    out
+}
+
+fn recent_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("recent_hosts.json")
+}
+
+fn json_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn parse_json_strings(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0usize;
+    let n = chars.len();
+    let mut out = Vec::new();
+    while i < n && chars[i] != '[' {
+        i += 1;
+    }
+    if i >= n {
+        return out;
+    }
+    i += 1;
+    loop {
+        while i < n && (chars[i].is_whitespace() || chars[i] == ',') {
+            i += 1;
+        }
+        if i >= n || chars[i] == ']' {
+            break;
+        }
+        if chars[i] != '"' {
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let mut s = String::new();
+        while i < n {
+            let c = chars[i];
+            if c == '"' {
+                i += 1;
+                break;
+            }
+            if c == '\\' && i + 1 < n {
+                i += 1;
+                let e = chars[i];
+                match e {
+                    '"' => s.push('"'),
+                    '\\' => s.push('\\'),
+                    '/' => s.push('/'),
+                    'n' => s.push('\n'),
+                    'r' => s.push('\r'),
+                    't' => s.push('\t'),
+                    'b' => s.push('\u{0008}'),
+                    'f' => s.push('\u{000c}'),
+                    'u' => {
+                        let mut v = 0u32;
+                        let mut k = 0;
+                        while k < 4 && i + 1 < n {
+                            i += 1;
+                            if let Some(d) = chars[i].to_digit(16) {
+                                v = v * 16 + d;
+                            }
+                            k += 1;
+                        }
+                        if let Some(ch) = char::from_u32(v) {
+                            s.push(ch);
+                        }
+                    }
+                    other => s.push(other),
+                }
+                i += 1;
+            } else {
+                s.push(c);
+                i += 1;
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+pub fn recent_aliases(data_dir: &Path) -> Vec<String> {
+    let p = recent_path(data_dir);
+    let text = match fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(_) => return Vec::new(),
+    };
+    let mut v = parse_json_strings(&text);
+    v.truncate(MAX_RECENT);
+    v
+}
+
+pub fn remember(data_dir: &Path, alias: &str) {
+    if alias.is_empty() {
+        return;
+    }
+    let mut items = recent_aliases(data_dir);
+    items.retain(|a| a != alias);
+    items.insert(0, alias.to_string());
+    items.truncate(MAX_RECENT);
+    let mut json = String::from("[");
+    for (i, a) in items.iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push('"');
+        json.push_str(&json_escape(a));
+        json.push('"');
+    }
+    json.push(']');
+    let p = recent_path(data_dir);
+    if let Some(d) = p.parent() {
+        let _ = fs::create_dir_all(d);
+    }
+    let tmp = p.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, json).is_ok() {
+        let _ = fs::rename(&tmp, &p);
+    }
+}
+
+fn valid_alias(alias: &str) -> bool {
+    if alias.is_empty() || alias.len() > 120 {
+        return false;
+    }
+    alias.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | ':' | '-'))
+}
+
+pub fn ssh_command(base: &str, alias: &str) -> Option<String> {
+    if !valid_alias(alias) {
+        return None;
+    }
+    let mut parts: Vec<&str> = base.split_whitespace().collect();
+    if parts.is_empty() {
+        parts.push("ssh");
+    }
+    let mut out = parts.join(" ");
+    out.push(' ');
+    out.push_str(alias);
+    Some(out)
+}
+
+pub fn matches(host: &Host, query: &str) -> bool {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return true;
+    }
+    host.alias.to_lowercase().contains(&q)
+        || host.hostname.to_lowercase().contains(&q)
+        || host.user.to_lowercase().contains(&q)
+}
+
+// ---------------------------------------------------------------------------
+// Picker card
+// ---------------------------------------------------------------------------
+
+type PickCb = Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>;
+type ClosedCb = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+
+pub struct SshPick {
+    root: GtkBox,
+    entry: Entry,
+    list: GtkBox,
+    scroll: ScrolledWindow,
+    open: RefCell<bool>,
+    accent: RefCell<String>,
+    css: gtk4::CssProvider,
+    hosts: RefCell<Vec<Host>>,
+    visible: RefCell<Vec<Host>>,
+    selected: RefCell<Option<usize>>,
+    row_widgets: RefCell<Vec<gtk4::Widget>>,
+    pick_cb: PickCb,
+    closed_cb: ClosedCb,
+}
+
+fn css_text(accent: &str) -> String {
+    format!(
+        ".vssh-card {{ background-color: rgba(8,11,20,0.92); border-radius: 16px; border: 1px solid rgba(255,255,255,0.10); padding: 14px 16px; }}\n\
+         .vssh-title {{ color: {}; font-size: 8.5pt; letter-spacing: 2px; }}\n\
+         .vssh-entry {{ background-color: transparent; border: none; border-bottom: 1px solid alpha(currentColor, 0.18); box-shadow: none; outline: none; }}\n\
+         .vssh-entry:focus {{ background-color: transparent; border: none; border-bottom: 1px solid alpha(currentColor, 0.18); box-shadow: none; }}\n\
+         .vssh-entry selection {{ background-color: alpha({}, 0.35); color: inherit; }}\n\
+         .vssh-row {{ background-color: transparent; border-radius: 8px; padding: 6px 8px; }}\n\
+         .vssh-row-sel {{ background-color: alpha(currentColor, 0.10); }}\n\
+         .vssh-sub {{ opacity: 0.60; }}\n\
+         .vssh-hint {{ opacity: 0.60; font-size: 9pt; }}\n\
+         .vssh-empty {{ opacity: 0.60; }}\n",
+        accent, accent
+    )
+}
+
+impl SshPick {
+    pub fn new() -> Rc<SshPick> {
+        let root = GtkBox::new(Orientation::Vertical, 8);
+        root.add_css_class("vssh-card");
+        root.set_size_request(520, -1);
+        root.set_halign(Align::Center);
+        root.set_valign(Align::Start);
+        root.set_margin_top(72);
+        root.set_visible(false);
+
+        let title = Label::new(Some("SSH"));
+        title.add_css_class("vssh-title");
+        title.set_xalign(0.0);
+        root.append(&title);
+
+        let entry = Entry::new();
+        entry.set_placeholder_text(Some("Type a host, then Enter"));
+        entry.set_hexpand(true);
+        entry.set_has_frame(false);
+        entry.add_css_class("vssh-entry");
+        root.append(&entry);
+
+        let scroll = ScrolledWindow::new();
+        scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+        scroll.set_max_content_height(440);
+        scroll.set_propagate_natural_height(true);
+        scroll.set_vexpand(false);
+
+        let list = GtkBox::new(Orientation::Vertical, 2);
+        list.add_css_class("vssh-list");
+        scroll.set_child(Some(&list));
+        root.append(&scroll);
+
+        let hint = Label::new(Some(
+            "\u{2191} \u{2193} choose  \u{00b7}  \u{23ce} open in a new tab  \u{00b7}  esc close",
+        ));
+        hint.add_css_class("vssh-hint");
+        hint.set_xalign(0.0);
+        hint.set_ellipsize(pango::EllipsizeMode::End);
+        root.append(&hint);
+
+        let css = gtk4::CssProvider::new();
+        css.load_from_string(&css_text("#7fe0c0"));
+        if let Some(display) = gtk4::gdk::Display::default() {
+            gtk4::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+        }
+
+        let ov = Rc::new(SshPick {
+            root,
+            entry: entry.clone(),
+            list,
+            scroll,
+            open: RefCell::new(false),
+            accent: RefCell::new("#7fe0c0".to_string()),
+            css,
+            hosts: RefCell::new(Vec::new()),
+            visible: RefCell::new(Vec::new()),
+            selected: RefCell::new(None),
+            row_widgets: RefCell::new(Vec::new()),
+            pick_cb: Rc::new(RefCell::new(None)),
+            closed_cb: Rc::new(RefCell::new(None)),
+        });
+
+        {
+            let ov_c = ov.clone();
+            entry.connect_changed(move |e| {
+                let text = e.text().to_string();
+                ov_c.rebuild(&text);
+            });
+        }
+
+        {
+            let ov_c = ov.clone();
+            let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+                if keyval == gtk4::gdk::Key::Escape {
+                    ov_c.close();
+                    return glib::Propagation::Stop;
+                }
+                if keyval == gtk4::gdk::Key::Down
+                    || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                        && keyval == gtk4::gdk::Key::n)
+                {
+                    ov_c.move_selection(1);
+                    return glib::Propagation::Stop;
+                }
+                if keyval == gtk4::gdk::Key::Up
+                    || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                        && keyval == gtk4::gdk::Key::p)
+                {
+                    ov_c.move_selection(-1);
+                    return glib::Propagation::Stop;
+                }
+                if keyval == gtk4::gdk::Key::Return || keyval == gtk4::gdk::Key::KP_Enter {
+                    ov_c.activate_selected();
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            entry.add_controller(key_ctl);
+        }
+
+        ov
+    }
+
+    pub fn widget(&self) -> gtk4::Widget {
+        self.root.clone().upcast()
+    }
+
+    pub fn set_accent(&self, hex: &str) {
+        *self.accent.borrow_mut() = hex.to_string();
+        self.css.load_from_string(&css_text(hex));
+    }
+
+    pub fn is_open(&self) -> bool {
+        *self.open.borrow()
+    }
+
+    pub fn open(&self, hosts: Vec<Host>) {
+        *self.hosts.borrow_mut() = hosts;
+        *self.open.borrow_mut() = true;
+        self.root.set_visible(true);
+        if !self.entry.text().is_empty() {
+            self.entry.set_text("");
+        }
+        self.rebuild("");
+        self.entry.grab_focus();
+    }
+
+    pub fn close(&self) {
+        if !*self.open.borrow() {
+            return;
+        }
+        *self.open.borrow_mut() = false;
+        self.root.set_visible(false);
+        if !self.entry.text().is_empty() {
+            self.entry.set_text("");
+        }
+        let cb = self.closed_cb.borrow().clone();
+        if let Some(f) = cb {
+            f();
+        }
+    }
+
+    pub fn set_filter(&self, text: &str) {
+        if self.entry.text().as_str() != text {
+            self.entry.set_text(text);
+        } else {
+            self.rebuild(text);
+        }
+    }
+
+    pub fn move_selection(&self, delta: i32) {
+        let n = self.visible.borrow().len();
+        if n == 0 {
+            *self.selected.borrow_mut() = None;
+            return;
+        }
+        let cur = *self.selected.borrow();
+        let next = match cur {
+            None => {
+                if delta >= 0 {
+                    0usize
+                } else {
+                    n - 1
+                }
+            }
+            Some(i) => {
+                let j = i as i32 + delta;
+                if j < 0 {
+                    0
+                } else if j >= n as i32 {
+                    n - 1
+                } else {
+                    j as usize
+                }
+            }
+        };
+        *self.selected.borrow_mut() = Some(next);
+        self.apply_selection();
+    }
+
+    pub fn selected_alias(&self) -> Option<String> {
+        let sel = *self.selected.borrow();
+        let vis = self.visible.borrow();
+        sel.and_then(|i| vis.get(i).map(|h| h.alias.clone()))
+    }
+
+    pub fn activate_selected(&self) -> bool {
+        let alias = if let Some(a) = self.selected_alias() {
+            a
+        } else {
+            let text = self.entry.text().to_string();
+            let t = text.trim();
+            if t.is_empty() || !valid_alias(t) {
+                return false;
+            }
+            t.to_string()
+        };
+        let cb = self.pick_cb.borrow().clone();
+        if let Some(f) = cb {
+            f(&alias);
+        }
+        self.close();
+        true
+    }
+
+    pub fn connect_pick<F: Fn(&str) + 'static>(&self, f: F) {
+        *self.pick_cb.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn connect_closed<F: Fn() + 'static>(&self, f: F) {
+        *self.closed_cb.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn dump(&self) -> String {
+        let open = *self.open.borrow();
+        let rows = self.visible.borrow().len();
+        let sel = self.selected_alias().unwrap_or_else(|| "-".to_string());
+        let filter = self.entry.text().to_string().replace('"', "\\\"");
+        format!(
+            "SSH open={} rows={} sel={} filter=\"{}\"",
+            open, rows, sel, filter
+        )
+    }
+
+    fn rebuild(&self, query: &str) {
+        while let Some(child) = self.list.first_child() {
+            self.list.remove(&child);
+        }
+        self.row_widgets.borrow_mut().clear();
+        *self.selected.borrow_mut() = None;
+
+        let hosts = self.hosts.borrow();
+        let filtered: Vec<Host> = hosts
+            .iter()
+            .filter(|h| matches(h, query))
+            .cloned()
+            .collect();
+        let empty_hosts = hosts.is_empty();
+        drop(hosts);
+        *self.visible.borrow_mut() = filtered;
+
+        if empty_hosts {
+            let lbl = Label::new(Some("No hosts in ~/.ssh/config"));
+            lbl.add_css_class("vssh-empty");
+            lbl.set_xalign(0.0);
+            lbl.set_margin_top(8);
+            lbl.set_margin_bottom(8);
+            self.list.append(&lbl);
+            return;
+        }
+
+        let vis = self.visible.borrow().clone();
+        if vis.is_empty() {
+            let lbl = Label::new(Some("No host matches."));
+            lbl.add_css_class("vssh-empty");
+            lbl.set_xalign(0.0);
+            lbl.set_margin_top(8);
+            lbl.set_margin_bottom(8);
+            self.list.append(&lbl);
+            return;
+        }
+
+        for host in vis.iter() {
+            let (row, widget) = self.make_row(host);
+            self.row_widgets.borrow_mut().push(widget);
+            self.list.append(&row);
+        }
+
+        *self.selected.borrow_mut() = Some(0);
+        self.apply_selection();
+    }
+
+    fn apply_selection(&self) {
+        let selected = *self.selected.borrow();
+        let widgets = self.row_widgets.borrow();
+        for (i, w) in widgets.iter().enumerate() {
+            if Some(i) == selected {
+                w.add_css_class("vssh-row-sel");
+            } else {
+                w.remove_css_class("vssh-row-sel");
+            }
+        }
+        if let Some(i) = selected {
+            if let Some(w) = widgets.get(i) {
+                self.scroll_to_row(w);
+            }
+        }
+    }
+
+    fn scroll_to_row(&self, row: &gtk4::Widget) {
+        let adj = self.scroll.vadjustment();
+        let bounds = match row.compute_bounds(&self.list) {
+            Some(b) => b,
+            None => return,
+        };
+        let top = bounds.y() as f64;
+        let bottom = top + bounds.height() as f64;
+        let page = adj.page_size();
+        let value = adj.value();
+        if top < value {
+            adj.set_value(top);
+        } else if bottom > value + page {
+            adj.set_value(bottom - page);
+        }
+    }
+
+    fn make_row(&self, host: &Host) -> (Button, gtk4::Widget) {
+        let btn = Button::new();
+        btn.add_css_class("flat");
+        btn.add_css_class("vssh-row");
+        btn.set_hexpand(true);
+        btn.set_valign(Align::Center);
+
+        let content = GtkBox::new(Orientation::Horizontal, 10);
+        content.set_hexpand(true);
+
+        let alias_lbl = Label::new(Some(&host.alias));
+        alias_lbl.add_css_class("vssh-alias");
+        alias_lbl.set_xalign(0.0);
+        content.append(&alias_lbl);
+
+        let mut sub = String::new();
+        if !host.user.is_empty() {
+            sub.push_str(&host.user);
+            sub.push('@');
+        }
+        if !host.hostname.is_empty() {
+            sub.push_str(&host.hostname);
+        }
+        if !host.port.is_empty() && host.port != DEFAULT_PORT {
+            sub.push(':');
+            sub.push_str(&host.port);
+        }
+        if !sub.is_empty() {
+            let sub_lbl = Label::new(Some(&sub));
+            sub_lbl.add_css_class("vssh-sub");
+            sub_lbl.set_xalign(0.0);
+            sub_lbl.set_ellipsize(pango::EllipsizeMode::End);
+            content.append(&sub_lbl);
+        }
+
+        btn.set_child(Some(&content));
+
+        let alias = host.alias.clone();
+        let pick_cb = self.pick_cb.clone();
+        let closed_cb = self.closed_cb.clone();
+        let root = self.root.clone();
+        btn.connect_clicked(move |_| {
+            let cb = pick_cb.borrow().clone();
+            if let Some(f) = cb {
+                f(&alias);
+            }
+            root.set_visible(false);
+            let c = closed_cb.borrow().clone();
+            if let Some(g) = c {
+                g();
+            }
+        });
+
+        let widget: gtk4::Widget = btn.clone().upcast();
+        (btn, widget)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_basic_and_wildcard() {
+        let text = "\
+# comment
+Host pi4
+    HostName 192.0.2.10
+    User pi
+    Port 2222
+
+Host box
+    HostName=box.local
+    User=alice
+
+Host *.example.com
+    User nobody
+";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].alias, "pi4");
+        assert_eq!(hosts[0].hostname, "192.0.2.10");
+        assert_eq!(hosts[0].user, "pi");
+        assert_eq!(hosts[0].port, "2222");
+        assert_eq!(hosts[1].alias, "box");
+        assert_eq!(hosts[1].hostname, "box.local");
+        assert_eq!(hosts[1].user, "alice");
+        assert_eq!(hosts[1].port, "22");
+    }
+
+    #[test]
+    fn parse_two_aliases_on_one_line() {
+        let text = "Host a b\n    HostName shared\n";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].alias, "a");
+        assert_eq!(hosts[1].alias, "b");
+        assert_eq!(hosts[0].hostname, "shared");
+        assert_eq!(hosts[1].hostname, "shared");
+    }
+
+    #[test]
+    fn parse_case_insensitive_keys() {
+        let text = "HOST pi\n    hostname 1.2.3.4\n    USER bob\n    port 2200\n";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].hostname, "1.2.3.4");
+        assert_eq!(hosts[0].user, "bob");
+        assert_eq!(hosts[0].port, "2200");
+    }
+
+    #[test]
+    fn parse_equals_separator() {
+        let text = "Host pi\n    HostName=1.2.3.4\n    User=pi\n    Port=22\n";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].hostname, "1.2.3.4");
+        assert_eq!(hosts[0].user, "pi");
+        assert_eq!(hosts[0].port, "22");
+    }
+
+    #[test]
+    fn parse_comments_and_blank_lines() {
+        let text = "\n# top\n\nHost pi\n# inside\n    HostName 1.2.3.4\n\n";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].hostname, "1.2.3.4");
+    }
+
+    #[test]
+    fn sorted_hosts_recent_first_then_alpha() {
+        let hosts = vec![
+            Host { alias: "zeta".into(), hostname: "zeta".into(), user: "".into(), port: "22".into() },
+            Host { alias: "alpha".into(), hostname: "alpha".into(), user: "".into(), port: "22".into() },
+            Host { alias: "pi4".into(), hostname: "pi4".into(), user: "".into(), port: "22".into() },
+            Host { alias: "box".into(), hostname: "box".into(), user: "".into(), port: "22".into() },
+        ];
+        let recent = vec!["pi4".to_string(), "box".to_string()];
+        let out = sorted_hosts(hosts, &recent);
+        let names: Vec<&str> = out.iter().map(|h| h.alias.as_str()).collect();
+        assert_eq!(names, vec!["pi4", "box", "alpha", "zeta"]);
+    }
+
+    #[test]
+    fn ssh_command_validation() {
+        assert_eq!(ssh_command("ssh", "bad host"), None);
+        assert_eq!(ssh_command("ssh", "pi@box"), Some("ssh pi@box".to_string()));
+        assert_eq!(ssh_command("", "pi4"), Some("ssh pi4".to_string()));
+        assert_eq!(ssh_command("ssh -p 2222", "pi4"), Some("ssh -p 2222 pi4".to_string()));
+        assert_eq!(ssh_command("ssh", ""), None);
+        assert_eq!(ssh_command("ssh", "a".repeat(121).as_str()), None);
+    }
+
+    #[test]
+    fn remember_and_recent_in_temp_dir() {
+        let dir = std::env::temp_dir().join(format!("vaanam-ssh-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..25 {
+            remember(&dir, &format!("host{}", i));
+        }
+        remember(&dir, "host5");
+        let rec = recent_aliases(&dir);
+        assert_eq!(rec.len(), 20);
+        assert_eq!(rec[0], "host5");
+        assert_eq!(rec.iter().filter(|a| *a == "host5").count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn matches_case_insensitive() {
+        let h = Host {
+            alias: "Pi4".into(),
+            hostname: "192.0.2.10".into(),
+            user: "pi".into(),
+            port: "22".into(),
+        };
+        assert!(matches(&h, "pi4"));
+        assert!(matches(&h, "192.0"));
+        assert!(matches(&h, "PI"));
+        assert!(!matches(&h, "zzz"));
+    }
+}

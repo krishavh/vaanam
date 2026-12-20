@@ -1,0 +1,1138 @@
+//! Grey type-ahead text after the cursor (port of the type-ahead part of
+//! vaanam/ghost.py). No plain-English, no AI, no status texts.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{pango, Label};
+use vte4::prelude::*;
+
+use crate::nl;
+use crate::suggest::SuggestEngine;
+
+const PROMPT_CHARS: &[char] = &[
+    '$', '#', '%', '>', '\u{276f}', '\u{279c}', '\u{00bb}', '\u{03bb}',
+];
+
+const LOCAL_SHELLS: &[&str] = &["bash", "zsh", "sh", "dash", "ksh"];
+const REMOTE_SHELLS: &[&str] = &["ssh", "mosh", "mosh-client"];
+
+const ELLIPSIS: char = '\u{2026}';
+const CTRL_RET: &str = "\u{2303}\u{23ce}";
+const RET: &str = "\u{23ce}";
+
+fn has_control(s: &str) -> bool {
+    s.chars().any(|c| (c as u32) < 32 || (c as u32) == 127)
+}
+
+/// Escape a row text for diagnostics: cut to 120 characters, printable ASCII
+/// kept as is, everything else written as \u{XXXX}.
+fn escape_row_text(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars().take(120) {
+        let u = ch as u32;
+        if (0x20..=0x7E).contains(&u) {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("\\u{{{:04X}}}", u));
+        }
+    }
+    out
+}
+
+/// True for CJK / full-width / emoji characters (main ranges).
+fn is_wide(c: char) -> bool {
+    let u = c as u32;
+    if u < 0x1100 {
+        return false;
+    }
+    matches!(
+        u,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    )
+}
+
+/// Split a cursor row into (before, after) at `col` characters. Pads with
+/// spaces when the row is shorter than `col`. Rejects tabs, newlines and
+/// wide characters.
+fn split_row(text: &str, col: usize) -> Option<(String, String)> {
+    let mut t = text;
+    if let Some(s) = t.strip_suffix('\n') {
+        t = s;
+    }
+    if let Some(s) = t.strip_suffix('\r') {
+        t = s;
+    }
+    if t.contains('\n') || t.contains('\t') {
+        return None;
+    }
+    for ch in t.chars() {
+        if is_wide(ch) {
+            return None;
+        }
+    }
+    let chars: Vec<char> = t.chars().collect();
+    let mut before = String::new();
+    let mut after = String::new();
+    for (i, ch) in chars.iter().enumerate() {
+        if i < col {
+            before.push(*ch);
+        } else {
+            after.push(*ch);
+        }
+    }
+    if chars.len() < col {
+        for _ in chars.len()..col {
+            before.push(' ');
+        }
+    }
+    Some((before, after))
+}
+
+/// True when the row looks like a fresh prompt: nothing after the cursor,
+/// something before it, at most 200 chars, ending in a prompt character.
+fn prompt_ok(before: &str, after: &str) -> bool {
+    if !after.trim().is_empty() {
+        return false;
+    }
+    if before.trim().is_empty() {
+        return false;
+    }
+    if before.chars().count() > 200 {
+        return false;
+    }
+    let stripped = before.trim_end();
+    match stripped.chars().last() {
+        Some(c) => PROMPT_CHARS.contains(&c),
+        None => false,
+    }
+}
+
+/// Cut a suffix to `room` characters, using an ellipsis when it is longer.
+/// Returns None when there is no room (less than 2).
+fn typed_ahead_prompt(before: &str, after: &str, keys: &str) -> Option<String> {
+    if keys.is_empty() {
+        return None;
+    }
+    if !after.trim().is_empty() {
+        return None;
+    }
+    if !before.ends_with(keys) {
+        return None;
+    }
+    let cand = &before[..before.len() - keys.len()];
+    if prompt_ok(cand, "") {
+        Some(cand.to_string())
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn cut_suffix(suffix: &str, room: usize) -> Option<String> {
+    if room < 2 {
+        return None;
+    }
+    let chars: Vec<char> = suffix.chars().collect();
+    if chars.len() <= room {
+        return Some(suffix.to_string());
+    }
+    let mut out: String = chars[..room - 1].iter().collect();
+    out.push(ELLIPSIS);
+    Some(out)
+}
+
+/// Cut a list of (text, class) parts to `room` characters in total, using an
+/// ellipsis on the last visible part when it does not fit.
+fn cut_parts(parts: Vec<(String, &'static str)>, room: usize) -> Vec<(String, &'static str)> {
+    let total: usize = parts.iter().map(|(t, _)| t.chars().count()).sum();
+    if total <= room {
+        return parts;
+    }
+    let mut out: Vec<(String, &'static str)> = Vec::new();
+    let mut remaining = room;
+    for (text, cls) in parts {
+        if remaining == 0 {
+            break;
+        }
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() <= remaining {
+            out.push((text, cls));
+            remaining -= chars.len();
+        } else {
+            if remaining == 1 {
+                out.push((ELLIPSIS.to_string(), cls));
+            } else {
+                let mut s: String = chars[..remaining - 1].iter().collect();
+                s.push(ELLIPSIS);
+                out.push((s, cls));
+            }
+            break;
+        }
+    }
+    out
+}
+
+pub struct Ghost {
+    label: Label,
+    term: vte4::Terminal,
+    engine: Rc<RefCell<SuggestEngine>>,
+    pid: Rc<Cell<i32>>,
+    enabled: Cell<bool>,
+    require_focus: Cell<bool>,
+    fg: RefCell<String>,
+    accent: RefCell<String>,
+    router: nl::Router,
+    ans: RefCell<Option<nl::Answer>>,
+    ask: Cell<bool>,
+    intent: RefCell<Option<(String, String)>>,
+    last_line: RefCell<Option<String>>,
+    busy: Cell<bool>,
+    status: RefCell<String>,
+    fail: RefCell<Option<String>>,
+    intent_cb: RefCell<Option<Box<dyn Fn(&str, &str)>>>,
+    prompt: RefCell<Option<String>>,
+    remote: Cell<bool>,
+    last_fg_check: Cell<Option<std::time::Instant>>,
+    started_at: Cell<Option<std::time::Instant>>,
+    typed: RefCell<Option<String>>,
+    suffix: RefCell<Option<String>>,
+    dismissed: Cell<bool>,
+    last_markup: RefCell<Option<String>>,
+    last_ms: Cell<i32>,
+    last_mt: Cell<i32>,
+    last_attrs_key: RefCell<Option<String>>,
+    destroyed: Cell<bool>,
+    keyed: Cell<bool>,
+    why: RefCell<&'static str>,
+    last_fg: RefCell<String>,
+    cap_why: RefCell<&'static str>,
+    cap_row: RefCell<String>,
+    cap_tries: Cell<u32>,
+    last_before: RefCell<Option<String>>,
+    capture_retry_pending: Cell<bool>,
+    keys_before: RefCell<Option<String>>,
+}
+
+impl Ghost {
+    pub fn new(
+        term: &vte4::Terminal,
+        engine: Rc<RefCell<SuggestEngine>>,
+        pid: Rc<Cell<i32>>,
+    ) -> Rc<Ghost> {
+        let label = Label::new(None);
+        label.set_halign(gtk4::Align::Start);
+        label.set_valign(gtk4::Align::Start);
+        label.set_can_target(false);
+        label.set_visible(false);
+        label.set_use_markup(true);
+        label.set_xalign(0.0);
+        label.set_ellipsize(pango::EllipsizeMode::None);
+        label.add_css_class("vaanam-ghost");
+        Rc::new(Ghost {
+            label,
+            term: term.clone(),
+            engine,
+            pid,
+            enabled: Cell::new(true),
+            require_focus: Cell::new(true),
+            fg: RefCell::new("#e6e6e6".to_string()),
+            accent: RefCell::new("#7aa2f7".to_string()),
+            router: nl::Router::new(),
+            ans: RefCell::new(None),
+            ask: Cell::new(false),
+            intent: RefCell::new(None),
+            last_line: RefCell::new(None),
+            busy: Cell::new(false),
+            status: RefCell::new(String::new()),
+            fail: RefCell::new(None),
+            intent_cb: RefCell::new(None),
+            prompt: RefCell::new(None),
+            remote: Cell::new(false),
+            last_fg_check: Cell::new(None),
+            started_at: Cell::new(Some(std::time::Instant::now())),
+            typed: RefCell::new(None),
+            suffix: RefCell::new(None),
+            dismissed: Cell::new(false),
+            last_markup: RefCell::new(None),
+            last_ms: Cell::new(-1),
+            last_mt: Cell::new(-1),
+            last_attrs_key: RefCell::new(None),
+            destroyed: Cell::new(false),
+            keyed: Cell::new(false),
+            why: RefCell::new("no-prompt"),
+            last_fg: RefCell::new(String::new()),
+            cap_why: RefCell::new("not-tried"),
+            cap_row: RefCell::new(String::new()),
+            cap_tries: Cell::new(0),
+            last_before: RefCell::new(None),
+            capture_retry_pending: Cell::new(false),
+            keys_before: RefCell::new(Some(String::new())),
+        })
+    }
+
+    pub fn label(&self) -> &Label {
+        &self.label
+    }
+
+    #[allow(dead_code)]
+    pub fn set_enabled(&self, on: bool) {
+        self.enabled.set(on);
+        if !on {
+            self.hide();
+        }
+    }
+
+    pub fn set_require_focus(&self, on: bool) {
+        self.require_focus.set(on);
+    }
+
+    pub fn set_fg(&self, hex: &str) {
+        if !hex.is_empty() {
+            *self.fg.borrow_mut() = hex.to_string();
+            *self.last_markup.borrow_mut() = None;
+        }
+    }
+
+    pub fn set_accent(&self, hex: &str) {
+        if !hex.is_empty() {
+            *self.accent.borrow_mut() = hex.to_string();
+            *self.last_markup.borrow_mut() = None;
+        }
+    }
+
+    pub fn connect_intent<F: Fn(&str, &str) + 'static>(&self, f: F) {
+        *self.intent_cb.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn visible_suffix(&self) -> Option<String> {
+        if self.label.is_visible() {
+            self.suffix.borrow().clone()
+        } else {
+            None
+        }
+    }
+
+    /// True when the ghost label is visible and shows a plain-English part
+    /// (a command hint, a lookup hint, an intent hint, busy or fail text).
+    pub fn shows_plain_english(&self) -> bool {
+        if !self.label.is_visible() {
+            return false;
+        }
+        self.ans.borrow().is_some()
+            || self.ask.get()
+            || self.intent.borrow().is_some()
+            || self.busy.get()
+            || self.fail.borrow().is_some()
+    }
+
+    pub fn typed(&self) -> Option<String> {
+        self.typed.borrow().clone()
+    }
+
+    /// (kind, command, source) for the `nl?` script step.
+    pub fn nl_debug(&self) -> (String, String, String) {
+        if let Some(a) = self.ans.borrow().clone() {
+            return ("command".to_string(), a.command, a.source);
+        }
+        if let Some((name, _q)) = self.intent.borrow().clone() {
+            if name == "shortcuts" {
+                return ("intent".to_string(), String::new(), "rule-intent".to_string());
+            }
+        }
+        if self.ask.get() {
+            return ("lookup".to_string(), String::new(), String::new());
+        }
+        ("none".to_string(), String::new(), String::new())
+    }
+
+    pub fn note_typed(&self) {
+        self.keyed.set(true);
+        *self.keys_before.borrow_mut() = None;
+    }
+
+    pub fn note_text(&self, text: &str) {
+        if text.chars().any(|c| (c as u32) < 32 || (c as u32) == 127) {
+            self.note_edit();
+            return;
+        }
+        self.keyed.set(true);
+        let mut kb = self.keys_before.borrow_mut();
+        match kb.as_mut() {
+            Some(k) => k.push_str(text),
+            None => *kb = Some(text.to_string()),
+        }
+    }
+
+    pub fn note_edit(&self) {
+        self.keyed.set(true);
+        *self.keys_before.borrow_mut() = None;
+    }
+
+    pub fn debug_line(&self) -> String {
+        let why = *self.why.borrow();
+        let cap = *self.cap_why.borrow();
+        let fg = self.last_fg.borrow().clone();
+        let fg_s = if fg.is_empty() { "-".to_string() } else { fg };
+        let prompt = match self.prompt.borrow().clone() {
+            Some(p) => format!("\"{}\"", p),
+            None => "-".to_string(),
+        };
+        let cap_row = self.cap_row.borrow().clone();
+        format!(
+            "why={} cap={} tries={} fg={} prompt={} keyed={} {}",
+            why,
+            cap,
+            self.cap_tries.get(),
+            fg_s,
+            prompt,
+            self.keyed.get(),
+            cap_row
+        )
+    }
+
+    fn hide(&self) {
+        if self.label.is_visible() {
+            self.label.set_visible(false);
+        }
+    }
+
+    /// Feed text to the shell even when terminal input is disabled (scripted
+    /// runs lock input, and VTE drops feed_child while input is disabled).
+    fn feed(&self, text: &str) {
+        let disabled = !self.term.is_input_enabled();
+        if disabled {
+            self.term.set_input_enabled(true);
+        }
+        self.term.feed_child(text.as_bytes());
+        if disabled {
+            self.term.set_input_enabled(false);
+        }
+    }
+
+    fn row_parts(&self) -> Option<(String, String)> {
+        self.row_parts_diag().0.ok()
+    }
+
+    /// Returns (result, col, row, cols, raw row text). On failure the error
+    /// string names the step that failed: "cursor", "text-none" or "split".
+    fn row_parts_diag(&self) -> (Result<(String, String), &'static str>, i64, i64, i64, String) {
+        let (col, row) = self.term.cursor_position();
+        let cols = self.term.column_count();
+        if cols <= 0 || col < 0 || row < 0 {
+            return (Err("cursor"), col, row, cols, String::new());
+        }
+        let res = self
+            .term
+            .text_range_format(vte4::Format::Text, row, 0, row, cols);
+        let text = match res.0 {
+            Some(t) => t,
+            None => return (Err("text-none"), col, row, cols, String::new()),
+        };
+        let s = text.to_string();
+        match split_row(&s, col as usize) {
+            Some(p) => (Ok(p), col, row, cols, s),
+            None => (Err("split"), col, row, cols, s),
+        }
+    }
+
+    fn capture(&self) {
+        self.cap_tries.set(self.cap_tries.get() + 1);
+        if self.prompt.borrow().is_some() {
+            return;
+        }
+        if let Some(last) = self.last_fg_check.get() {
+            if last.elapsed() < Duration::from_millis(250) {
+                *self.cap_why.borrow_mut() = "fg-not-shell";
+                return;
+            }
+        }
+        let pid = self.pid.get();
+        let name = match crate::os::foreground_name(pid) {
+            Some(n) => n,
+            None => {
+                if crate::os::is_mac() {
+                    "bash".to_string()
+                } else {
+                    *self.last_fg.borrow_mut() = String::new();
+                    self.last_fg_check.set(Some(std::time::Instant::now()));
+                    *self.cap_why.borrow_mut() = "fg-not-shell";
+                    return;
+                }
+            }
+        };
+        let name = name.strip_prefix('-').unwrap_or(&name).to_string();
+        *self.last_fg.borrow_mut() = name.clone();
+        let remote = if LOCAL_SHELLS.contains(&name.as_str()) {
+            false
+        } else if REMOTE_SHELLS.contains(&name.as_str()) {
+            true
+        } else {
+            self.last_fg_check.set(Some(std::time::Instant::now()));
+            *self.cap_why.borrow_mut() = "fg-not-shell";
+            return;
+        };
+        self.last_fg_check.set(None);
+        self.remote.set(remote);
+
+        let (res, col, row, cols, raw) = self.row_parts_diag();
+        let esc = escape_row_text(&raw);
+        let mut cap_row = format!(
+            "col={} row={} cols={} text=\"{}\"",
+            col, row, cols, esc
+        );
+        let (before, after) = match res {
+            Ok(p) => p,
+            Err(step) => {
+                cap_row.push_str(&format!(" step={}", step));
+                *self.cap_row.borrow_mut() = cap_row;
+                *self.cap_why.borrow_mut() = "row-unreadable";
+                return;
+            }
+        };
+        *self.cap_row.borrow_mut() = cap_row;
+
+        let keyed = self.keyed.get();
+        if keyed {
+            if !remote {
+                let keys_opt = self.keys_before.borrow().clone();
+                if let Some(k) = keys_opt {
+                    if !k.is_empty() {
+                        if let Some(cand) = typed_ahead_prompt(&before, &after, &k) {
+                            *self.prompt.borrow_mut() = Some(cand);
+                            *self.cap_why.borrow_mut() = "ok-typed-ahead";
+                            return;
+                        }
+                    }
+                }
+            }
+            let same_as_last = self.last_before.borrow().as_deref() == Some(before.as_str());
+            let ok = !remote && prompt_ok(&before, &after) && same_as_last;
+            if ok {
+                *self.prompt.borrow_mut() = Some(before);
+                *self.cap_why.borrow_mut() = "ok";
+                return;
+            }
+            *self.last_before.borrow_mut() = Some(before);
+            *self.cap_why.borrow_mut() = "keyed-before-prompt";
+            return;
+        }
+
+        if !prompt_ok(&before, &after) {
+            *self.last_before.borrow_mut() = Some(before);
+            *self.cap_why.borrow_mut() = "prompt-not-ok";
+            return;
+        }
+        *self.prompt.borrow_mut() = Some(before);
+        *self.cap_why.borrow_mut() = "ok";
+    }
+
+    pub fn refresh(&self) {
+        if self.destroyed.get() || !self.enabled.get() {
+            *self.why.borrow_mut() = "disabled";
+            self.hide();
+            return;
+        }
+        if self.prompt.borrow().is_none() {
+            *self.why.borrow_mut() = "no-prompt";
+            self.hide();
+            return;
+        }
+        if self.require_focus.get() && !self.term.has_focus() {
+            *self.why.borrow_mut() = "no-focus";
+            self.hide();
+            return;
+        }
+        let (before, after) = match self.row_parts() {
+            Some(p) => p,
+            None => {
+                *self.typed.borrow_mut() = None;
+                *self.why.borrow_mut() = "row-unreadable";
+                self.hide();
+                return;
+            }
+        };
+        let prompt = match self.prompt.borrow().clone() {
+            Some(p) => p,
+            None => {
+                *self.why.borrow_mut() = "no-prompt";
+                self.hide();
+                return;
+            }
+        };
+        if !after.trim().is_empty() {
+            *self.typed.borrow_mut() = None;
+            *self.why.borrow_mut() = "text-after-cursor";
+            self.hide();
+            return;
+        }
+        let typed = match before.strip_prefix(&prompt) {
+            Some(t) => t.to_string(),
+            None => {
+                *self.typed.borrow_mut() = None;
+                *self.why.borrow_mut() = "prompt-changed";
+                self.hide();
+                return;
+            }
+        };
+        if typed.is_empty() {
+            *self.typed.borrow_mut() = Some(String::new());
+            *self.ans.borrow_mut() = None;
+            self.ask.set(false);
+            *self.intent.borrow_mut() = None;
+            *self.last_line.borrow_mut() = None;
+            *self.fail.borrow_mut() = None;
+            self.dismissed.set(false);
+            *self.why.borrow_mut() = "empty";
+            self.hide();
+            return;
+        }
+        let prev = self.typed.borrow().clone();
+        if prev.as_deref() != Some(typed.as_str()) {
+            self.dismissed.set(false);
+        }
+        *self.typed.borrow_mut() = Some(typed.clone());
+
+        let remote = self.remote.get();
+        let cwd = if remote {
+            None
+        } else {
+            crate::os::pid_cwd(self.pid.get())
+        };
+        let sug = {
+            let mut eng = self.engine.borrow_mut();
+            eng.suggest(&typed, cwd.as_deref(), remote)
+        };
+        let suffix = match sug {
+            Some(s) if !s.suffix.is_empty() => Some(s.suffix),
+            _ => None,
+        };
+        *self.suffix.borrow_mut() = suffix.clone();
+
+        self.update_plain(&typed);
+
+        if self.dismissed.get() {
+            *self.why.borrow_mut() = "dismissed";
+            self.hide();
+            return;
+        }
+        if suffix.is_none()
+            && self.ans.borrow().is_none()
+            && !self.ask.get()
+            && self.intent.borrow().is_none()
+            && !self.busy.get()
+            && self.fail.borrow().is_none()
+        {
+            *self.why.borrow_mut() = "no-suggestion";
+            self.hide();
+            return;
+        }
+        self.show();
+    }
+
+    fn update_plain(&self, typed: &str) {
+        if self.last_line.borrow().as_deref() == Some(typed) {
+            return;
+        }
+        *self.last_line.borrow_mut() = Some(typed.to_string());
+        *self.ans.borrow_mut() = None;
+        self.ask.set(false);
+        *self.intent.borrow_mut() = None;
+        *self.fail.borrow_mut() = None;
+
+        if let Some(q) = nl::shortcut_request(typed) {
+            *self.intent.borrow_mut() = Some(("shortcuts".to_string(), q));
+            return;
+        }
+
+        let looks = {
+            let eng = self.engine.borrow();
+            let f = |w: &str| eng.is_command(w);
+            self.router.looks_like_request(typed, Some(&f))
+        };
+        if !looks {
+            return;
+        }
+        match self.router.quick(typed) {
+            Some(a) => {
+                *self.ans.borrow_mut() = Some(a);
+            }
+            None => {
+                self.ask.set(true);
+            }
+        }
+    }
+
+    fn build_parts(&self) -> Vec<(String, &'static str)> {
+        let mut parts: Vec<(String, &'static str)> = Vec::new();
+        if let Some(s) = self.suffix.borrow().clone() {
+            if !s.is_empty() {
+                parts.push((s, "g"));
+            }
+        }
+        if let Some(a) = self.ans.borrow().clone() {
+            parts.push((format!("   {}  {}", CTRL_RET, a.command), "a"));
+            if !a.note.is_empty() {
+                parts.push((format!(" ({})", a.note), "h"));
+            }
+        } else if self.ask.get() && self.fail.borrow().is_none() {
+            parts.push((format!("   {}  look it up", CTRL_RET), "h"));
+        }
+        if let Some((name, _q)) = self.intent.borrow().clone() {
+            if name == "shortcuts" {
+                parts.push((format!("   {}  show shortcuts", RET), "h"));
+            }
+        }
+        if self.busy.get() {
+            parts.push((format!("   {} {}", ELLIPSIS, self.status.borrow()), "a"));
+        }
+        if let Some(f) = self.fail.borrow().clone() {
+            parts.push((format!("   {}", f), "h"));
+        }
+        parts
+    }
+
+    fn markup_for(&self, parts: &[(String, &'static str)]) -> String {
+        let fg = self.fg.borrow().clone();
+        let accent = self.accent.borrow().clone();
+        let mut out = String::new();
+        for (text, cls) in parts {
+            let (color, alpha) = match *cls {
+                "g" => (fg.as_str(), 45),
+                "h" => (fg.as_str(), 30),
+                _ => (accent.as_str(), 85),
+            };
+            let esc = glib::markup_escape_text(text);
+            out.push_str(&format!(
+                "<span alpha=\"{}%\" foreground=\"{}\">{}</span>",
+                alpha, color, esc
+            ));
+        }
+        out
+    }
+
+    fn apply_font(&self) {
+        let desc = match self.term.font_desc() {
+            Some(d) => d,
+            None => return,
+        };
+        let mut fd = desc.clone();
+        let scale = self.term.font_scale();
+        let size = fd.size();
+        if size > 0 && scale != 1.0 {
+            fd.set_size(((size as f64) * scale).max(1.0) as i32);
+        }
+        let key = fd.to_string();
+        if self.last_attrs_key.borrow().as_deref() == Some(key.as_str()) {
+            return;
+        }
+        let attrs = pango::AttrList::new();
+        attrs.insert(pango::AttrFontDesc::new(&fd));
+        self.label.set_attributes(Some(&attrs));
+        *self.last_attrs_key.borrow_mut() = Some(key);
+    }
+
+    fn show(&self) {
+        if self.destroyed.get() || !self.enabled.get() {
+            *self.why.borrow_mut() = "disabled";
+            return;
+        }
+        let parts = self.build_parts();
+        if parts.is_empty() {
+            self.hide();
+            return;
+        }
+        let cw = self.term.char_width();
+        let ch = self.term.char_height();
+        if cw <= 0 || ch <= 0 {
+            *self.why.borrow_mut() = "no-room";
+            self.hide();
+            return;
+        }
+        let (col, row) = self.term.cursor_position();
+        let cols = self.term.column_count();
+        let rows = self.term.row_count();
+        let top = self
+            .term
+            .vadjustment()
+            .map(|a| a.value())
+            .unwrap_or(0.0) as i64;
+        let y_row = row - top;
+        if y_row < 0 || y_row >= rows {
+            *self.why.borrow_mut() = "no-room";
+            self.hide();
+            return;
+        }
+        let room = cols - col - 1;
+        if room < 2 {
+            *self.why.borrow_mut() = "no-room";
+            self.hide();
+            return;
+        }
+        let parts = cut_parts(parts, room as usize);
+        if parts.is_empty() {
+            *self.why.borrow_mut() = "no-room";
+            self.hide();
+            return;
+        }
+        let markup = self.markup_for(&parts);
+        if self.last_markup.borrow().as_deref() != Some(markup.as_str()) {
+            self.label.set_markup(&markup);
+            *self.last_markup.borrow_mut() = Some(markup);
+        }
+        self.apply_font();
+        let ms = (col * cw) as i32;
+        let mt = (y_row * ch) as i32;
+        if self.last_ms.get() != ms {
+            self.label.set_margin_start(ms);
+            self.last_ms.set(ms);
+        }
+        if self.last_mt.get() != mt {
+            self.label.set_margin_top(mt);
+            self.last_mt.set(mt);
+        }
+        if !self.label.is_visible() {
+            self.label.set_visible(true);
+        }
+        *self.why.borrow_mut() = "ok";
+    }
+
+    fn schedule_refresh(self: &Rc<Self>) {
+        if self.destroyed.get() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(14), move || {
+            if let Some(g) = weak.upgrade() {
+                g.refresh();
+            }
+        });
+    }
+
+    pub fn accept_all(self: &Rc<Self>) -> bool {
+        let suffix = match self.visible_suffix() {
+            Some(s) => s,
+            None => return false,
+        };
+        if suffix.is_empty() || has_control(&suffix) {
+            return false;
+        }
+        self.feed(&suffix);
+        self.hide();
+        self.schedule_refresh();
+        true
+    }
+
+    pub fn accept_word(self: &Rc<Self>) -> bool {
+        let suffix = match self.visible_suffix() {
+            Some(s) => s,
+            None => return false,
+        };
+        let word = {
+            let eng = self.engine.borrow();
+            eng.next_word(&suffix)
+        };
+        if word.is_empty() || has_control(&word) {
+            return false;
+        }
+        self.feed(&word);
+        self.schedule_refresh();
+        true
+    }
+
+    pub fn dismiss(&self) -> bool {
+        if !self.label.is_visible() {
+            return false;
+        }
+        self.dismissed.set(true);
+        self.hide();
+        true
+    }
+
+    pub fn ctrl_enter(self: &Rc<Self>) -> bool {
+        if let Some(a) = self.ans.borrow().clone() {
+            if !a.command.is_empty() {
+                self.feed("\x15");
+                self.feed(&a.command);
+                return true;
+            }
+        }
+        if self.ask.get() {
+            self.start_resolve();
+            return true;
+        }
+        false
+    }
+
+    pub fn enter_intent(self: &Rc<Self>) -> bool {
+        let pair = self.intent.borrow().clone();
+        if let Some((name, query)) = pair {
+            if name == "shortcuts" {
+                self.feed("\x15");
+                if let Some(cb) = self.intent_cb.borrow().as_ref() {
+                    cb(&name, &query);
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    fn start_resolve(self: &Rc<Self>) {
+        if self.busy.get() {
+            return;
+        }
+        let line = match self.typed.borrow().clone() {
+            Some(t) => t,
+            None => return,
+        };
+        if line.is_empty() {
+            return;
+        }
+        self.busy.set(true);
+        *self.status.borrow_mut() = "looking".to_string();
+        *self.fail.borrow_mut() = None;
+        self.show();
+
+        let (tx, rx) = std::sync::mpsc::channel::<Option<nl::Answer>>();
+        let line_c = line.clone();
+        let spawned = std::thread::Builder::new()
+            .name("vaanam-nl".to_string())
+            .spawn(move || {
+                let router = nl::Router::new();
+                let ans = router.resolve(&line_c);
+                let _ = tx.send(ans);
+            });
+        if spawned.is_err() {
+            self.busy.set(false);
+            *self.status.borrow_mut() = String::new();
+            *self.fail.borrow_mut() = Some("no command found".to_string());
+            self.arm_fail_clear();
+            self.show();
+            return;
+        }
+
+        let weak = Rc::downgrade(self);
+        let start = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(100), move || {
+            let g = match weak.upgrade() {
+                Some(g) => g,
+                None => return glib::ControlFlow::Break,
+            };
+            if g.destroyed.get() {
+                return glib::ControlFlow::Break;
+            }
+            match rx.try_recv() {
+                Ok(ans) => {
+                    g.finish_resolve(&line, ans);
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {
+                    if start.elapsed() > Duration::from_secs(12) {
+                        g.finish_resolve(&line, None);
+                        glib::ControlFlow::Break
+                    } else {
+                        glib::ControlFlow::Continue
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    g.finish_resolve(&line, None);
+                    glib::ControlFlow::Break
+                }
+            }
+        });
+    }
+
+    fn finish_resolve(self: &Rc<Self>, line: &str, ans: Option<nl::Answer>) {
+        self.busy.set(false);
+        *self.status.borrow_mut() = String::new();
+        let cur = self.typed.borrow().clone().unwrap_or_default();
+        if cur != line {
+            self.refresh();
+            return;
+        }
+        match ans {
+            Some(a) if !a.command.is_empty() => {
+                *self.ans.borrow_mut() = Some(a);
+                self.ask.set(false);
+                *self.fail.borrow_mut() = None;
+            }
+            _ => {
+                *self.fail.borrow_mut() = Some("no command found".to_string());
+                self.arm_fail_clear();
+            }
+        }
+        self.refresh();
+    }
+
+    fn arm_fail_clear(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_secs(2), move || {
+            if let Some(g) = weak.upgrade() {
+                if g.fail.borrow().is_some() {
+                    *g.fail.borrow_mut() = None;
+                    g.refresh();
+                }
+            }
+        });
+    }
+
+    pub fn note_enter(&self) {
+        let line = self.typed.borrow().clone().unwrap_or_default();
+        let line = line.trim().to_string();
+        if !line.is_empty() {
+            let remote = self.remote.get();
+            let cwd = if remote {
+                None
+            } else {
+                crate::os::pid_cwd(self.pid.get())
+            };
+            let mut eng = self.engine.borrow_mut();
+            eng.remember(&line, cwd.as_deref());
+        }
+        *self.prompt.borrow_mut() = None;
+        self.last_fg_check.set(None);
+        self.started_at.set(Some(std::time::Instant::now()));
+        self.keyed.set(false);
+        self.cap_tries.set(0);
+        *self.last_before.borrow_mut() = None;
+        *self.keys_before.borrow_mut() = Some(String::new());
+        *self.typed.borrow_mut() = None;
+        *self.suffix.borrow_mut() = None;
+        *self.ans.borrow_mut() = None;
+        self.ask.set(false);
+        *self.intent.borrow_mut() = None;
+        *self.last_line.borrow_mut() = None;
+        self.busy.set(false);
+        *self.status.borrow_mut() = String::new();
+        *self.fail.borrow_mut() = None;
+        self.dismissed.set(false);
+        self.hide();
+    }
+
+    /// Called by the terminal signal glue: capture the prompt on the first
+    /// change after start / Enter, then refresh.
+    pub fn on_change(self: &Rc<Self>) {
+        if self.destroyed.get() || !self.enabled.get() {
+            return;
+        }
+        if self.prompt.borrow().is_none() {
+            self.capture();
+        }
+        self.refresh();
+        if self.prompt.borrow().is_none() {
+            self.schedule_capture_retry();
+        }
+    }
+
+    fn schedule_capture_retry(self: &Rc<Self>) {
+        if self.capture_retry_pending.get() {
+            return;
+        }
+        self.capture_retry_pending.set(true);
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(Duration::from_millis(400), move || {
+            if let Some(g) = weak.upgrade() {
+                g.capture_retry_pending.set(false);
+                if g.destroyed.get() || !g.enabled.get() {
+                    return;
+                }
+                if g.prompt.borrow().is_none() {
+                    g.capture();
+                    g.refresh();
+                    if g.prompt.borrow().is_none() {
+                        let within = match g.started_at.get() {
+                            Some(t) => t.elapsed() <= Duration::from_secs(30),
+                            None => false,
+                        };
+                        if within {
+                            g.schedule_capture_retry();
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wide_ranges() {
+        assert!(!is_wide('a'));
+        assert!(!is_wide('$'));
+        assert!(is_wide('\u{1100}'));
+        assert!(is_wide('\u{65e5}'));
+        assert!(is_wide('\u{ac00}'));
+        assert!(is_wide('\u{ff21}'));
+        assert!(is_wide('\u{1f642}'));
+        assert!(!is_wide('\u{00e9}'));
+    }
+
+    #[test]
+    fn split_row_pads_and_rejects() {
+        let (b, a) = split_row("abc", 5).expect("split");
+        assert_eq!(b, "abc  ");
+        assert_eq!(a, "");
+        let (b, a) = split_row("abcdef", 3).expect("split");
+        assert_eq!(b, "abc");
+        assert_eq!(a, "def");
+        assert!(split_row("a\tb", 1).is_none());
+        assert!(split_row("a\nb", 1).is_none());
+        assert!(split_row("\u{65e5}x", 1).is_none());
+        let (b, a) = split_row("abc\n", 2).expect("split");
+        assert_eq!(b, "ab");
+        assert_eq!(a, "c");
+    }
+
+    #[test]
+    fn prompt_rules() {
+        assert!(prompt_ok("user@host:~$ ", ""));
+        assert!(prompt_ok("$ ", ""));
+        assert!(prompt_ok("lambda \u{03bb} ", ""));
+        assert!(!prompt_ok("$ ", "ls"));
+        assert!(!prompt_ok("", ""));
+        assert!(!prompt_ok("   ", ""));
+        assert!(!prompt_ok("user@host:~ ", ""));
+        let long = format!("{}$ ", "x".repeat(250));
+        assert!(!prompt_ok(&long, ""));
+    }
+
+    #[test]
+    fn typed_ahead_rules() {
+        assert_eq!(
+            typed_ahead_prompt("ecyou@home:~$ ec", "", "ec").as_deref(),
+            Some("ecyou@home:~$ ")
+        );
+        assert_eq!(
+            typed_ahead_prompt("<user>@<host> ~ % echo vaa", "", "echo vaa").as_deref(),
+            Some("<user>@<host> ~ % ")
+        );
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "ecx"), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", ""), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "x", "ec"), None);
+        assert_eq!(typed_ahead_prompt("ec", "", "ec"), None);
+    }
+
+    #[test]
+    fn cut_suffix_rules() {
+        assert_eq!(cut_suffix("status", 10).as_deref(), Some("status"));
+        assert_eq!(cut_suffix("abcdefgh", 5).as_deref(), Some("abcd\u{2026}"));
+        assert_eq!(cut_suffix("ab", 2).as_deref(), Some("ab"));
+        assert!(cut_suffix("abc", 1).is_none());
+        assert!(cut_suffix("abc", 0).is_none());
+    }
+}
