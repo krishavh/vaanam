@@ -46,6 +46,10 @@ SHORTCUTS = (
              "Ctrl+PageUp or Ctrl+Shift+Tab", "Cmd+Shift+[ or Ctrl+Shift+Tab", ""),
     Shortcut("goto-tab", "Tabs and panes", "Go to tab 1 to 9",
              "Alt+1..9", "Cmd+1..9 or Alt+1..9", ""),
+    Shortcut("cmd-prev", "Tabs and panes", "Jump to the command before",
+             "Ctrl+Shift+Up", "Cmd+Up", ""),
+    Shortcut("cmd-next", "Tabs and panes", "Jump to the next command",
+             "Ctrl+Shift+Down", "Cmd+Down", ""),
     Shortcut("new-window", "Tabs and panes", "New window",
              "", "Cmd+N", ""),
     Shortcut("ghost-accept", "Type-ahead and plain English",
@@ -53,9 +57,18 @@ SHORTCUTS = (
              "Tab or Right or End", "",
              "Tab goes to the shell when no suggestion shows."),
     Shortcut("ghost-word", "Type-ahead and plain English",
-             "Accept one word", "Ctrl+Right", "", ""),
+             "Accept one word", "Ctrl+Right", "Alt+Right or Ctrl+Right", ""),
     Shortcut("ghost-hide", "Type-ahead and plain English",
              "Hide the suggestion", "Esc", "", ""),
+    Shortcut("word-move", "Type-ahead and plain English",
+             "Move one word left or right", "", "Alt+Left or Alt+Right", ""),
+    Shortcut("line-move", "Type-ahead and plain English",
+             "Go to the start or end of the line", "", "Cmd+Left or Cmd+Right", ""),
+    Shortcut("word-delete", "Type-ahead and plain English",
+             "Delete the word before the cursor", "", "Alt+Backspace", ""),
+    Shortcut("line-delete", "Type-ahead and plain English",
+             "Delete to the start of the line", "", "Cmd+Backspace",
+             "Switch these keys off with \"mac_text_keys\": false."),
     Shortcut("plain-english", "Type-ahead and plain English",
              "Type a request in plain English", "", "",
              "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter takes it."),
@@ -65,6 +78,10 @@ SHORTCUTS = (
              "Nothing runs until you press Enter."),
     Shortcut("copy", "Copy, find, zoom", "Copy",
              "Ctrl+Shift+C", "Cmd+C or Ctrl+Shift+C", ""),
+    Shortcut("copy-output", "Copy, find, zoom", "Copy the last output",
+             "Ctrl+Shift+O", "Cmd+Shift+C", ""),
+    Shortcut("peek", "Copy, find, zoom", "Peek at the last path",
+             "Ctrl+Shift+I", "Cmd+Y", ""),
     Shortcut("paste", "Copy, find, zoom", "Paste",
              "Ctrl+Shift+V", "Cmd+V or Ctrl+Shift+V", ""),
     Shortcut("select-all", "Copy, find, zoom", "Select all",
@@ -81,6 +98,8 @@ SHORTCUTS = (
              "Ctrl+0", "Cmd+0 or Ctrl+0", ""),
     Shortcut("next-sky", "Look", "Next sky",
              "Ctrl+Shift+Y", "", ""),
+    Shortcut("starmap", "Look", "Star map: the day in commands",
+             "Ctrl+Shift+L", "Cmd+Shift+S", ""),
     Shortcut("toggle-hud", "Look", "Show or hide the side panel",
              "Ctrl+Shift+H", "", ""),
     Shortcut("zen", "Look", "Zen mode: only terminal and sky",
@@ -104,6 +123,8 @@ SHORTCUTS = (
              "", "Cmd+Q", ""),
 )
 
+_SHARED_KEYS = {frozenset(("ghost-word", "word-move"))}
+
 _MODS = ("Ctrl", "Shift", "Alt", "Cmd", "Super", "Meta")
 _MAC_MOD = {
     "Cmd": "\u2318",
@@ -121,6 +142,7 @@ _MAC_KEY = {
     "Space": "Space",
     "Enter": "\u21a9",
     "Click": "Click",
+    "Backspace": "\u232b",
 }
 _MAC_ORDER = ("Ctrl", "Alt", "Shift", "Cmd")
 
@@ -318,9 +340,12 @@ def check() -> list:
                 continue
             for alt in raw.split(" or "):
                 if alt in seen:
+                    other = seen[alt]
+                    if frozenset((sc.id, other)) in _SHARED_KEYS:
+                        continue
                     problems.append(
                         "duplicate key on " + ("macOS" if mac else "Linux") + ": "
-                        + alt + " in " + seen[alt] + " and " + sc.id)
+                        + alt + " in " + other + " and " + sc.id)
                 else:
                     seen[alt] = sc.id
     return problems

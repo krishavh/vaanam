@@ -1,0 +1,584 @@
+//! Small signs at the right edge of a prompt line: exit status and duration,
+//! plus a thin mark at the left edge over the output rows of the last command.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use gtk4::glib;
+use gtk4::prelude::*;
+use gtk4::{pango, Label};
+use vte4::prelude::*;
+
+const MAX_LABELS: usize = 40;
+const BADGE_SCALE: f64 = 0.78;
+const BADGE_ALPHA: f64 = 0.55;
+const FAIL_COLOR: &str = "#ff8f7a";
+const GREY_COLOR: &str = "#9a9a9a";
+const MARK_OK: &str = "vaanam-mark-ok";
+const MARK_BAD: &str = "vaanam-mark-bad";
+
+thread_local! {
+    static MARK_PROVIDER: RefCell<Option<gtk4::CssProvider>> = RefCell::new(None);
+    static MARK_ACCENT: RefCell<String> = RefCell::new(String::new());
+}
+
+/// One CSS provider for the whole process, holding the two mark classes.
+/// Reloaded only when the accent colour changes.
+fn mark_provider(display: &gtk4::gdk::Display, accent: &str) {
+    MARK_PROVIDER.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let p = gtk4::CssProvider::new();
+            gtk4::style_context_add_provider_for_display(
+                display,
+                &p,
+                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            *slot = Some(p);
+        }
+        let need = MARK_ACCENT.with(|a| a.borrow().as_str() != accent);
+        if need {
+            if let Some(p) = slot.as_ref() {
+                let css = format!(
+                    ".{} {{ background-color: {}; }}\n.{} {{ background-color: {}; }}",
+                    MARK_OK, accent, MARK_BAD, FAIL_COLOR
+                );
+                p.load_from_string(&css);
+            }
+            MARK_ACCENT.with(|a| *a.borrow_mut() = accent.to_string());
+        }
+    });
+}
+
+/// True for CJK / full-width / emoji characters (main ranges).
+fn is_wide(c: char) -> bool {
+    let u = c as u32;
+    if u < 0x1100 {
+        return false;
+    }
+    matches!(
+        u,
+        0x1100..=0x115F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F300..=0x1FAFF
+            | 0x20000..=0x3FFFD
+    )
+}
+
+/// Parse "#rrggbb" into 16-bit pango colour channels.
+fn hex_rgb16(s: &str) -> Option<(u16, u16, u16)> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()?;
+    Some((r as u16 * 257, g as u16 * 257, b as u16 * 257))
+}
+
+/// Display columns of a string, counting wide characters as two.
+fn display_cols(s: &str) -> i64 {
+    let mut n = 0i64;
+    for c in s.chars() {
+        n += if is_wide(c) { 2 } else { 1 };
+    }
+    n
+}
+
+/// Pure. Which badges are on the screen: input = (absolute row, text, kind),
+/// top = first visible absolute row, rows = visible rows, ch = row height in px.
+/// Output = (index, y in px) for those with top <= row < top + rows.
+pub fn visible(badges: &[(i64, String, u8)], top: f64, rows: i64, ch: i64) -> Vec<(usize, i32)> {
+    let top_row = top.floor() as i64;
+    let bottom = top_row + rows;
+    let mut out = Vec::new();
+    for (i, (row, _, _)) in badges.iter().enumerate() {
+        if *row >= top_row && *row < bottom {
+            let y = ((*row - top_row) as f64 * ch as f64).round() as i32;
+            out.push((i, y));
+        }
+    }
+    out
+}
+
+/// Pure. Room check: a badge of `chars` characters fits only when the text of
+/// the row ends at least 3 columns before it.
+pub fn fits(row_text_cols: i64, cols: i64, chars: i64) -> bool {
+    if chars <= 0 || cols <= 0 {
+        return false;
+    }
+    let used = row_text_cols.max(0);
+    used + chars + 3 <= cols
+}
+
+pub struct Badges {
+    fixed: gtk4::Fixed,
+    term: vte4::Terminal,
+    labels: RefCell<Vec<Label>>,
+    label_text: RefCell<Vec<Option<String>>>,
+    label_color: RefCell<Vec<Option<String>>>,
+    label_font: RefCell<Vec<Option<String>>>,
+    badges: RefCell<Vec<(i64, String, u8)>>,
+    mark: RefCell<Option<(i64, i64, bool)>>,
+    mark_box: gtk4::Box,
+    mark_class: RefCell<&'static str>,
+    fg: RefCell<String>,
+    accent: RefCell<String>,
+    enabled: Cell<bool>,
+    pending: Cell<bool>,
+    destroyed: Cell<bool>,
+    shown: Cell<usize>,
+    total: Cell<usize>,
+}
+
+impl Badges {
+    pub fn new(term: &vte4::Terminal) -> Rc<Self> {
+        let fixed = gtk4::Fixed::new();
+        fixed.set_can_target(false);
+        fixed.set_can_focus(false);
+        fixed.set_halign(gtk4::Align::Fill);
+        fixed.set_valign(gtk4::Align::Fill);
+
+        let mark_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        mark_box.set_size_request(2, 0);
+        mark_box.set_halign(gtk4::Align::Start);
+        mark_box.set_valign(gtk4::Align::Start);
+        mark_box.set_can_target(false);
+        mark_box.set_can_focus(false);
+        mark_box.set_visible(false);
+        // term.rs places the terminal, ghost and badges in one overlay with no
+        // left padding, so the mark cannot sit 8 px left of the text; keep it
+        // 2 px wide at 55 % opacity so the first letter shows through.
+        mark_box.set_opacity(0.55);
+
+        let display = term.display();
+        mark_provider(&display, "#7aa2f7");
+        mark_box.add_css_class(MARK_OK);
+        fixed.put(&mark_box, 0.0, 0.0);
+
+        let rc = Rc::new_cyclic(|_| Badges {
+            fixed,
+            term: term.clone(),
+            labels: RefCell::new(Vec::new()),
+            label_text: RefCell::new(Vec::new()),
+            label_color: RefCell::new(Vec::new()),
+            label_font: RefCell::new(Vec::new()),
+            badges: RefCell::new(Vec::new()),
+            mark: RefCell::new(None),
+            mark_box,
+            mark_class: RefCell::new(MARK_OK),
+            fg: RefCell::new("#e6e6e6".to_string()),
+            accent: RefCell::new("#7aa2f7".to_string()),
+            enabled: Cell::new(true),
+            pending: Cell::new(false),
+            destroyed: Cell::new(false),
+            shown: Cell::new(0),
+            total: Cell::new(0),
+        });
+
+        if let Some(adj) = term.vadjustment() {
+            let weak = Rc::downgrade(&rc);
+            adj.connect_value_changed(move |_| {
+                if let Some(b) = weak.upgrade() {
+                    b.schedule_place();
+                }
+            });
+        }
+
+        {
+            let weak = Rc::downgrade(&rc);
+            term.connect_notify_local(Some("columns"), move |_, _| {
+                if let Some(b) = weak.upgrade() {
+                    b.schedule_place();
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&rc);
+            term.connect_notify_local(Some("rows"), move |_, _| {
+                if let Some(b) = weak.upgrade() {
+                    b.schedule_place();
+                }
+            });
+        }
+
+        rc
+    }
+
+    pub fn widget(&self) -> &gtk4::Fixed {
+        &self.fixed
+    }
+
+    /// New data. `mark` = (first row, last row, failed) of the last output.
+    pub fn set(&self, badges: Vec<(i64, String, u8)>, mark: Option<(i64, i64, bool)>) {
+        if self.destroyed.get() {
+            return;
+        }
+        *self.badges.borrow_mut() = badges;
+        *self.mark.borrow_mut() = mark;
+        self.place();
+    }
+
+    pub fn set_colors(&self, fg: &str, accent: &str) {
+        if !fg.is_empty() {
+            *self.fg.borrow_mut() = fg.to_string();
+        }
+        if !accent.is_empty() {
+            *self.accent.borrow_mut() = accent.to_string();
+            let display = self.term.display();
+            mark_provider(&display, accent);
+        }
+        // Force re-application of label attributes and mark color.
+        for t in self.label_text.borrow_mut().iter_mut() {
+            *t = None;
+        }
+        for c in self.label_color.borrow_mut().iter_mut() {
+            *c = None;
+        }
+        self.place();
+    }
+
+    pub fn set_enabled(&self, on: bool) {
+        if self.enabled.get() == on {
+            return;
+        }
+        self.enabled.set(on);
+        if !on {
+            self.hide_all();
+        } else {
+            self.place();
+        }
+    }
+
+    fn hide_all(&self) {
+        for label in self.labels.borrow().iter() {
+            if label.is_visible() {
+                label.set_visible(false);
+            }
+        }
+        if self.mark_box.is_visible() {
+            self.mark_box.set_visible(false);
+        }
+        self.shown.set(0);
+    }
+
+    fn schedule_place(self: &Rc<Self>) {
+        if self.destroyed.get() || self.pending.get() {
+            return;
+        }
+        self.pending.set(true);
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            if let Some(b) = weak.upgrade() {
+                b.pending.set(false);
+                b.place();
+            }
+        });
+    }
+
+    fn scaled_font_desc(&self) -> Option<pango::FontDescription> {
+        let desc = self.term.font_desc()?;
+        let mut fd = desc.clone();
+        let scale = self.term.font_scale();
+        let size = fd.size();
+        if size > 0 {
+            let s = (size as f64) * scale * BADGE_SCALE;
+            fd.set_size(s.max(1.0) as i32);
+        }
+        Some(fd)
+    }
+
+    fn label_for(&self, idx: usize) -> Label {
+        let mut labels = self.labels.borrow_mut();
+        while labels.len() <= idx && labels.len() < MAX_LABELS {
+            let label = Label::new(None);
+            label.set_halign(gtk4::Align::Start);
+            label.set_valign(gtk4::Align::Start);
+            label.set_can_target(false);
+            label.set_can_focus(false);
+            label.set_visible(false);
+            label.set_opacity(BADGE_ALPHA);
+            label.set_ellipsize(pango::EllipsizeMode::None);
+            self.fixed.put(&label, 0.0, 0.0);
+            labels.push(label);
+            self.label_text.borrow_mut().push(None);
+            self.label_color.borrow_mut().push(None);
+            self.label_font.borrow_mut().push(None);
+        }
+        labels[idx].clone()
+    }
+
+    fn apply_label(&self, idx: usize, label: &Label, text: &str, color: &str, font_key: &str, fd: &pango::FontDescription) {
+        let need_text = self.label_text.borrow()[idx].as_deref() != Some(text);
+        let need_color = self.label_color.borrow()[idx].as_deref() != Some(color);
+        let need_font = self.label_font.borrow()[idx].as_deref() != Some(font_key);
+        if need_text {
+            label.set_text(text);
+            self.label_text.borrow_mut()[idx] = Some(text.to_string());
+        }
+        if need_color || need_font {
+            let attrs = pango::AttrList::new();
+            attrs.insert(pango::AttrFontDesc::new(fd));
+            if let Some((r, g, b)) = hex_rgb16(color) {
+                attrs.insert(pango::AttrColor::new_foreground(r, g, b));
+            }
+            label.set_attributes(Some(&attrs));
+            self.label_color.borrow_mut()[idx] = Some(color.to_string());
+            self.label_font.borrow_mut()[idx] = Some(font_key.to_string());
+        }
+    }
+
+    /// Put the labels in place. Called by set(), on scroll and on resize.
+    pub fn place(&self) {
+        if self.destroyed.get() {
+            return;
+        }
+        if !self.enabled.get() {
+            self.hide_all();
+            return;
+        }
+        let cw = self.term.char_width();
+        let ch = self.term.char_height();
+        if cw <= 0 || ch <= 0 {
+            self.hide_all();
+            return;
+        }
+        let cols = self.term.column_count() as i64;
+        let rows = self.term.row_count() as i64;
+        if cols <= 0 || rows <= 0 {
+            self.hide_all();
+            return;
+        }
+        let top = self.term.vadjustment().map(|a| a.value()).unwrap_or(0.0);
+        let top_row = top.floor() as i64;
+
+        let badges_snapshot: Vec<(i64, String, u8)> = self.badges.borrow().clone();
+        self.total.set(badges_snapshot.len());
+        let vis = visible(&badges_snapshot, top, rows, ch as i64);
+
+        let fd = match self.scaled_font_desc() {
+            Some(fd) => fd,
+            None => {
+                self.hide_all();
+                return;
+            }
+        };
+        let font_key = fd.to_string();
+        let fg = self.fg.borrow().clone();
+        let accent = self.accent.borrow().clone();
+
+        let mut used = 0usize;
+        for (idx, y) in vis {
+            if used >= MAX_LABELS {
+                break;
+            }
+            let (row, text, kind) = &badges_snapshot[idx];
+            let chars = text.chars().count() as i64;
+            if chars <= 0 {
+                continue;
+            }
+            // Read the row text to check room.
+            let row_text = self
+                .term
+                .text_range_format(vte4::Format::Text, *row, 0, *row, cols)
+                .0
+                .map(|s| s.to_string())
+                .unwrap_or_default();
+            let trimmed = row_text.trim_end();
+            let row_cols = display_cols(trimmed);
+            if !fits(row_cols, cols, chars) {
+                continue;
+            }
+            let color = if *kind == 1 { FAIL_COLOR } else { GREY_COLOR };
+            let label = self.label_for(used);
+            self.apply_label(used, &label, text, color, &font_key, &fd);
+            let (_, nat_w, _, _) = label.measure(gtk4::Orientation::Horizontal, -1);
+            let (_, nat_h, _, _) = label.measure(gtk4::Orientation::Vertical, -1);
+            let x = (cols as f64 * cw as f64 - nat_w as f64).max(0.0);
+            let y_off = ((ch as f64 - nat_h as f64) / 2.0).max(0.0);
+            self.fixed.move_(&label, x, y as f64 + y_off);
+            if !label.is_visible() {
+                label.set_visible(true);
+            }
+            used += 1;
+        }
+        self.shown.set(used);
+
+        // Hide unused labels.
+        {
+            let labels = self.labels.borrow();
+            for i in used..labels.len() {
+                if labels[i].is_visible() {
+                    labels[i].set_visible(false);
+                }
+            }
+        }
+
+        // Mark.
+        let mark_opt = *self.mark.borrow();
+        let mut desired: Option<&'static str> = None;
+        match mark_opt {
+            Some((first, last, failed)) => {
+                let vis_first = first.max(top_row);
+                let vis_last = last.min(top_row + rows - 1);
+                if vis_first <= vis_last {
+                    let y = ((vis_first - top_row) as f64 * ch as f64).round();
+                    let h = ((vis_last - vis_first + 1) as f64 * ch as f64).round();
+                    self.mark_box.set_size_request(2, h.max(1.0) as i32);
+                    self.fixed.move_(&self.mark_box, 0.0, y);
+                    if !self.mark_box.is_visible() {
+                        self.mark_box.set_visible(true);
+                    }
+                    desired = Some(if failed { MARK_BAD } else { MARK_OK });
+                } else if self.mark_box.is_visible() {
+                    self.mark_box.set_visible(false);
+                }
+            }
+            None => {
+                if self.mark_box.is_visible() {
+                    self.mark_box.set_visible(false);
+                }
+            }
+        }
+        if let Some(cls) = desired {
+            let mut cur = self.mark_class.borrow_mut();
+            if *cur != cls {
+                self.mark_box.remove_css_class(*cur);
+                self.mark_box.add_css_class(cls);
+                *cur = cls;
+            }
+        }
+        let _ = (fg, accent); // kept for state; colours are applied through the shared provider.
+    }
+
+    pub fn state_line(&self) -> String {
+        let total = self.total.get();
+        let shown = self.shown.get();
+        let badges = self.badges.borrow();
+        let mut texts: Vec<String> = Vec::new();
+        for (_, t, _) in badges.iter().take(shown) {
+            texts.push(t.clone());
+        }
+        let mark_s = match *self.mark.borrow() {
+            Some((a, b, f)) => format!("mark={}..{} failed={}", a, b, f),
+            None => "mark=none".to_string(),
+        };
+        format!(
+            "BADGES total={} shown={} [{}] {}",
+            total,
+            shown,
+            texts.join("|"),
+            mark_s
+        )
+    }
+}
+
+impl Drop for Badges {
+    fn drop(&mut self) {
+        self.destroyed.set(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn visible_basic() {
+        let b = vec![
+            (0, "a".to_string(), 0),
+            (5, "b".to_string(), 1),
+            (10, "c".to_string(), 2),
+        ];
+        let v = visible(&b, 0.0, 10, 20);
+        assert_eq!(v, vec![(0, 0), (1, 100)]);
+    }
+
+    #[test]
+    fn visible_scrolled() {
+        let b = vec![
+            (0, "a".to_string(), 0),
+            (5, "b".to_string(), 1),
+            (10, "c".to_string(), 2),
+        ];
+        let v = visible(&b, 5.0, 10, 20);
+        assert_eq!(v, vec![(1, 0), (2, 100)]);
+    }
+
+    #[test]
+    fn visible_empty() {
+        let b: Vec<(i64, String, u8)> = vec![];
+        assert!(visible(&b, 0.0, 10, 20).is_empty());
+    }
+
+    #[test]
+    fn visible_outside() {
+        let b = vec![(100, "x".to_string(), 0)];
+        assert!(visible(&b, 0.0, 10, 20).is_empty());
+    }
+
+    #[test]
+    fn visible_boundary() {
+        let b = vec![(10, "x".to_string(), 0)];
+        // rows = 10 shows rows 0..=9, so row 10 is the first row below the view.
+        assert!(visible(&b, 0.0, 10, 20).is_empty());
+        assert_eq!(visible(&b, 0.0, 11, 20), vec![(0, 200)]);
+        assert!(visible(&b, 0.0, 9, 20).is_empty());
+    }
+
+    #[test]
+    fn fits_basic() {
+        assert!(fits(0, 80, 10));
+        assert!(fits(60, 80, 10));
+        assert!(!fits(68, 80, 10));
+        assert!(fits(67, 80, 10));
+    }
+
+    #[test]
+    fn fits_edges() {
+        assert!(!fits(0, 0, 10));
+        assert!(!fits(0, 80, 0));
+        assert!(!fits(0, 80, -1));
+        assert!(fits(-5, 80, 10));
+        assert!(!fits(80, 80, 1));
+    }
+
+    #[test]
+    fn fits_exact() {
+        assert!(fits(10, 23, 10));
+        assert!(!fits(10, 22, 10));
+    }
+
+    #[test]
+    fn display_cols_ascii() {
+        assert_eq!(display_cols("abc"), 3);
+        assert_eq!(display_cols(""), 0);
+    }
+
+    #[test]
+    fn display_cols_wide() {
+        assert_eq!(display_cols("\u{65e5}\u{672c}"), 4);
+        assert_eq!(display_cols("a\u{65e5}b"), 4);
+    }
+
+    #[test]
+    fn is_wide_edges() {
+        assert!(!is_wide('a'));
+        assert!(is_wide('\u{1100}'));
+        assert!(is_wide('\u{65e5}'));
+        assert!(!is_wide('\u{00e9}'));
+    }
+
+    #[test]
+    fn visible_negative_top() {
+        let b = vec![(0, "a".to_string(), 0)];
+        let v = visible(&b, -1.0, 5, 10);
+        assert_eq!(v, vec![(0, 10)]);
+    }
+}

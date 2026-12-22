@@ -261,12 +261,16 @@ impl AskBar {
         {
             let bar_c = bar.clone();
             let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
                 if keyval == gtk4::gdk::Key::Escape {
                     bar_c.close();
                     return glib::Propagation::Stop;
                 }
-                if keyval == gtk4::gdk::Key::Return || keyval == gtk4::gdk::Key::KP_Enter {
+                if keyval == gtk4::gdk::Key::Return
+                    || keyval == gtk4::gdk::Key::KP_Enter
+                    || keyval == gtk4::gdk::Key::ISO_Enter
+                {
                     let ctrl = mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
                     bar_c.handle_enter(ctrl);
                     return glib::Propagation::Stop;
@@ -274,6 +278,16 @@ impl AskBar {
                 glib::Propagation::Proceed
             });
             entry.add_controller(key_ctl);
+        }
+
+        {
+            let bar_c = bar.clone();
+            entry.connect_activate(move |_e| {
+                if !bar_c.is_open() {
+                    return;
+                }
+                bar_c.handle_enter(false);
+            });
         }
 
         {
@@ -501,10 +515,10 @@ impl AskBar {
         if let Some(cmd) = cmd {
             if !ctrl {
                 let cb = self.use_cb.borrow().clone();
+                self.close();
                 if let Some(f) = cb {
                     f(&cmd);
                 }
-                self.close();
                 return;
             }
         }

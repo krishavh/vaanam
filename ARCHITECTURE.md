@@ -561,3 +561,24 @@ error, the tier is skipped.
 ### `vaanam/routermap.py`
 Turns `{"name", "args"}` into a shell command from a reviewed table and the recipes. No command text
 comes from the model.
+
+## Rust window modules (2026-12-21 and 2026-12-22)
+
+- `shellint.rs` - bash and zsh hooks: command, result and time.
+- `vteprops.rs` - reads and listens to VTE properties.
+- `cmdlog.rs` - command log: records, prompt rows, day store.
+- `flow.rs` - window reactions to shell events: sky moments, day stars, offers, alerts.
+- `fixit.rs` - rules for a repaired command after a failure.
+- `oracle.rs` - learns the likely next command from past commands.
+- `starmap.rs` - layout of the day's commands as stars and constellations.
+- `starview.rs` - the star map view.
+- `omni.rs` - one bar: search over actions, commands, hosts, folders and skies.
+- `omniview.rs` - the one bar view.
+- `calc.rs` - calculator for the one bar.
+- `badges.rs` - exit code and long time signs at the right edge.
+- `peek.rs` - card that shows a file name under the pointer.
+- `dropin.rs` - dropped files and paste guard.
+- `appmenu.rs` - macOS menu bar from the key table.
+- `progress.rs` - reads progress from program output.
+- `recap.rs` - "where was I" and the day summary.
+- `views.rs` - wires the star map and the one bar into the window.

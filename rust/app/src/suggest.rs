@@ -638,9 +638,44 @@ impl SuggestEngine {
             || self.aliases.contains(word)
     }
 
+    /// Every command name the engine knows: PATH commands, aliases,
+    /// builtins and the compiled-in table. Used by the fix-it rules to
+    /// tell a typo from a command that ran and failed.
+    pub fn known_commands(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+        for c in &self.commands {
+            if seen.insert(c.clone()) {
+                out.push(c.clone());
+            }
+        }
+        for c in &self.aliases {
+            if seen.insert(c.clone()) {
+                out.push(c.clone());
+            }
+        }
+        for c in BUILTINS {
+            let s = (*c).to_string();
+            if seen.insert(s.clone()) {
+                out.push(s);
+            }
+        }
+        for k in cmdtable().keys() {
+            if seen.insert(k.clone()) {
+                out.push(k.clone());
+            }
+        }
+        out
+    }
+
     /// Number of commands in the compiled-in table.
     pub fn table_len() -> usize {
         cmdtable().len()
+    }
+
+    /// The newest `n` history lines, newest first.
+    pub fn recent_history(&self, n: usize) -> Vec<String> {
+        self.history.iter().take(n).cloned().collect()
     }
 
     /// Short description from the command table, if any.
@@ -1449,5 +1484,241 @@ mod tests {
         let st1 = std::fs::metadata(&fx.hist).expect("meta1");
         assert_eq!(st1.len(), len0);
         assert_eq!(st1.modified().ok(), mtime0);
+    }
+
+    #[test]
+    fn has_control_edges() {
+        assert!(!has_control(""));
+        assert!(!has_control("plain text"));
+        assert!(has_control("\n"));
+        assert!(has_control("\t"));
+        assert!(has_control("\u{1b}[31m"));
+        assert!(has_control("\u{7f}"));
+        assert!(!has_control("\u{e9}"));
+        assert!(!has_control("\u{65e5}\u{672c}\u{8a9e}"));
+        assert!(!has_control("\u{1f642}"));
+        assert!(!has_control("e\u{0301}"));
+    }
+
+    #[test]
+    fn expand_home_edges() {
+        let home = "/home/tester";
+        assert_eq!(expand_home("~", home), home);
+        assert_eq!(expand_home("~/", home), format!("{}/", home));
+        assert_eq!(expand_home("~/a", home), format!("{}/a", home));
+        assert_eq!(expand_home("~user", home), "~user");
+        assert_eq!(expand_home("abc", home), "abc");
+        assert_eq!(expand_home("", home), "");
+        assert_eq!(expand_home("~x/y", home), "~x/y");
+    }
+
+    #[test]
+    fn last_word_edges() {
+        assert_eq!(last_word(""), (String::new(), String::new()));
+        assert_eq!(last_word("abc"), (String::new(), "abc".to_string()));
+        assert_eq!(last_word("abc "), ("abc ".to_string(), String::new()));
+        assert_eq!(last_word("a b"), ("a ".to_string(), "b".to_string()));
+        assert_eq!(last_word("a  b"), ("a  ".to_string(), "b".to_string()));
+        assert_eq!(last_word("a \"b c\""), ("a ".to_string(), "\"b c\"".to_string()));
+        assert_eq!(last_word("a 'b c'"), ("a ".to_string(), "'b c'".to_string()));
+        assert_eq!(last_word("a b\\ c"), ("a ".to_string(), "b\\ c".to_string()));
+        assert_eq!(last_word("a \\"), ("a ".to_string(), "\\".to_string()));
+        assert_eq!(last_word("a \"unterminated"), ("a ".to_string(), "\"unterminated".to_string()));
+        assert_eq!(last_word("a\tb"), ("a\t".to_string(), "b".to_string()));
+    }
+
+    #[test]
+    fn unescape_word_edges() {
+        assert_eq!(unescape_word(""), "");
+        assert_eq!(unescape_word("abc"), "abc");
+        assert_eq!(unescape_word("a\\ b"), "a b");
+        assert_eq!(unescape_word("a\\\\b"), "a\\b");
+        assert_eq!(unescape_word("a\\"), "a\\");
+        assert_eq!(unescape_word("\\ "), " ");
+        assert_eq!(unescape_word("\\n"), "n");
+        assert_eq!(unescape_word("\u{65e5}\\ \u{672c}"), "\u{65e5} \u{672c}");
+    }
+
+    #[test]
+    fn first_word_edges() {
+        assert_eq!(first_word(""), "");
+        assert_eq!(first_word("   "), "");
+        assert_eq!(first_word("abc"), "abc");
+        assert_eq!(first_word("  abc  def"), "abc");
+        assert_eq!(first_word("\tabc"), "abc");
+        assert_eq!(first_word("\u{65e5}\u{672c}\u{8a9e} x"), "\u{65e5}\u{672c}\u{8a9e}");
+        assert_eq!(first_word("\u{1f642} x"), "\u{1f642}");
+    }
+
+    #[test]
+    fn strip_prefixes_edges() {
+        assert_eq!(strip_prefixes("ls"), (String::new(), "ls".to_string()));
+        assert_eq!(strip_prefixes("sudo ls"), ("sudo ".to_string(), "ls".to_string()));
+        assert_eq!(strip_prefixes("sudo time ls"), ("sudo time ".to_string(), "ls".to_string()));
+        assert_eq!(strip_prefixes("sudo\tls"), ("sudo\t".to_string(), "ls".to_string()));
+        assert_eq!(strip_prefixes("sudo  ls"), ("sudo  ".to_string(), "ls".to_string()));
+        assert_eq!(strip_prefixes("sudo"), (String::new(), "sudo".to_string()));
+        assert_eq!(strip_prefixes("sudo "), ("sudo ".to_string(), String::new()));
+        assert_eq!(strip_prefixes("sudox ls"), (String::new(), "sudox ls".to_string()));
+        assert_eq!(strip_prefixes("env sudo ls"), ("env sudo ".to_string(), "ls".to_string()));
+    }
+
+    #[test]
+    fn common_prefix_edges() {
+        assert_eq!(common_prefix(&[]), "");
+        assert_eq!(common_prefix(&["abc".to_string()]), "abc");
+        assert_eq!(common_prefix(&["abc".to_string(), "abd".to_string()]), "ab");
+        assert_eq!(common_prefix(&["abc".to_string(), "xyz".to_string()]), "");
+        assert_eq!(common_prefix(&["abc".to_string(), "abcd".to_string()]), "abc");
+        assert_eq!(
+            common_prefix(&["\u{65e5}\u{672c}".to_string(), "\u{65e5}\u{672c}\u{8a9e}".to_string()]),
+            "\u{65e5}\u{672c}"
+        );
+        assert_eq!(common_prefix(&["a".to_string(), "b".to_string(), "c".to_string()]), "");
+    }
+
+    #[test]
+    fn strip_zsh_prefix_edges() {
+        assert_eq!(strip_zsh_prefix(": 1700000000:0;ls"), "ls");
+        assert_eq!(strip_zsh_prefix(": 1700000000:0;"), "");
+        assert_eq!(strip_zsh_prefix(": 1:2;echo hi"), "echo hi");
+        assert_eq!(strip_zsh_prefix(": 123:0"), ": 123:0");
+        assert_eq!(strip_zsh_prefix(": 123:;ls"), ": 123:;ls");
+        assert_eq!(strip_zsh_prefix(": :0;ls"), ": :0;ls");
+        assert_eq!(strip_zsh_prefix(": 123:0; ls"), " ls");
+        assert_eq!(strip_zsh_prefix(": 123:0;ls\n"), "ls\n");
+        assert_eq!(strip_zsh_prefix(": 123:0;ls;echo"), "ls;echo");
+        assert_eq!(strip_zsh_prefix(": 123:0;: 456:0;ls"), ": 456:0;ls");
+        assert_eq!(strip_zsh_prefix(": 123:0;\u{65e5}"), "\u{65e5}");
+    }
+
+    #[test]
+    fn match_alias_edges() {
+        assert_eq!(match_alias("alias ll='ls -l'"), Some("ll".to_string()));
+        assert_eq!(match_alias("  alias foo=bar"), Some("foo".to_string()));
+        assert_eq!(match_alias("alias"), None);
+        assert_eq!(match_alias("alias "), None);
+        assert_eq!(match_alias("alias =x"), None);
+        assert_eq!(match_alias("aliasx=1"), None);
+        assert_eq!(match_alias("alias foo"), None);
+        assert_eq!(match_alias("alias foo =bar"), None);
+        assert_eq!(match_alias(""), None);
+        assert_eq!(match_alias("alias \u{65e5}=x"), Some("\u{65e5}".to_string()));
+    }
+
+    #[test]
+    fn is_safe_name_edges() {
+        assert!(!is_safe_name(""));
+        assert!(is_safe_name("a b"));
+        assert!(is_safe_name("a-b"));
+        assert!(is_safe_name("a=b"));
+        assert!(is_safe_name("a:b"));
+        assert!(is_safe_name("a,b"));
+        assert!(is_safe_name("a%b"));
+        assert!(is_safe_name("a@b"));
+        assert!(is_safe_name("a+b"));
+        assert!(is_safe_name("a.b"));
+        assert!(is_safe_name("a_b"));
+        assert!(!is_safe_name("a/b"));
+        assert!(!is_safe_name("a;b"));
+        assert!(!is_safe_name("a$b"));
+        assert!(!is_safe_name("a\"b"));
+        assert!(!is_safe_name("a`b`"));
+        assert!(!is_safe_name("a\nb"));
+        assert!(!is_safe_name("a\tb"));
+        assert!(!is_safe_name("a\u{65e5}"));
+    }
+
+    #[test]
+    fn tail_lines_missing_and_empty() {
+        let dir = temp_dir();
+        let missing = dir.join("no-such-file");
+        assert!(tail_lines(&missing, 10).is_empty());
+        let empty = dir.join("empty");
+        std::fs::write(&empty, "").expect("write empty");
+        assert!(tail_lines(&empty, 10).is_empty());
+        let small = dir.join("small");
+        std::fs::write(&small, "a\nb\nc\n").expect("write small");
+        assert_eq!(tail_lines(&small, 2), vec!["b".to_string(), "c".to_string()]);
+        assert_eq!(tail_lines(&small, 0).len(), 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn next_word_edges() {
+        let dir = temp_dir();
+        let mut e = SuggestEngine::new(
+            Some(&dir.join("hist")),
+            10,
+            Some(""),
+            Some(&dir),
+        );
+        e.load();
+        assert_eq!(e.next_word(""), "");
+        assert_eq!(e.next_word("abc"), "abc");
+        assert_eq!(e.next_word(" abc"), " abc");
+        assert_eq!(e.next_word("tatus --short"), "tatus ");
+        assert_eq!(e.next_word(" --short"), " --short");
+        assert_eq!(e.next_word("\u{65e5}\u{672c} x"), "\u{65e5}\u{672c} ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remember_edges() {
+        let dir = temp_dir();
+        let mut e = SuggestEngine::new(
+            Some(&dir.join("hist")),
+            10,
+            Some(""),
+            Some(&dir),
+        );
+        e.load();
+        e.remember("", None);
+        e.remember("   ", None);
+        e.remember(&"a".repeat(401), None);
+        e.remember("echo \u{1b}[31m", None);
+        assert!(e.session.is_empty());
+        e.remember("ls -la", Some("/tmp"));
+        e.remember("ls -la", Some("/tmp"));
+        assert_eq!(e.session.len(), 1);
+        e.remember("pwd", None);
+        assert_eq!(e.session.len(), 2);
+        assert_eq!(e.session[0].0, "pwd");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn table_and_describe_edges() {
+        assert!(SuggestEngine::table_len() > 0);
+        let dir = temp_dir();
+        let e = SuggestEngine::new(
+            Some(&dir.join("hist")),
+            10,
+            Some(""),
+            Some(&dir),
+        );
+        assert_eq!(e.describe(""), None);
+        assert_eq!(e.describe("zzzqqq-not-a-command"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn suggest_non_ascii_and_long() {
+        let fx = setup();
+        let mut e = engine(&fx);
+        let work = fx.work.to_str().unwrap();
+        for s in &[
+            "\u{65e5}\u{672c}\u{8a9e}",
+            "\u{1f642}",
+            "e\u{0301}",
+            "\u{0b95}\u{0b9a}\u{0bb2}\u{0bc8}",
+            "cat \u{65e5}",
+        ] {
+            let _ = e.suggest(s, Some(work), false);
+        }
+        let long = format!("cat {}", "x".repeat(400));
+        assert!(e.suggest(&long, Some(work), false).is_none());
+        let _ = e.suggest(&"a".repeat(300), Some(work), false);
+        let _ = e.suggest(&"a".repeat(301), Some(work), false);
     }
 }

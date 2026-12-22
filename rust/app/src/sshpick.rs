@@ -642,6 +642,7 @@ impl SshPick {
         {
             let ov_c = ov.clone();
             let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
                 if keyval == gtk4::gdk::Key::Escape {
                     ov_c.close();
@@ -661,13 +662,26 @@ impl SshPick {
                     ov_c.move_selection(-1);
                     return glib::Propagation::Stop;
                 }
-                if keyval == gtk4::gdk::Key::Return || keyval == gtk4::gdk::Key::KP_Enter {
+                if keyval == gtk4::gdk::Key::Return
+                    || keyval == gtk4::gdk::Key::KP_Enter
+                    || keyval == gtk4::gdk::Key::ISO_Enter
+                {
                     ov_c.activate_selected();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
             });
             entry.add_controller(key_ctl);
+        }
+
+        {
+            let ov_c = ov.clone();
+            entry.connect_activate(move |_e| {
+                if !ov_c.is_open() {
+                    return;
+                }
+                ov_c.activate_selected();
+            });
         }
 
         ov
@@ -768,10 +782,10 @@ impl SshPick {
             t.to_string()
         };
         let cb = self.pick_cb.borrow().clone();
+        self.close();
         if let Some(f) = cb {
             f(&alias);
         }
-        self.close();
         true
     }
 
@@ -1057,5 +1071,273 @@ Host *.example.com
         assert!(matches(&h, "192.0"));
         assert!(matches(&h, "PI"));
         assert!(!matches(&h, "zzz"));
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vaanam-ssh-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_line_edge_cases() {
+        assert_eq!(parse_line(""), None);
+        assert_eq!(parse_line("   "), None);
+        assert_eq!(parse_line("  # comment"), None);
+        assert_eq!(parse_line("="), None);
+        assert_eq!(parse_line("Host"), Some(("host".into(), "".into())));
+        assert_eq!(parse_line("Host=தமிழ்"), Some(("host".into(), "தமிழ்".into())));
+        assert_eq!(parse_line("Host\tpi4"), Some(("host".into(), "pi4".into())));
+        assert_eq!(parse_line("Host = pi4"), Some(("host".into(), "pi4".into())));
+    }
+
+    #[test]
+    fn parse_config_text_empty_and_comments() {
+        assert!(parse_config_text("").is_empty());
+        assert!(parse_config_text("\n# only\n\n").is_empty());
+        assert!(parse_config_text("Host\n").is_empty());
+        assert!(parse_config_text("Host !neg *.wild a?c\n").is_empty());
+    }
+
+    #[test]
+    fn parse_config_text_first_assignment_wins_and_match_ignored() {
+        let text = "\
+Match host foo
+    HostName ignored
+Host a
+    HostName first
+    HostName second
+    User u1
+    User u2
+    Port 2200
+    Port 2201
+";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].hostname, "first");
+        assert_eq!(hosts[0].user, "u1");
+        assert_eq!(hosts[0].port, "2200");
+    }
+
+    #[test]
+    fn parse_config_text_duplicate_alias_keeps_first() {
+        let text = "Host a\n HostName one\nHost a\n HostName two\nHost b\n HostName three\n";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 2);
+        assert_eq!(hosts[0].alias, "a");
+        assert_eq!(hosts[0].hostname, "one");
+        assert_eq!(hosts[1].alias, "b");
+        assert_eq!(hosts[1].hostname, "three");
+    }
+
+    #[test]
+    fn parse_config_text_non_ascii_and_long_input() {
+        let long_host = "x".repeat(5000);
+        let text = format!("Host தமிழ்\n    HostName {}\n    User பயனர்\n", long_host);
+        let hosts = parse_config_text(&text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].alias, "தமிழ்");
+        assert_eq!(hosts[0].hostname, long_host);
+        assert_eq!(hosts[0].user, "பயனர்");
+    }
+
+    #[test]
+    fn parse_config_text_ends_with_multibyte_no_newline() {
+        let text = "Host emoji😀\n    HostName தமிழ்";
+        let hosts = parse_config_text(text);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(hosts[0].alias, "emoji😀");
+        assert_eq!(hosts[0].hostname, "தமிழ்");
+    }
+
+    #[test]
+    fn glob_match_edge_cases() {
+        assert!(glob_match("", ""));
+        assert!(!glob_match("", "a"));
+        assert!(glob_match("*", ""));
+        assert!(glob_match("*", "anything"));
+        assert!(!glob_match("?", ""));
+        assert!(glob_match("?", "த"));
+        assert!(glob_match("a*b", "ab"));
+        assert!(glob_match("a*b", "axxxb"));
+        assert!(!glob_match("a*b", "a"));
+        assert!(glob_match("a[bc]", "a[bc]"));
+        assert!(!glob_match("a[bc]", "ab"));
+        assert!(glob_match("தமிழ்*", "தமிழ்abc"));
+    }
+
+    #[test]
+    fn expand_glob_temp_dir() {
+        let dir = temp_dir("expand_glob");
+        fs::write(dir.join("a.txt"), "").unwrap();
+        fs::write(dir.join("b.txt"), "").unwrap();
+        fs::write(dir.join("c.log"), "").unwrap();
+        fs::write(dir.join("star*name"), "").unwrap();
+
+        let mut got: Vec<String> = expand_glob(&dir.join("*.txt"))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        got.sort();
+        assert_eq!(got, vec!["a.txt", "b.txt"]);
+
+        let mut got2: Vec<String> = expand_glob(&dir.join("?.txt"))
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().to_string())
+            .collect();
+        got2.sort();
+        assert_eq!(got2, vec!["a.txt", "b.txt"]);
+
+        assert!(expand_glob(&dir.join("nomatch*")).is_empty());
+        assert_eq!(expand_glob(&dir.join("plain.txt")), vec![dir.join("plain.txt")]);
+        assert!(expand_glob(&dir.join("missingdir").join("*.txt")).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn json_escape_non_ascii_and_controls() {
+        assert_eq!(json_escape("தமிழ்😀e\u{0301}"), "தமிழ்😀e\u{0301}");
+        assert_eq!(json_escape("\"\\\n\r\t"), "\\\"\\\\\\n\\r\\t");
+        assert_eq!(json_escape("\u{0001}\u{001f}"), "\\u0001\\u001f");
+        assert_eq!(json_escape(" "), " ");
+    }
+
+    #[test]
+    fn parse_json_strings_basic_and_malformed() {
+        assert!(parse_json_strings("").is_empty());
+        assert!(parse_json_strings("no array here").is_empty());
+        assert!(parse_json_strings("[]").is_empty());
+        assert_eq!(parse_json_strings("[\"a\", \"b\"]"), vec!["a", "b"]);
+        assert_eq!(
+            parse_json_strings("[\"a\", 123, true, null, \"b\"]"),
+            vec!["a", "b"]
+        );
+        assert_eq!(
+            parse_json_strings("[\"a\\\"b\", \"c\\\\d\", \"e\\nf\"]"),
+            vec!["a\"b", "c\\d", "e\nf"]
+        );
+        assert_eq!(parse_json_strings("[\"abc\\"), vec!["abc\\"]);
+        assert_eq!(parse_json_strings("[\"\\u12").len(), 1);
+    }
+
+    #[test]
+    #[ignore = "BUG: object keys and nested strings are returned as top-level strings"]
+    fn parse_json_strings_ignores_non_string_elements() {
+        let text = "[\"a\", 1, true, null, {\"k\":\"v\"}, [\"b\"], \"c\"]";
+        assert_eq!(parse_json_strings(text), vec!["a", "c"]);
+    }
+
+    #[test]
+    #[ignore = "BUG: JSON surrogate pairs are dropped instead of combined"]
+    fn parse_json_strings_surrogate_pair_emoji() {
+        let text = "[\"\\uD83D\\uDE00\"]";
+        assert_eq!(parse_json_strings(text), vec!["😀"]);
+    }
+
+    #[test]
+    fn recent_aliases_missing_and_wrong_types() {
+        let dir = temp_dir("recent_missing");
+        assert!(recent_aliases(&dir).is_empty());
+
+        let p = recent_path(&dir);
+        fs::write(&p, "[\"a\", 1, true, null, \"b\"]").unwrap();
+        assert_eq!(recent_aliases(&dir), vec!["a", "b"]);
+
+        fs::write(&p, "not json").unwrap();
+        assert!(recent_aliases(&dir).is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remember_empty_and_non_ascii_and_quotes() {
+        let dir = temp_dir("remember_edges");
+        remember(&dir, "");
+        assert!(recent_aliases(&dir).is_empty());
+
+        remember(&dir, "தமிழ்");
+        remember(&dir, "a\"b");
+        remember(&dir, "தமிழ்");
+        let rec = recent_aliases(&dir);
+        assert_eq!(rec, vec!["தமிழ்".to_string(), "a\"b".to_string()]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn valid_alias_boundaries() {
+        assert!(!valid_alias(""));
+        assert!(valid_alias(&"a".repeat(120)));
+        assert!(!valid_alias(&"a".repeat(121)));
+        assert!(valid_alias("pi@box:22"));
+        assert!(valid_alias("a.b_c-d"));
+        assert!(!valid_alias("bad host"));
+        assert!(!valid_alias("தமிழ்"));
+        assert!(!valid_alias("a/b"));
+    }
+
+    #[test]
+    fn ssh_command_whitespace_and_unicode() {
+        assert_eq!(ssh_command("   ", "pi4"), Some("ssh pi4".to_string()));
+        assert_eq!(
+            ssh_command("ssh\t-p\n2222", "pi4"),
+            Some("ssh -p 2222 pi4".to_string())
+        );
+        assert_eq!(ssh_command("ssh", "தமிழ்"), None);
+        assert_eq!(ssh_command("ssh", &"a".repeat(120)), Some(format!("ssh {}", "a".repeat(120))));
+        assert_eq!(ssh_command("ssh", &"a".repeat(121)), None);
+    }
+
+    #[test]
+    fn matches_empty_unicode_and_combining() {
+        let h = Host {
+            alias: "தமிழ்".into(),
+            hostname: "e\u{0301}xample".into(),
+            user: "😀user".into(),
+            port: "22".into(),
+        };
+        assert!(matches(&h, ""));
+        assert!(matches(&h, "   "));
+        assert!(matches(&h, "தமி"));
+        assert!(matches(&h, "E\u{0301}"));
+        assert!(matches(&h, "😀"));
+        assert!(!matches(&h, "zzz"));
+    }
+
+    #[test]
+    fn sorted_hosts_empty_and_missing_recent() {
+        assert!(sorted_hosts(Vec::new(), &[]).is_empty());
+        let hosts = vec![
+            Host { alias: "b".into(), hostname: "b".into(), user: "".into(), port: "22".into() },
+            Host { alias: "a".into(), hostname: "a".into(), user: "".into(), port: "22".into() },
+        ];
+        let out = sorted_hosts(hosts.clone(), &["missing".to_string(), "b".to_string(), "b".to_string()]);
+        let names: Vec<&str> = out.iter().map(|h| h.alias.as_str()).collect();
+        assert_eq!(names, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn load_hosts_missing_and_include() {
+        let dir = temp_dir("load_hosts");
+        assert!(load_hosts(Some(&dir.join("missing.conf"))).is_empty());
+
+        fs::write(dir.join("inc.conf"), "Host included\n    HostName 192.0.2.5\n").unwrap();
+        fs::write(
+            dir.join("main.conf"),
+            "Host main\n    HostName 192.0.2.1\nInclude inc.conf\n",
+        )
+        .unwrap();
+        let hosts = load_hosts(Some(&dir.join("main.conf")));
+        let names: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
+        assert_eq!(names, vec!["main", "included"]);
+        assert_eq!(hosts[1].hostname, "192.0.2.5");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

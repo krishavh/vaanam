@@ -52,6 +52,9 @@ uniform vec3  u_accent;    // theme accent color
 uniform vec3  u_cursor;    // xy normalized origin BOTTOM-left, z = visibility 0..1
 uniform vec2  u_parallax;  // scene shift in uv units (follows the mouse pointer, smoothed)
 uniform vec4  u_ripples[4];// xy normalized origin BOTTOM-left, z = age seconds (negative = unused), w = strength
+uniform vec4  u_meteors[3];  // xy start (bottom-left origin), z = age s (negative = unused), w = strength
+uniform vec2  u_ember;       // x = age s (negative = unused), y = strength
+uniform vec2  u_moon;        // x = progress 0..1, y = alpha 0..1
 uniform vec4  u_glass_rect[6];   // x, y, w, h in px, origin BOTTOM-left (y = bottom edge)
 uniform vec4  u_glass_par[6];    // x = corner radius px, y = strength 0..1 (0 = unused), z = glass darkness 0..1, w = blur radius px
 out vec4 fragColor;

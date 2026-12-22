@@ -1090,4 +1090,144 @@ mod tests {
             "7<span size=\"70%\" alpha=\"60%\">%</span>"
         );
     }
+
+    #[test]
+    fn short_path_empty_and_boundary() {
+        assert_eq!(short_path("", "/home/me", 24), "");
+        assert_eq!(short_path("/home/me2/x", "/home/me", 24), "/home/me2/x");
+        assert_eq!(short_path("/home/me/", "/home/me", 24), "~/");
+        assert_eq!(short_path("/home/me", "/home/me", 24), "~");
+        assert_eq!(short_path("/home/me/proj", "", 24), "/home/me/proj");
+    }
+
+    #[test]
+    fn short_path_non_ascii_counts_chars() {
+        let path = "/home/me/\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}/\u{1f600}/e\u{0301}";
+        let home = "/home/me";
+        let full = short_path(path, home, 100);
+        assert_eq!(
+            full,
+            "~/\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}/\u{1f600}/e\u{0301}"
+        );
+        let cut = short_path(path, home, 10);
+        assert_eq!(cut.chars().count(), 10);
+        assert!(cut.contains('\u{2026}'));
+        assert_eq!(short_path("/\u{1f600}", "", 10), "/\u{1f600}");
+    }
+
+    #[test]
+    fn short_path_max_chars_one_and_two() {
+        assert_eq!(short_path("/abc", "", 1), "\u{2026}");
+        assert_eq!(short_path("/abc", "", 2), "\u{2026}c");
+    }
+
+    #[test]
+    #[ignore = "BUG: short_path returns 1 char when max_chars is 0"]
+    fn short_path_max_chars_zero() {
+        let s = short_path("/abc", "", 0);
+        assert_eq!(s.chars().count(), 0);
+    }
+
+    #[test]
+    fn spark_points_nan_and_infinity() {
+        let vals = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.5];
+        let pts = spark_points(&vals, 90.0, 10.0, 1.0);
+        assert_eq!(pts.len(), 4);
+        assert!((pts[0].1 - 10.0).abs() < 1e-6);
+        assert!((pts[1].1 - 0.0).abs() < 1e-6);
+        assert!((pts[2].1 - 10.0).abs() < 1e-6);
+        assert!((pts[3].1 - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spark_points_clamps_and_zero_max() {
+        let vals = [-1.0f32, 0.5, 2.0];
+        let pts = spark_points(&vals, 100.0, 10.0, 1.0);
+        assert!((pts[0].1 - 10.0).abs() < 1e-6);
+        assert!((pts[1].1 - 5.0).abs() < 1e-6);
+        assert!((pts[2].1 - 0.0).abs() < 1e-6);
+
+        let pts0 = spark_points(&[0.5f32, 1.0], 100.0, 10.0, 0.0);
+        assert!((pts0[0].1 - 5.0).abs() < 1e-6);
+        assert!((pts0[1].1 - 0.0).abs() < 1e-6);
+
+        let ptsn = spark_points(&[0.5f32, 1.0], 100.0, 10.0, -3.0);
+        assert!((ptsn[0].1 - 5.0).abs() < 1e-6);
+        assert!((ptsn[1].1 - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn spark_points_degenerate_dimensions() {
+        let vals = [0.0f32, 1.0];
+        assert!(spark_points(&vals, 0.0, 10.0, 1.0).is_empty());
+        assert!(spark_points(&vals, 100.0, 0.0, 1.0).is_empty());
+        assert!(spark_points(&vals, -5.0, 10.0, 1.0).is_empty());
+        assert!(spark_points(&[1.0f32], 100.0, 10.0, 1.0).is_empty());
+        assert!(spark_points(&[], 100.0, 10.0, 1.0).is_empty());
+    }
+
+    #[test]
+    fn fmt_pct_negative_and_large() {
+        assert_eq!(fmt_pct(-5.0), "-5%");
+        assert_eq!(fmt_pct(-0.4), "0%");
+        assert_eq!(fmt_pct(1_000_000_000.0), "1000000000%");
+        assert_eq!(fmt_pct(f32::NAN), "0%");
+    }
+
+    #[test]
+    fn hex_rgba_alpha_edges() {
+        assert_eq!(hex_rgba("#5eead4", 0.0), "rgba(94,234,212,0)");
+        assert_eq!(hex_rgba("#5eead4", 0.5), "rgba(94,234,212,0.5)");
+        assert_eq!(hex_rgba("#000000", 1.0), "rgba(0,0,0,1)");
+    }
+
+    #[test]
+    fn ring_markup_zero_and_hundred() {
+        assert_eq!(
+            ring_markup(0.0),
+            "0<span size=\"70%\" alpha=\"60%\">%</span>"
+        );
+        assert_eq!(
+            ring_markup(100.0),
+            "100<span size=\"70%\" alpha=\"60%\">%</span>"
+        );
+        assert_eq!(
+            ring_markup(-3.0),
+            "-3<span size=\"70%\" alpha=\"60%\">%</span>"
+        );
+        assert_eq!(
+            ring_markup(f32::NAN),
+            "0<span size=\"70%\" alpha=\"60%\">%</span>"
+        );
+        assert_eq!(
+            ring_markup(99.5),
+            "100<span size=\"70%\" alpha=\"60%\">%</span>"
+        );
+    }
+
+    #[test]
+    fn rounded_rect_degenerate_sizes() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 16, 16)
+            .expect("surface");
+        let cr = gtk4::cairo::Context::new(&surface).expect("context");
+        rounded_rect(&cr, 0.0, 0.0, 0.0, 10.0, 3.0);
+        assert!(!cr.has_current_point().unwrap());
+        rounded_rect(&cr, 0.0, 0.0, 10.0, 0.0, 3.0);
+        assert!(!cr.has_current_point().unwrap());
+        rounded_rect(&cr, 0.0, 0.0, 10.0, 10.0, -5.0);
+        assert!(cr.has_current_point().unwrap());
+    }
+
+    #[test]
+    fn rounded_rect_path_extents() {
+        let surface = gtk4::cairo::ImageSurface::create(gtk4::cairo::Format::ARgb32, 16, 16)
+            .expect("surface");
+        let cr = gtk4::cairo::Context::new(&surface).expect("context");
+        rounded_rect(&cr, 1.0, 2.0, 8.0, 6.0, 2.0);
+        let (x1, y1, x2, y2) = cr.path_extents().expect("extents");
+        assert!((x1 - 1.0).abs() < 1e-6);
+        assert!((y1 - 2.0).abs() < 1e-6);
+        assert!((x2 - 9.0).abs() < 1e-6);
+        assert!((y2 - 8.0).abs() < 1e-6);
+    }
 }

@@ -5,6 +5,8 @@
 cd "$(dirname "$0")/.." || exit 2
 B="$PWD/rust/app/target/release/vaanam-rs"
 [ -x "$B" ] || { echo "no binary: build rust/app first"; exit 2; }
+# macOS has no `timeout` command: use the one of coreutils, else perl.
+command -v timeout >/dev/null 2>&1 || timeout(){ if command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi; }
 T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
 R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout 90 "$@" 2>&1; local rc=$?; if [ $rc -ge 124 ]; then echo "rc=$rc: $*" | cut -c1-400 >> "$T/.crashes"; fi; return 0; }
 p=0; f=0
@@ -68,7 +70,8 @@ rm -f "$T/session.json"
 o=$(VAANAM_RESTORE=1 R "$B" --theme aurora --script "wait:1200;keys:cd /tmp;press:Enter;wait:500;act:new-tab;wait:900;quit")
 o=$(VAANAM_RESTORE=1 R "$B" --theme aurora --script "wait:1800;state;quit"); chk session-restore "$o" "STATE tabs=2 .*cwd=/tmp"
 rm -f "$T/session.json"; o=$(R "$B" --theme aurora --script "wait:1000;act:new-tab;wait:500;quit"); chk session-not-in-tests "$(ls "$T/session.json" 2>&1)" "No such file"
-o=$(R "$B" --theme aurora --script "wait:1200;act:palette;wait:300;keys?;act:palette;wait:300;keys?;quit"); chk palette-open "$o" "KEYS open=true"; chk palette-close "$o" "KEYS open=false"
+o=$(R "$B" --theme aurora --script "wait:1200;act:palette;wait:300;bar?;act:palette;wait:300;bar?;quit"); chk palette-open "$o" "OMNI open=true"; chk palette-close "$o" "OMNI open=false"
+o=$(R "$B" --theme aurora --script "wait:1200;shortcuts;wait:300;keys?;quit"); chk shortcuts-open "$o" "KEYS open=true"
 o=$(VAANAM_NEW_WINDOW_DRY=1 R "$B" --theme aurora --script "wait:1200;keys:cd /tmp;press:Enter;wait:500;act:new-window;wait:200;quit"); chk new-window "$o" "NEW-WINDOW exe=.*vaanam-rs cwd=/tmp"
 o=$(VAANAM_OPEN_DRY=1 R "$B" --theme aurora --script "wait:1200;act:open-link;wait:200;toast?;keys:echo see https://example.com/a?b=1, ok;press:Enter;wait:500;act:open-link;wait:200;toast?;quit")
 chk open-link-none "$o" "NO LINK ON SCREEN"; chk open-link "$o" "OPEN-LINK https://example.com/a?b=1$"
@@ -79,10 +82,10 @@ o=$(VAANAM_ROUTER=off R "$B" --nl "what is eating my disk"); chk model-off "$o" 
 if R "$B" --self-test | grep -q "^MODEL on"; then o=$(R "$B" --nl "what is eating my disk"); chk model "$o" "NL source=model"; else echo "note: on-device model not found, model check skipped"; fi
 o=$(VAANAM_TEST_OS=macos R "$B" --nl "who is using port 8080"); chk mac-nl "$o" "lsof -nP -iTCP:8080"
 o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;panes?;combo:Cmd+Shift+D;panes?;combo:Cmd+];panes?;combo:Alt+Right;quit")
-chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> none"
+chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> ghost-word"
 # top bar, risk gate, command-line doors (2026-12-20)
 o=$(R "$B" --theme aurora --script "wait:1200;topbar?;act:next-sky;wait:300;topbar?;act:zen;wait:300;topbar?;act:zen;wait:300;topbar?;state;quit")
-chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=ssh,voice,palette,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
+chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=ssh,voice,palette,starmap,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
 # `git reset --hard` outside a repository is harmless if the gate ever fails. The `touch` after `||` shows whether the line ran (no `;` in a script step).
 o=$(R "$B" --theme aurora --script "wait:1500;keys:git reset --hard || touch risk-ran.txt;wait:500;press:Enter;wait:600;risk?;toast?;quit")
 chk risk-hold "$o" "RISK held=1 last=git-destroy"; chk risk-toast "$o" "ENTER AGAIN TO RUN"
@@ -132,6 +135,56 @@ o=$(R env VAANAM_RESTORE=1 "$B" --theme aurora --script "wait:1800;lines?;quit")
 n=$(echo "$o" | sed -n '/LINES pane=3/,$p' | grep -c "restored ·"); if [ "$n" = "1" ]; then p=$((p+1)); else f=$((f+1)); echo "FAIL session-banner-once: $n banners in pane 3 after 4 starts"; fi
 o=$(R "$B" --theme aurora --script "wait:1200;session?;quit"); chk session-script-off "$o" "SESSION restored=false tabs=1"
 rm -f "$T/session.json"
+# macOS text keys (Option+Left/Right word, Cmd+Left/Right line, Option/Cmd+Backspace)
+o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:1500;state;keys:echo one two;wait:300;textkey:alt+left;wait:300;keys:X;press:Enter;wait:600;textkey:alt+up;lines?;quit")
+chk mac-keys-state "$o" "mac_text_keys=true"
+chk mac-word-left "$o" "TEXTKEY alt+left handled=true"
+chk mac-word-left-line "$o" "^| one Xtwo"
+chk mac-key-other "$o" "TEXTKEY alt+up handled=false"
+o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:1500;keys:two three;wait:200;textkey:cmd+left;wait:200;keys:echo one-;wait:200;textkey:cmd+right;wait:200;keys:-four five;wait:200;textkey:alt+backspace;wait:200;press:Enter;wait:600;keys:zzz;wait:200;textkey:cmd+backspace;wait:200;keys:echo line-clear-ok;press:Enter;wait:600;lines?;quit")
+chk mac-line-start-end "$o" "^| one-two three-four"
+chk mac-line-delete "$o" "^| line-clear-ok"
+nochk mac-line-delete-clean "$o" "zzz"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:echo one two;wait:300;textkey:alt+left;wait:300;keys:X;press:Enter;wait:600;lines?;quit")
+chk linux-textkey-off "$o" "TEXTKEY alt+left handled=false"
+chk linux-textkey-line "$o" "^| one twoX"
+printf '{"mac_text_keys": false}\n' > "$T/config.json"
+o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:1500;state;textkey:alt+left;quit")
+chk mac-keys-off-state "$o" "mac_text_keys=false"
+chk mac-keys-off "$o" "TEXTKEY alt+left handled=false"
+rm -f "$T/config.json"
+o=$(VAANAM_TEST_OS=macos R "$B" --nl "battery status"); chk mac-nl-battery "$o" "cmd=pmset -g batt"
+o=$(R "$B" --nl "battery status"); chk linux-nl-battery "$o" "cmd=upower -i"
+o=$(R "$B" --decide-run "diskutil zeroDisk /dev/disk4"); chk risk-mac-disk "$o" "confirm disk-format"
+o=$(R "$B" --decide-run "sudo csrutil disable"); chk risk-mac-sip "$o" "confirm mac-protection"
+o=$(R "$B" --decide-run "rm -rf ~/Library/Caches/com.example.app"); chk risk-mac-cache-ok "$o" "^allow"
+# command log, badges, fix-it, next step, sky moments, star map, one bar, calculator, drop/paste, menu, jump
+o=$(R "$B" --theme aurora --script "wait:1800;keys:echo hi;press:Enter;wait:400;keys:cat nope-x;press:Enter;wait:500;keys:sleep 1;press:Enter;wait:1500;cmds?;badges?;lastout?;lines?;quit")
+chk cmds-active "$o" "CMDS active=true n=3"; chk cmds-exit "$o" "exit=1 row=.* cat nope-x"; chk cmds-badge "$o" "BADGES total=[12] .*exit 1"; nochk cmds-clean "$o" "_vaanam_"
+o=$(VAANAM_SHELL_INTEGRATION=0 R "$B" --theme aurora --script "wait:1800;keys:echo hi;press:Enter;wait:400;cmds?;quit"); chk cmds-off "$o" "CMDS active=false n=0"
+o=$(VAANAM_TEST_FLOW=1 R "$B" --theme aurora --script "wait:1800;keys:gti status;press:Enter;wait:1200;offer?;press:Tab;wait:400;ghost;quit")
+chk fix-offer "$o" "OFFER git status .*fix=true"; chk fix-take "$o" "typed=git status"
+o=$(printf 'bash: gti: command not found' | R "$B" --fix "gti status" --exit 127); chk fix-cli "$o" "^git status"
+o=$(printf 'Did you mean `x; touch /tmp/owned`?' | R "$B" --fix "foo build" --exit 1); chk fix-hostile "$o" "^-"
+if command -v git >/dev/null 2>&1; then
+  mkdir -p "$T/gp"; (cd "$T/gp" && git init -q . && echo x > a.txt)
+  o=$(VAANAM_TEST_FLOW=1 R "$B" --theme aurora --script "wait:1800;keys:cd gp;press:Enter;wait:500;keys:git add a.txt;press:Enter;wait:900;offer?;quit")
+  chk next-step "$o" "OFFER git commit -m .*next"
+else echo "note: git not found, next-step check skipped"; fi
+o=$(R "$B" --theme aurora --script "wait:1500;moment:meteor;moment:freeze;wait:200;moments?;moment:thaw;moment:moon:0.5;wait:1500;moments?;quit")
+chk sky-meteor "$o" "meteors=1"; chk sky-moon "$o" "moon=0\.[45]"
+o=$(VAANAM_TEST_STARS=1 R "$B" --theme aurora --script "wait:1500;stars;wait:900;stars?;stars:filter:git;stars?;stars:key:Esc;stars?;stars:key:Enter;wait:400;stars?;ghost;quit")
+chk stars-open "$o" "STARS open=true n=60 shown=60"; chk stars-filter "$o" "shown=24 .*filter=\"git\""; chk stars-taken "$o" "STARS open=false"; chk stars-line "$o" "typed=git push"
+o=$(VAANAM_TEST_STARS=1 R "$B" --theme aurora --script "wait:2500;daysky?;quit"); chk day-sky "$o" "DAYSKY on=true stars=60 .*draws=[12]"
+o=$(VAANAM_TEST_FLOW=1 VAANAM_TEST_RECAP=1 R "$B" --theme aurora --script "wait:3000;recap?;offer?;quit"); chk recap "$o" 'RECAP shown=true title="WHERE YOU WERE'; chk recap-go "$o" "OFFER cd ~/proj"
+o=$(R "$B" --theme aurora --script "wait:1500;bar;bar:12*12;wait:200;bar?;bar::neb;wait:200;bar?;bar:key:Enter;wait:900;state;quit")
+chk bar-calc "$o" "Answer:= 144"; chk bar-sky "$o" "\[Sky:nebula"; chk bar-ran "$o" "theme=nebula"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:=3*47;wait:500;ghost;press:CtrlEnter;wait:300;ghost;keys:e;wait:300;ghost;quit")
+chk calc-shown "$o" "calc== 141"; chk calc-e "$o" "typed=e .*calc=-"
+o=$(R "$B" --theme aurora --script "wait:1500;drop:/tmp/a b.txt|/tmp/c;wait:200;press:CtrlU;wait:200;drop:/tmp;press:CtrlU;wait:200;paste:echo one\necho two\n;wait:200;quit")
+chk drop-quote "$o" "DROP '/tmp/a b.txt' /tmp/c"; chk drop-cd "$o" "DROP cd /tmp"; chk paste-held "$o" "PASTE held: 2 LINES"
+o=$(R "$B" --theme aurora --script "wait:1000;menu?;quit"); chk menu "$o" "MENU Shell: new-tab,new-window"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:seq 60;press:Enter;wait:500;keys:echo last;press:Enter;wait:400;jump:-1;quit"); chk jump "$o" "JUMP ok=true"
 # a run that was killed, timed out or aborted (exit code 124 or more) is a failure, even when its lines were right
 if [ -s "$T/.crashes" ]; then while read -r l; do f=$((f+1)); echo "FAIL crash-or-timeout: $l"; done < "$T/.crashes"; else p=$((p+1)); fi
 echo "RESULT rscheck: $p passed, $f failed"

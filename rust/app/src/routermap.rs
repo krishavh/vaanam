@@ -435,7 +435,6 @@ pub fn to_intent(name: &str, args: &Value, line: &str) -> Option<Intent> {
 mod tests {
     use super::*;
     use crate::nl::{Router, WhichFn, RunFn};
-    use std::collections::HashMap;
 
     fn fake_run(_argv: &[&str], _timeout: f64) -> (i32, String) {
         (1, String::new())

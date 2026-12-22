@@ -276,6 +276,82 @@ pub fn foreground_name(shell_pid: i32) -> Option<String> {
     }
 }
 
+/// Bytes for the shell for a macOS text key, or None when the key is not one.
+/// `key` is the lower-case key name of `normalize_key` in main.rs:
+/// "left", "right", "backspace", "delete".
+pub fn mac_text_key(
+    key: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    cmd: bool,
+) -> Option<&'static str> {
+    if ctrl || shift {
+        return None;
+    }
+    if alt && cmd {
+        return None;
+    }
+    if !alt && !cmd {
+        return None;
+    }
+    match key {
+        "left" => {
+            if alt {
+                Some("\x1bb")
+            } else {
+                Some("\x01")
+            }
+        }
+        "right" => {
+            if alt {
+                Some("\x1bf")
+            } else {
+                Some("\x05")
+            }
+        }
+        "backspace" => {
+            if alt {
+                Some("\x1b\x7f")
+            } else {
+                Some("\x15")
+            }
+        }
+        "delete" => {
+            if alt {
+                Some("\x1bd")
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// True when the modifiers mean "move to the pane in that direction".
+/// Linux: Alt alone. macOS with text keys on: Cmd+Option. macOS with text keys off: Alt alone
+/// (the old behaviour) or Cmd+Option.
+pub fn pane_nav_mods(
+    mac: bool,
+    text_keys: bool,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    cmd: bool,
+) -> bool {
+    if ctrl || shift {
+        return false;
+    }
+    if !mac {
+        return alt && !cmd;
+    }
+    if text_keys {
+        alt && cmd
+    } else {
+        alt
+    }
+}
+
 /// Pure decision for the open-file limit: only macOS lowers it, and only when
 /// the soft limit is above 10240. The target never exceeds the hard limit.
 fn nofile_target(cur: u64, max: u64, mac: bool) -> Option<u64> {
@@ -410,5 +486,285 @@ mod tests {
             got,
             Some("/usr/bin:/Users/u/.local/bin:/Users/u/.cargo/bin".to_string())
         );
+    }
+
+    #[test]
+    fn mac_path_fix_empty_home_uses_root_dot_dirs() {
+        let exists = |p: &str| p == "/.local/bin" || p == "/.cargo/bin";
+        let got = mac_path_fix("", "", &exists);
+        assert_eq!(
+            got,
+            Some("/usr/bin:/bin:/usr/sbin:/sbin:/.local/bin:/.cargo/bin".to_string())
+        );
+    }
+
+    #[test]
+    fn mac_path_fix_non_ascii_home() {
+        let home = format!(
+            "/Users/{}/{}",
+            "\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}",
+            "\u{1f600}"
+        );
+        let want = format!("{}/.local/bin", home);
+        let exists = |p: &str| p == want;
+        let got = mac_path_fix("/usr/bin", &home, &exists);
+        assert_eq!(got, Some(format!("/usr/bin:{}", want)));
+    }
+
+    #[test]
+    fn mac_path_fix_very_long_current() {
+        let mut parts: Vec<String> = Vec::new();
+        for i in 0..500 {
+            parts.push(format!("/d{}", i));
+        }
+        let current = parts.join(":");
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix(&current, "/Users/u", &exists);
+        let want = format!("{}:/opt/homebrew/bin", current);
+        assert_eq!(got, Some(want));
+    }
+
+    #[test]
+    fn mac_path_fix_repeated_calls_same() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let a = mac_path_fix("/usr/bin", "/Users/u", &exists);
+        let b = mac_path_fix("/usr/bin", "/Users/u", &exists);
+        assert_eq!(a, b);
+        assert!(a.is_some());
+    }
+
+    #[test]
+    fn mac_path_fix_duplicate_current_entries_kept() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("/usr/bin:/usr/bin", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some("/usr/bin:/usr/bin:/opt/homebrew/bin".to_string())
+        );
+    }
+
+    #[test]
+    fn mac_path_fix_empty_entries_dropped() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("::/usr/bin::", "/Users/u", &exists);
+        assert_eq!(got, Some("/usr/bin:/opt/homebrew/bin".to_string()));
+    }
+
+    #[test]
+    fn mac_path_fix_multiple_trailing_slashes_same() {
+        let exists = |p: &str| p == "/opt/homebrew/bin";
+        let got = mac_path_fix("/opt/homebrew/bin///:/usr/bin", "/Users/u", &exists);
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn mac_path_fix_all_candidates_in_order() {
+        let exists = |_p: &str| true;
+        let got = mac_path_fix("/usr/bin", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some(
+                "/usr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/Users/u/.local/bin:/Users/u/.cargo/bin"
+                    .to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn mac_path_fix_exists_queried_in_order() {
+        use std::cell::RefCell;
+        let calls = RefCell::new(Vec::new());
+        let exists = |p: &str| {
+            calls.borrow_mut().push(p.to_string());
+            false
+        };
+        let got = mac_path_fix("/usr/bin", "/Users/u", &exists);
+        assert_eq!(got, None);
+        assert_eq!(
+            *calls.borrow(),
+            vec![
+                "/opt/homebrew/bin".to_string(),
+                "/opt/homebrew/sbin".to_string(),
+                "/usr/local/bin".to_string(),
+                "/Users/u/.local/bin".to_string(),
+                "/Users/u/.cargo/bin".to_string(),
+            ]
+        );
+    }
+
+    #[test]
+    fn nofile_target_boundary_10240() {
+        assert_eq!(nofile_target(10240, u64::MAX, true), None);
+        assert_eq!(nofile_target(10241, u64::MAX, true), Some(10240));
+    }
+
+    #[test]
+    fn nofile_target_hard_limit_zero() {
+        assert_eq!(nofile_target(1048576, 0, true), Some(0));
+    }
+
+    #[test]
+    fn nofile_target_hard_limit_below_target() {
+        assert_eq!(nofile_target(1048576, 10239, true), Some(10239));
+    }
+
+    #[test]
+    fn nofile_target_cur_zero() {
+        assert_eq!(nofile_target(0, u64::MAX, true), None);
+    }
+
+    #[test]
+    fn nofile_target_mac_false_large() {
+        assert_eq!(nofile_target(u64::MAX, u64::MAX, false), None);
+    }
+
+    #[test]
+    fn pid_cwd_nonpositive_none() {
+        assert_eq!(pid_cwd(0), None);
+        assert_eq!(pid_cwd(-1), None);
+    }
+
+    #[test]
+    fn pid_cwd_huge_pid_none() {
+        assert_eq!(pid_cwd(i32::MAX), None);
+    }
+
+    #[test]
+    fn foreground_name_nonpositive_none() {
+        assert_eq!(foreground_name(0), None);
+        assert_eq!(foreground_name(-1), None);
+    }
+
+    #[test]
+    fn foreground_name_huge_pid_none() {
+        assert_eq!(foreground_name(i32::MAX), None);
+    }
+
+    #[test]
+    fn default_font_known_values() {
+        let f = default_font();
+        assert!(f == "Menlo 13" || f == "Ubuntu Mono 13");
+    }
+
+    #[test]
+    fn fix_gui_path_linux_empty() {
+        if !is_mac() {
+            assert!(fix_gui_path().is_empty());
+        }
+    }
+
+    #[test]
+    fn clamp_nofile_linux_none() {
+        if !is_mac() {
+            assert_eq!(clamp_nofile(), None);
+        }
+    }
+
+    #[test]
+    fn mac_text_key_option_left() {
+        assert_eq!(mac_text_key("left", false, false, true, false), Some("\x1bb"));
+    }
+
+    #[test]
+    fn mac_text_key_option_right() {
+        assert_eq!(mac_text_key("right", false, false, true, false), Some("\x1bf"));
+    }
+
+    #[test]
+    fn mac_text_key_option_backspace() {
+        assert_eq!(
+            mac_text_key("backspace", false, false, true, false),
+            Some("\x1b\x7f")
+        );
+    }
+
+    #[test]
+    fn mac_text_key_option_delete() {
+        assert_eq!(mac_text_key("delete", false, false, true, false), Some("\x1bd"));
+    }
+
+    #[test]
+    fn mac_text_key_cmd_left() {
+        assert_eq!(mac_text_key("left", false, false, false, true), Some("\x01"));
+    }
+
+    #[test]
+    fn mac_text_key_cmd_right() {
+        assert_eq!(mac_text_key("right", false, false, false, true), Some("\x05"));
+    }
+
+    #[test]
+    fn mac_text_key_cmd_backspace() {
+        assert_eq!(
+            mac_text_key("backspace", false, false, false, true),
+            Some("\x15")
+        );
+    }
+
+    #[test]
+    fn mac_text_key_left_all_modifiers() {
+        for &ctrl in &[false, true] {
+            for &shift in &[false, true] {
+                for &alt in &[false, true] {
+                    for &cmd in &[false, true] {
+                        let got = mac_text_key("left", ctrl, shift, alt, cmd);
+                        let want = if !ctrl && !shift && alt && !cmd {
+                            Some("\x1bb")
+                        } else if !ctrl && !shift && !alt && cmd {
+                            Some("\x01")
+                        } else {
+                            None
+                        };
+                        assert_eq!(
+                            got, want,
+                            "ctrl={} shift={} alt={} cmd={}",
+                            ctrl, shift, alt, cmd
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mac_text_key_unknown_keys() {
+        for key in ["up", "down", "a", "", "Left"] {
+            assert_eq!(mac_text_key(key, false, false, true, false), None);
+            assert_eq!(mac_text_key(key, false, false, false, true), None);
+        }
+    }
+
+    #[test]
+    fn pane_nav_mods_linux_alt() {
+        assert!(pane_nav_mods(false, true, false, false, true, false));
+        assert!(pane_nav_mods(false, false, false, false, true, false));
+    }
+
+    #[test]
+    fn pane_nav_mods_linux_alt_cmd_false() {
+        assert!(!pane_nav_mods(false, true, false, false, true, true));
+        assert!(!pane_nav_mods(false, false, false, false, true, true));
+    }
+
+    #[test]
+    fn pane_nav_mods_mac_text_keys_on() {
+        assert!(!pane_nav_mods(true, true, false, false, true, false));
+        assert!(pane_nav_mods(true, true, false, false, true, true));
+        assert!(!pane_nav_mods(true, true, false, false, false, true));
+    }
+
+    #[test]
+    fn pane_nav_mods_mac_text_keys_off() {
+        assert!(pane_nav_mods(true, false, false, false, true, false));
+        assert!(pane_nav_mods(true, false, false, false, true, true));
+        assert!(!pane_nav_mods(true, false, false, false, false, true));
+    }
+
+    #[test]
+    fn pane_nav_mods_ctrl_shift_false() {
+        assert!(!pane_nav_mods(false, true, true, false, true, false));
+        assert!(!pane_nav_mods(false, true, false, true, true, false));
+        assert!(!pane_nav_mods(true, true, true, false, true, true));
+        assert!(!pane_nav_mods(true, true, false, true, true, true));
     }
 }

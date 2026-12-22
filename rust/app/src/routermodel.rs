@@ -837,4 +837,277 @@ done\n";
         router.close();
         router.close();
     }
+
+    #[test]
+    fn clean_text_empty() {
+        assert_eq!(clean_text(""), "");
+    }
+
+    #[test]
+    fn clean_text_controls_become_spaces() {
+        assert_eq!(clean_text("a\tb\nc\rd\u{7f}e"), "a b c d e");
+        assert_eq!(clean_text("\u{1}\u{2}\u{1f}"), "   ");
+    }
+
+    #[test]
+    fn clean_text_keeps_non_ascii() {
+        let tamil = "\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}";
+        assert_eq!(clean_text(tamil), tamil);
+        let emoji = "hi \u{1f600} there";
+        assert_eq!(clean_text(emoji), emoji);
+        let combining = "e\u{0301}a\u{0308}";
+        assert_eq!(clean_text(combining), combining);
+    }
+
+    #[test]
+    fn clean_text_truncates_by_chars_not_bytes() {
+        let tamil = "\u{0ba4}";
+        let long: String = std::iter::repeat(tamil).take(MAX_TEXT + 50).collect();
+        let out = clean_text(&long);
+        assert_eq!(out.chars().count(), MAX_TEXT);
+        assert_eq!(out, std::iter::repeat(tamil).take(MAX_TEXT).collect::<String>());
+    }
+
+    #[test]
+    fn clean_text_boundary_multibyte() {
+        let mut s: String = std::iter::repeat('a').take(MAX_TEXT - 1).collect();
+        s.push('\u{1f600}');
+        s.push('z');
+        let out = clean_text(&s);
+        assert_eq!(out.chars().count(), MAX_TEXT);
+        assert!(out.ends_with('\u{1f600}'));
+    }
+
+    #[test]
+    fn is_executable_missing_and_dir() {
+        let dir = temp_dir("exec");
+        assert!(!is_executable(&dir.join("nope")));
+        assert!(!is_executable(&dir));
+        let f = dir.join("plain");
+        let _ = fs::write(&f, "x");
+        assert!(!is_executable(&f));
+        let x = write_script(&dir, "run", "#!/bin/sh\nexit 0\n");
+        assert!(is_executable(&x));
+    }
+
+    #[test]
+    fn find_in_empty_env_falls_back() {
+        let dir = temp_dir("emptyenv");
+        let data = dir.join("vaanam");
+        let bin_dir = data.join("bin");
+        let model_dir = data.join("models").join("router");
+        let _ = fs::create_dir_all(&bin_dir);
+        let _ = fs::create_dir_all(&model_dir);
+        let bin = write_script(&bin_dir, "vaanam-router", "#!/bin/sh\nexit 0\n");
+        let env_fn = |k: &str| match k {
+            "XDG_DATA_HOME" => Some(dir.to_string_lossy().to_string()),
+            "VAANAM_ROUTER_BIN" => Some(String::new()),
+            "VAANAM_ROUTER_MODEL" => Some(String::new()),
+            _ => None,
+        };
+        let got = find_in(&env_fn, &dir, None, None, None);
+        assert_eq!(got, Some((bin, model_dir)));
+    }
+
+    #[test]
+    fn find_in_env_missing_path_fails() {
+        let dir = temp_dir("missingenv");
+        let env_fn = |k: &str| match k {
+            "VAANAM_ROUTER_BIN" => Some(dir.join("nope").to_string_lossy().to_string()),
+            "VAANAM_ROUTER_MODEL" => Some(dir.to_string_lossy().to_string()),
+            _ => None,
+        };
+        assert!(find_in(&env_fn, &dir, None, None, None).is_none());
+    }
+
+    #[test]
+    fn find_in_model_is_file_fails() {
+        let dir = temp_dir("modelfile");
+        let bin = write_script(&dir, "vaanam-router", "#!/bin/sh\nexit 0\n");
+        let model = dir.join("model");
+        let _ = fs::write(&model, "not a dir");
+        let env_fn = |k: &str| match k {
+            "VAANAM_ROUTER_BIN" => Some(bin.to_string_lossy().to_string()),
+            "VAANAM_ROUTER_MODEL" => Some(model.to_string_lossy().to_string()),
+            _ => None,
+        };
+        assert!(find_in(&env_fn, &dir, None, None, None).is_none());
+    }
+
+    #[test]
+    fn available_requires_model_files() {
+        let dir = temp_dir("avail");
+        let bin = write_script(&dir, "vaanam-router", "#!/bin/sh\nexit 0\n");
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model.clone(), 600.0);
+        assert!(!router.available());
+        for name in ["config.json", "tokenizer.json", "model.safetensors"] {
+            let _ = fs::write(model.join(name), "{}");
+        }
+        assert!(router.available());
+        router.close();
+    }
+
+    #[test]
+    fn stats_line_initial() {
+        let dir = temp_dir("stats");
+        let bin = write_script(&dir, "vaanam-router", "#!/bin/sh\nexit 0\n");
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert_eq!(
+            router.stats_line(),
+            "asks=0 answers=0 starts=0 timeouts=0 running=false last_ms=none"
+        );
+        router.close();
+    }
+
+    #[test]
+    fn ask_empty_and_whitespace_do_nothing() {
+        let dir = temp_dir("emptyask");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":\"noop\",\"args\":{}}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "empty-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("", Duration::from_secs(2)).is_none());
+        assert!(router.ask("   \t\n", Duration::from_secs(2)).is_none());
+        assert!(router.ask("\u{1}\u{2}", Duration::from_secs(2)).is_none());
+        let line = router.stats_line();
+        assert!(line.contains("asks=0"), "{}", line);
+        assert!(line.contains("starts=0"), "{}", line);
+        router.close();
+    }
+
+    #[test]
+    fn ask_non_ascii_text() {
+        let dir = temp_dir("utf8ask");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":\"echo\",\"args\":{\"ok\":true}}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "utf8-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        let ans = router.ask("\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd} \u{1f600}", Duration::from_secs(4));
+        assert!(ans.is_some());
+        let (name, _) = ans.unwrap();
+        assert_eq!(name, "echo");
+        router.close();
+    }
+
+    #[test]
+    fn ask_wrong_json_types() {
+        let dir = temp_dir("badjson");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":123,\"args\":{}}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "bad-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("hi", Duration::from_secs(4)).is_none());
+        router.close();
+    }
+
+    #[test]
+    fn ask_args_not_object() {
+        let dir = temp_dir("badargs");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":\"x\",\"args\":\"nope\"}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "badargs-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("hi", Duration::from_secs(4)).is_none());
+        router.close();
+    }
+
+    #[test]
+    fn ask_error_field_returns_none() {
+        let dir = temp_dir("errfield");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"error\":\"boom\"}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "err-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("hi", Duration::from_secs(4)).is_none());
+        let line = router.stats_line();
+        assert!(line.contains("answers=0"), "{}", line);
+        router.close();
+    }
+
+    #[test]
+    fn ask_invalid_json_kills_child() {
+        let dir = temp_dir("invalidjson");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf 'not json\\n'\n\
+done\n";
+        let bin = write_script(&dir, "invalid-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("hi", Duration::from_secs(4)).is_none());
+        let line = router.stats_line();
+        assert!(line.contains("running=false"), "{}", line);
+        router.close();
+    }
+
+    #[test]
+    fn ask_ms_zero_and_large() {
+        let dir = temp_dir("msvals");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":\"x\",\"args\":{},\"ms\":0}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "ms-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        assert!(router.ask("hi", Duration::from_secs(4)).is_some());
+        let line = router.stats_line();
+        assert!(line.contains("last_ms=0"), "{}", line);
+        router.close();
+    }
+
+    #[test]
+    fn ask_repeated_calls() {
+        let dir = temp_dir("repeat");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+while IFS= read -r line; do\n\
+  printf '{\"name\":\"ping\",\"args\":{\"target\":\"all\"}}\\n'\n\
+done\n";
+        let bin = write_script(&dir, "repeat-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = ModelRouter::new(bin, model, 600.0);
+        for _ in 0..3 {
+            assert!(router.ask("ping", Duration::from_secs(4)).is_some());
+        }
+        let line = router.stats_line();
+        assert!(line.contains("asks=3"), "{}", line);
+        assert!(line.contains("answers=3"), "{}", line);
+        assert!(line.contains("starts=1"), "{}", line);
+        router.close();
+    }
 }

@@ -2,7 +2,7 @@
 //! vaanam/ghost.py). No plain-English, no AI, no status texts.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 use gtk4::glib;
@@ -10,6 +10,7 @@ use gtk4::prelude::*;
 use gtk4::{pango, Label};
 use vte4::prelude::*;
 
+use crate::calc;
 use crate::nl;
 use crate::suggest::SuggestEngine;
 
@@ -23,6 +24,13 @@ const REMOTE_SHELLS: &[&str] = &["ssh", "mosh", "mosh-client"];
 const ELLIPSIS: char = '\u{2026}';
 const CTRL_RET: &str = "\u{2303}\u{23ce}";
 const RET: &str = "\u{23ce}";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Offer {
+    pub command: String,
+    pub hint: String,
+    pub fix: bool,
+}
 
 fn has_control(s: &str) -> bool {
     s.chars().any(|c| (c as u32) < 32 || (c as u32) == 127)
@@ -74,7 +82,7 @@ fn split_row(text: &str, col: usize) -> Option<(String, String)> {
     if let Some(s) = t.strip_suffix('\r') {
         t = s;
     }
-    if t.contains('\n') || t.contains('\t') {
+    if t.contains('\n') || t.contains('\t') || t.contains('\r') {
         return None;
     }
     for ch in t.chars() {
@@ -144,11 +152,11 @@ fn cut_suffix(suffix: &str, room: usize) -> Option<String> {
     if room < 2 {
         return None;
     }
-    let chars: Vec<char> = suffix.chars().collect();
-    if chars.len() <= room {
+    let units: usize = suffix.chars().map(|c| c.len_utf16()).sum();
+    if units <= room {
         return Some(suffix.to_string());
     }
-    let mut out: String = chars[..room - 1].iter().collect();
+    let mut out: String = suffix.chars().take(room - 1).collect();
     out.push(ELLIPSIS);
     Some(out)
 }
@@ -223,6 +231,11 @@ pub struct Ghost {
     last_before: RefCell<Option<String>>,
     capture_retry_pending: Cell<bool>,
     keys_before: RefCell<Option<String>>,
+    offer: RefCell<Option<Offer>>,
+    offer_shown: Cell<bool>,
+    calc: RefCell<Option<calc::Answer>>,
+    flash: RefCell<Option<String>>,
+    self_weak: RefCell<Weak<Ghost>>,
 }
 
 impl Ghost {
@@ -240,7 +253,7 @@ impl Ghost {
         label.set_xalign(0.0);
         label.set_ellipsize(pango::EllipsizeMode::None);
         label.add_css_class("vaanam-ghost");
-        Rc::new(Ghost {
+        Rc::new_cyclic(|weak| Ghost {
             label,
             term: term.clone(),
             engine,
@@ -279,11 +292,32 @@ impl Ghost {
             last_before: RefCell::new(None),
             capture_retry_pending: Cell::new(false),
             keys_before: RefCell::new(Some(String::new())),
+            offer: RefCell::new(None),
+            offer_shown: Cell::new(false),
+            calc: RefCell::new(None),
+            flash: RefCell::new(None),
+            self_weak: RefCell::new(weak.clone()),
         })
     }
 
     pub fn label(&self) -> &Label {
         &self.label
+    }
+
+    pub fn set_offer(&self, o: Option<Offer>) {
+        *self.offer.borrow_mut() = o;
+        self.offer_shown.set(false);
+        if let Some(g) = self.self_weak.borrow().upgrade() {
+            g.schedule_refresh();
+        }
+    }
+
+    pub fn offer(&self) -> Option<Offer> {
+        self.offer.borrow().clone()
+    }
+
+    pub fn is_remote(&self) -> bool {
+        self.remote.get()
     }
 
     #[allow(dead_code)]
@@ -317,6 +351,9 @@ impl Ghost {
     }
 
     pub fn visible_suffix(&self) -> Option<String> {
+        if self.calc.borrow().is_some() {
+            return None;
+        }
         if self.label.is_visible() {
             self.suffix.borrow().clone()
         } else {
@@ -339,6 +376,11 @@ impl Ghost {
 
     pub fn typed(&self) -> Option<String> {
         self.typed.borrow().clone()
+    }
+
+    /// The captured prompt text, if any (used to size output regions).
+    pub fn prompt_text(&self) -> Option<String> {
+        self.prompt.borrow().clone()
     }
 
     /// (kind, command, source) for the `nl?` script step.
@@ -390,15 +432,25 @@ impl Ghost {
             None => "-".to_string(),
         };
         let cap_row = self.cap_row.borrow().clone();
+        let offer_s = match self.offer.borrow().clone() {
+            Some(o) => o.command,
+            None => "-".to_string(),
+        };
+        let calc_s = match self.calc.borrow().clone() {
+            Some(a) => a.text,
+            None => "-".to_string(),
+        };
         format!(
-            "why={} cap={} tries={} fg={} prompt={} keyed={} {}",
+            "why={} cap={} tries={} fg={} prompt={} keyed={} {} offer={} calc={}",
             why,
             cap,
             self.cap_tries.get(),
             fg_s,
             prompt,
             self.keyed.get(),
-            cap_row
+            cap_row,
+            offer_s,
+            calc_s
         )
     }
 
@@ -581,11 +633,14 @@ impl Ghost {
             Some(t) => t.to_string(),
             None => {
                 *self.typed.borrow_mut() = None;
+                *self.calc.borrow_mut() = None;
+                *self.flash.borrow_mut() = None;
                 *self.why.borrow_mut() = "prompt-changed";
                 self.hide();
                 return;
             }
         };
+        let remote = self.remote.get();
         if typed.is_empty() {
             *self.typed.borrow_mut() = Some(String::new());
             *self.ans.borrow_mut() = None;
@@ -593,7 +648,21 @@ impl Ghost {
             *self.intent.borrow_mut() = None;
             *self.last_line.borrow_mut() = None;
             *self.fail.borrow_mut() = None;
+            *self.calc.borrow_mut() = None;
+            *self.flash.borrow_mut() = None;
             self.dismissed.set(false);
+            let offer = self.offer.borrow().clone();
+            if let Some(o) = offer {
+                if !remote && !self.dismissed.get() {
+                    *self.suffix.borrow_mut() = Some(o.command.clone());
+                    self.offer_shown.set(true);
+                    *self.why.borrow_mut() = "offer";
+                    self.show();
+                    return;
+                }
+            }
+            self.offer_shown.set(false);
+            *self.suffix.borrow_mut() = None;
             *self.why.borrow_mut() = "empty";
             self.hide();
             return;
@@ -604,19 +673,33 @@ impl Ghost {
         }
         *self.typed.borrow_mut() = Some(typed.clone());
 
-        let remote = self.remote.get();
-        let cwd = if remote {
-            None
+        let mut offer_suffix: Option<String> = None;
+        let cur_offer = self.offer.borrow().clone();
+        if let Some(o) = cur_offer {
+            if !remote && o.command.starts_with(&typed) && o.command.len() > typed.len() {
+                offer_suffix = Some(o.command[typed.len()..].to_string());
+            } else if !o.command.starts_with(&typed) {
+                *self.offer.borrow_mut() = None;
+                self.offer_shown.set(false);
+            }
+        }
+        let suffix = if let Some(s) = offer_suffix {
+            self.offer_shown.set(false);
+            Some(s)
         } else {
-            crate::os::pid_cwd(self.pid.get())
-        };
-        let sug = {
-            let mut eng = self.engine.borrow_mut();
-            eng.suggest(&typed, cwd.as_deref(), remote)
-        };
-        let suffix = match sug {
-            Some(s) if !s.suffix.is_empty() => Some(s.suffix),
-            _ => None,
+            let cwd = if remote {
+                None
+            } else {
+                crate::os::pid_cwd(self.pid.get())
+            };
+            let sug = {
+                let mut eng = self.engine.borrow_mut();
+                eng.suggest(&typed, cwd.as_deref(), remote)
+            };
+            match sug {
+                Some(s) if !s.suffix.is_empty() => Some(s.suffix),
+                _ => None,
+            }
         };
         *self.suffix.borrow_mut() = suffix.clone();
 
@@ -633,6 +716,8 @@ impl Ghost {
             && self.intent.borrow().is_none()
             && !self.busy.get()
             && self.fail.borrow().is_none()
+            && self.calc.borrow().is_none()
+            && self.flash.borrow().is_none()
         {
             *self.why.borrow_mut() = "no-suggestion";
             self.hide();
@@ -650,6 +735,15 @@ impl Ghost {
         self.ask.set(false);
         *self.intent.borrow_mut() = None;
         *self.fail.borrow_mut() = None;
+        *self.calc.borrow_mut() = None;
+
+        let calc_ans = glib::DateTime::now_local()
+            .ok()
+            .and_then(|dt| calc::answer(typed, dt.to_unix(), dt.utc_offset().as_seconds()));
+        if let Some(a) = calc_ans {
+            *self.calc.borrow_mut() = Some(a);
+            return;
+        }
 
         if let Some(q) = nl::shortcut_request(typed) {
             *self.intent.borrow_mut() = Some(("shortcuts".to_string(), q));
@@ -676,29 +770,43 @@ impl Ghost {
 
     fn build_parts(&self) -> Vec<(String, &'static str)> {
         let mut parts: Vec<(String, &'static str)> = Vec::new();
-        if let Some(s) = self.suffix.borrow().clone() {
-            if !s.is_empty() {
-                parts.push((s, "g"));
+        let calc_ans = self.calc.borrow().clone();
+        if let Some(a) = calc_ans {
+            parts.push((format!("   {}", a.text), "a"));
+            parts.push((format!("   {}  copy", CTRL_RET), "h"));
+        } else {
+            if let Some(s) = self.suffix.borrow().clone() {
+                if !s.is_empty() {
+                    parts.push((s, "g"));
+                }
+            }
+            if self.offer_shown.get() {
+                if let Some(o) = self.offer.borrow().clone() {
+                    parts.push((format!("   {}", o.hint), "h"));
+                }
+            }
+            if let Some(a) = self.ans.borrow().clone() {
+                parts.push((format!("   {}  {}", CTRL_RET, a.command), "a"));
+                if !a.note.is_empty() {
+                    parts.push((format!(" ({})", a.note), "h"));
+                }
+            } else if self.ask.get() && self.fail.borrow().is_none() {
+                parts.push((format!("   {}  look it up", CTRL_RET), "h"));
+            }
+            if let Some((name, _q)) = self.intent.borrow().clone() {
+                if name == "shortcuts" {
+                    parts.push((format!("   {}  show shortcuts", RET), "h"));
+                }
+            }
+            if self.busy.get() {
+                parts.push((format!("   {} {}", ELLIPSIS, self.status.borrow()), "a"));
+            }
+            if let Some(f) = self.fail.borrow().clone() {
+                parts.push((format!("   {}", f), "h"));
             }
         }
-        if let Some(a) = self.ans.borrow().clone() {
-            parts.push((format!("   {}  {}", CTRL_RET, a.command), "a"));
-            if !a.note.is_empty() {
-                parts.push((format!(" ({})", a.note), "h"));
-            }
-        } else if self.ask.get() && self.fail.borrow().is_none() {
-            parts.push((format!("   {}  look it up", CTRL_RET), "h"));
-        }
-        if let Some((name, _q)) = self.intent.borrow().clone() {
-            if name == "shortcuts" {
-                parts.push((format!("   {}  show shortcuts", RET), "h"));
-            }
-        }
-        if self.busy.get() {
-            parts.push((format!("   {} {}", ELLIPSIS, self.status.borrow()), "a"));
-        }
-        if let Some(f) = self.fail.borrow().clone() {
-            parts.push((format!("   {}", f), "h"));
+        if let Some(f) = self.flash.borrow().clone() {
+            parts.push((format!("   {}", f), "a"));
         }
         parts
     }
@@ -852,6 +960,12 @@ impl Ghost {
     }
 
     pub fn dismiss(&self) -> bool {
+        if self.offer.borrow().is_some() {
+            *self.offer.borrow_mut() = None;
+            self.offer_shown.set(false);
+            self.hide();
+            return true;
+        }
         if !self.label.is_visible() {
             return false;
         }
@@ -861,7 +975,23 @@ impl Ghost {
     }
 
     pub fn ctrl_enter(self: &Rc<Self>) -> bool {
-        if let Some(a) = self.ans.borrow().clone() {
+        let cur_calc = self.calc.borrow().clone();
+        if let Some(a) = cur_calc {
+            self.label.display().clipboard().set_text(&a.value);
+            self.feed("\x15");
+            *self.flash.borrow_mut() = Some(format!("copied {}", a.value));
+            let weak = Rc::downgrade(self);
+            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                if let Some(g) = weak.upgrade() {
+                    *g.flash.borrow_mut() = None;
+                    g.refresh();
+                }
+            });
+            self.refresh();
+            return true;
+        }
+        let cur_ans = self.ans.borrow().clone();
+        if let Some(a) = cur_ans {
             if !a.command.is_empty() {
                 self.feed("\x15");
                 self.feed(&a.command);
@@ -876,6 +1006,24 @@ impl Ghost {
     }
 
     pub fn enter_intent(self: &Rc<Self>) -> bool {
+        let typed = self.typed.borrow().clone().unwrap_or_default();
+        if typed.starts_with('=') {
+            let cur_calc = self.calc.borrow().clone();
+            if let Some(a) = cur_calc {
+                self.label.display().clipboard().set_text(&a.value);
+                self.feed("\x15");
+                *self.flash.borrow_mut() = Some(format!("copied {}", a.value));
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    if let Some(g) = weak.upgrade() {
+                        *g.flash.borrow_mut() = None;
+                        g.refresh();
+                    }
+                });
+                self.refresh();
+                return true;
+            }
+        }
         let pair = self.intent.borrow().clone();
         if let Some((name, query)) = pair {
             if name == "shortcuts" {
@@ -1001,6 +1149,8 @@ impl Ghost {
             let mut eng = self.engine.borrow_mut();
             eng.remember(&line, cwd.as_deref());
         }
+        *self.offer.borrow_mut() = None;
+        self.offer_shown.set(false);
         *self.prompt.borrow_mut() = None;
         self.last_fg_check.set(None);
         self.started_at.set(Some(std::time::Instant::now()));
@@ -1017,6 +1167,8 @@ impl Ghost {
         self.busy.set(false);
         *self.status.borrow_mut() = String::new();
         *self.fail.borrow_mut() = None;
+        *self.calc.borrow_mut() = None;
+        *self.flash.borrow_mut() = None;
         self.dismissed.set(false);
         self.hide();
     }
@@ -1134,5 +1286,281 @@ mod tests {
         assert_eq!(cut_suffix("ab", 2).as_deref(), Some("ab"));
         assert!(cut_suffix("abc", 1).is_none());
         assert!(cut_suffix("abc", 0).is_none());
+    }
+
+    #[test]
+    fn has_control_edges() {
+        assert!(!has_control(""));
+        assert!(!has_control("abc"));
+        assert!(!has_control("\u{00E9}"));
+        assert!(!has_control("\u{65E5}"));
+        assert!(!has_control("\u{1F642}"));
+        assert!(!has_control("e\u{0301}"));
+        assert!(has_control("\n"));
+        assert!(has_control("\t"));
+        assert!(has_control("\r"));
+        assert!(has_control("\u{001B}"));
+        assert!(has_control("\u{007F}"));
+        assert!(has_control("\u{0000}"));
+        assert!(has_control("a\u{007F}b"));
+    }
+
+    #[test]
+    fn escape_row_text_edges() {
+        assert_eq!(escape_row_text(""), "");
+        assert_eq!(escape_row_text("abc"), "abc");
+        assert_eq!(escape_row_text("a b"), "a b");
+        assert_eq!(escape_row_text("\n"), "\\u{000A}");
+        assert_eq!(escape_row_text("\t"), "\\u{0009}");
+        assert_eq!(escape_row_text("\u{007F}"), "\\u{007F}");
+        assert_eq!(escape_row_text("\u{00E9}"), "\\u{00E9}");
+        assert_eq!(escape_row_text("\u{65E5}"), "\\u{65E5}");
+        assert_eq!(escape_row_text("\u{1F642}"), "\\u{1F642}");
+        assert_eq!(escape_row_text("e\u{0301}"), "e\\u{0301}");
+        let exact = "a".repeat(120);
+        assert_eq!(escape_row_text(&exact), exact);
+        let long = "a".repeat(130);
+        assert_eq!(escape_row_text(&long), "a".repeat(120));
+        let mixed = format!("{}\u{00E9}b", "a".repeat(119));
+        assert_eq!(
+            escape_row_text(&mixed),
+            format!("{}\\u{{00E9}}", "a".repeat(119))
+        );
+    }
+
+    #[test]
+    fn is_wide_boundaries() {
+        assert!(!is_wide('\u{10FF}'));
+        assert!(is_wide('\u{1100}'));
+        assert!(is_wide('\u{115F}'));
+        assert!(!is_wide('\u{1160}'));
+        assert!(!is_wide('\u{2E7F}'));
+        assert!(is_wide('\u{2E80}'));
+        assert!(is_wide('\u{A4CF}'));
+        assert!(!is_wide('\u{A4D0}'));
+        assert!(!is_wide('\u{ABFF}'));
+        assert!(is_wide('\u{AC00}'));
+        assert!(is_wide('\u{D7A3}'));
+        assert!(!is_wide('\u{D7A4}'));
+        assert!(!is_wide('\u{F8FF}'));
+        assert!(is_wide('\u{F900}'));
+        assert!(is_wide('\u{FAFF}'));
+        assert!(!is_wide('\u{FB00}'));
+        assert!(!is_wide('\u{FE2F}'));
+        assert!(is_wide('\u{FE30}'));
+        assert!(is_wide('\u{FE4F}'));
+        assert!(!is_wide('\u{FE50}'));
+        assert!(!is_wide('\u{FEFF}'));
+        assert!(is_wide('\u{FF00}'));
+        assert!(is_wide('\u{FF60}'));
+        assert!(!is_wide('\u{FF61}'));
+        assert!(!is_wide('\u{FFDF}'));
+        assert!(is_wide('\u{FFE0}'));
+        assert!(is_wide('\u{FFE6}'));
+        assert!(!is_wide('\u{FFE7}'));
+        assert!(is_wide('\u{1F300}'));
+        assert!(is_wide('\u{1FAFF}'));
+        assert!(!is_wide('\u{1FB00}'));
+        assert!(is_wide('\u{20000}'));
+        assert!(is_wide('\u{3FFFD}'));
+        assert!(!is_wide('\u{3FFFE}'));
+        assert!(!is_wide('\u{0B85}'));
+        assert!(!is_wide('\u{0301}'));
+    }
+
+    #[test]
+    fn split_row_edges() {
+        assert_eq!(split_row("", 0), Some((String::new(), String::new())));
+        assert_eq!(split_row("", 3), Some(("   ".to_string(), String::new())));
+        assert_eq!(split_row("abc", 0), Some((String::new(), "abc".to_string())));
+        assert_eq!(split_row("abc", 3), Some(("abc".to_string(), String::new())));
+        assert_eq!(split_row("abc", 4), Some(("abc ".to_string(), String::new())));
+        assert_eq!(
+            split_row("\u{00E9}x", 1),
+            Some(("\u{00E9}".to_string(), "x".to_string()))
+        );
+        assert_eq!(
+            split_row("\u{0B85}x", 1),
+            Some(("\u{0B85}".to_string(), "x".to_string()))
+        );
+        assert_eq!(
+            split_row("e\u{0301}x", 2),
+            Some(("e\u{0301}".to_string(), "x".to_string()))
+        );
+        assert_eq!(split_row("\u{1F642}x", 1), None);
+        assert_eq!(
+            split_row("abc\n", 2),
+            Some(("ab".to_string(), "c".to_string()))
+        );
+        assert_eq!(
+            split_row("abc\r\n", 2),
+            Some(("ab".to_string(), "c".to_string()))
+        );
+        assert_eq!(split_row("abc\n\r", 2), None);
+        assert_eq!(split_row("abc\n\n", 2), None);
+        assert_eq!(split_row("a\tb", 1), None);
+        assert_eq!(split_row("a\nb", 1), None);
+    }
+
+    #[test]
+    fn split_row_middle_cr() {
+        assert_eq!(split_row("a\rb", 1), None);
+    }
+
+    #[test]
+    fn prompt_ok_edges() {
+        for c in PROMPT_CHARS {
+            let s = format!("{} ", c);
+            assert!(prompt_ok(&s, ""), "prompt char {:?}", c);
+        }
+        assert!(prompt_ok("$", ""));
+        assert!(prompt_ok("$ ", ""));
+        assert!(prompt_ok("$   ", ""));
+        assert!(prompt_ok(" $", ""));
+        assert!(prompt_ok("  $  ", ""));
+        assert!(prompt_ok("x$", ""));
+        assert!(prompt_ok("x$ ", ""));
+        assert!(!prompt_ok("$ x", ""));
+        assert!(!prompt_ok("x$  y", ""));
+        assert!(prompt_ok("$ ", " "));
+        assert!(prompt_ok("$ ", "\t"));
+        assert!(prompt_ok("$ ", "\n"));
+        assert!(!prompt_ok("$ ", "x"));
+        assert!(!prompt_ok("", ""));
+        assert!(!prompt_ok("   ", ""));
+        assert!(!prompt_ok("$ ", "   x"));
+        let max_ok = format!("{}$", "x".repeat(199));
+        assert_eq!(max_ok.chars().count(), 200);
+        assert!(prompt_ok(&max_ok, ""));
+        let too_long = format!("{}$", "x".repeat(200));
+        assert_eq!(too_long.chars().count(), 201);
+        assert!(!prompt_ok(&too_long, ""));
+        let max_with_space = format!("{}$ ", "x".repeat(198));
+        assert_eq!(max_with_space.chars().count(), 200);
+        assert!(prompt_ok(&max_with_space, ""));
+        let too_long_with_space = format!("{}$ ", "x".repeat(199));
+        assert_eq!(too_long_with_space.chars().count(), 201);
+        assert!(!prompt_ok(&too_long_with_space, ""));
+        assert!(prompt_ok("$\n", ""));
+        assert!(prompt_ok("$\t", ""));
+        assert!(prompt_ok("\u{03BB} ", ""));
+        assert!(prompt_ok("\u{03BB}", ""));
+        assert!(!prompt_ok("\u{03BB} x", ""));
+        assert!(!prompt_ok("\u{1F642}", ""));
+        assert!(!prompt_ok("$\u{0301}", ""));
+    }
+
+    #[test]
+    fn typed_ahead_prompt_edges() {
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", ""), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "x", "ec"), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", " ", "ec").as_deref(), Some("user@host:~$ "));
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "\t", "ec").as_deref(), Some("user@host:~$ "));
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "\n", "ec").as_deref(), Some("user@host:~$ "));
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "ecx"), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "c"), None);
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "ec "), None);
+        assert_eq!(typed_ahead_prompt("ec", "", "ec"), None);
+        assert_eq!(typed_ahead_prompt("$ ec", "", "ec").as_deref(), Some("$ "));
+        assert_eq!(typed_ahead_prompt("\u{03BB} ec", "", "ec").as_deref(), Some("\u{03BB} "));
+        assert_eq!(
+            typed_ahead_prompt("user@host:~$ \u{00E9}", "", "\u{00E9}").as_deref(),
+            Some("user@host:~$ ")
+        );
+        assert_eq!(
+            typed_ahead_prompt("user@host:~$ e\u{0301}", "", "e\u{0301}").as_deref(),
+            Some("user@host:~$ ")
+        );
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "ec").as_deref(), Some("user@host:~$ "));
+        assert_eq!(typed_ahead_prompt("user@host:~$ ec", "", "ec").as_deref(), Some("user@host:~$ "));
+    }
+
+    #[test]
+    fn cut_suffix_edges() {
+        assert_eq!(cut_suffix("", 2).as_deref(), Some(""));
+        assert!(cut_suffix("", 1).is_none());
+        assert!(cut_suffix("", 0).is_none());
+        assert_eq!(cut_suffix("a", 2).as_deref(), Some("a"));
+        assert_eq!(cut_suffix("ab", 2).as_deref(), Some("ab"));
+        assert_eq!(cut_suffix("abc", 2).as_deref(), Some("a\u{2026}"));
+        assert_eq!(cut_suffix("abc", 3).as_deref(), Some("abc"));
+        assert_eq!(cut_suffix("abcd", 3).as_deref(), Some("ab\u{2026}"));
+        assert_eq!(cut_suffix("\u{65E5}\u{672C}\u{8A9E}", 3).as_deref(), Some("\u{65E5}\u{672C}\u{8A9E}"));
+        assert_eq!(cut_suffix("\u{65E5}\u{672C}\u{8A9E}", 2).as_deref(), Some("\u{65E5}\u{2026}"));
+        assert_eq!(cut_suffix("\u{1F642}\u{1F642}", 2).as_deref(), Some("\u{1F642}\u{2026}"));
+        assert_eq!(cut_suffix("e\u{0301}x", 2).as_deref(), Some("e\u{2026}"));
+        assert_eq!(cut_suffix("e\u{0301}x", 3).as_deref(), Some("e\u{0301}x"));
+        assert_eq!(cut_suffix("abc", usize::MAX).as_deref(), Some("abc"));
+        assert_eq!(cut_suffix("a\u{2026}", 2).as_deref(), Some("a\u{2026}"));
+        assert_eq!(cut_suffix("abc", 2).as_deref(), Some("a\u{2026}"));
+    }
+
+    #[test]
+    fn offer_prefix_rule() {
+        let cmd = "git status";
+        assert!(cmd.starts_with(""));
+        assert!(cmd.starts_with("git"));
+        assert!(cmd.starts_with("git "));
+        assert!(cmd.starts_with("git s"));
+        assert!(!cmd.starts_with("git x"));
+        assert!(!cmd.starts_with("git status "));
+        let typed = "git s";
+        assert_eq!(&cmd[typed.len()..], "tatus");
+    }
+
+    #[test]
+    fn cut_parts_edges() {
+        assert!(cut_parts(Vec::new(), 0).is_empty());
+        assert!(cut_parts(Vec::new(), 5).is_empty());
+        let unchanged = vec![("ab".to_string(), "g"), ("cd".to_string(), "a")];
+        assert_eq!(cut_parts(unchanged.clone(), 4), unchanged);
+        assert!(cut_parts(vec![("abc".to_string(), "g")], 0).is_empty());
+        assert_eq!(
+            cut_parts(vec![("abc".to_string(), "g")], 1),
+            vec![("\u{2026}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("abc".to_string(), "g")], 2),
+            vec![("a\u{2026}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("ab".to_string(), "g"), ("cd".to_string(), "a")], 3),
+            vec![("ab".to_string(), "g"), ("\u{2026}".to_string(), "a")]
+        );
+        assert_eq!(
+            cut_parts(vec![("ab".to_string(), "g"), ("cd".to_string(), "a")], 2),
+            vec![("ab".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("ab".to_string(), "g"), ("cd".to_string(), "a")], 1),
+            vec![("\u{2026}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(
+                vec![
+                    ("a".to_string(), "g"),
+                    ("bc".to_string(), "a"),
+                    ("d".to_string(), "h")
+                ],
+                3
+            ),
+            vec![("a".to_string(), "g"), ("bc".to_string(), "a")]
+        );
+        assert_eq!(
+            cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 2),
+            vec![("\u{65E5}\u{2026}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 1),
+            vec![("\u{2026}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 3),
+            vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")]
+        );
+        assert_eq!(
+            cut_parts(vec![("".to_string(), "g"), ("abc".to_string(), "a")], 2),
+            vec![("".to_string(), "g"), ("a\u{2026}".to_string(), "a")]
+        );
     }
 }

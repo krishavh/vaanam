@@ -1847,7 +1847,7 @@ mod tests {
     #[test]
     fn t_counts() {
         assert_eq!(recipe_count(), 35);
-        assert_eq!(pattern_count(), 45);
+        assert_eq!(pattern_count(), 56);
     }
 
     #[test]
@@ -1905,5 +1905,68 @@ mod tests {
         assert_eq!(shortcut_request("shortcuts"), Some(String::new()));
         assert_eq!(shortcut_request("how do i split"), Some("split".to_string()));
         assert_eq!(shortcut_request("ls"), None);
+    }
+
+    #[test]
+    fn t_new_patterns_linux() {
+        let r = mk(base_map());
+        let cases = [
+            ("battery status", "upower -i \"$(upower -e | grep -m1 BAT)\""),
+            ("open this folder", "xdg-open ."),
+            ("reveal in finder", "xdg-open ."),
+            ("flush dns", "sudo resolvectl flush-caches"),
+            ("which dns am i using", "resolvectl dns"),
+            ("keep the mac awake", "systemd-inhibit --what=idle:sleep --why=vaanam sleep infinity"),
+            ("about this mac", "hostnamectl"),
+            ("what is installed", "apt list --installed 2>/dev/null | head -n 50"),
+            ("what can be upgraded", "apt list --upgradable"),
+            ("remove unused packages", "sudo apt autoremove && sudo apt clean"),
+            ("check for updates", "apt list --upgradable"),
+            ("copy Notes.TXT to clipboard", "wl-copy < Notes.TXT"),
+            ("macos version", "lsb_release -a"),
+        ];
+        for (line, want) in cases {
+            let a = r.quick(line).unwrap_or_else(|| panic!("no answer for {:?}", line));
+            assert_eq!(a.command, want, "line {:?}", line);
+        }
+    }
+
+    #[test]
+    fn t_new_patterns_mac() {
+        let which: WhichFn = Box::new(|_| None);
+        let run: RunFn = Box::new(fake_run);
+        let r = Router::with(which, run, true);
+        let cases = [
+            ("battery status", "pmset -g batt"),
+            ("open this folder", "open ."),
+            ("reveal in finder", "open ."),
+            ("flush dns", "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"),
+            ("which dns am i using", "scutil --dns | grep 'nameserver\\[' | sort -u"),
+            ("keep the mac awake", "caffeinate -di"),
+            ("about this mac", "system_profiler SPHardwareDataType"),
+            ("what is installed", "brew list"),
+            ("what can be upgraded", "brew outdated"),
+            ("remove unused packages", "brew cleanup"),
+            ("check for updates", "softwareupdate -l"),
+            ("copy Notes.TXT to clipboard", "pbcopy < Notes.TXT"),
+            ("macos version", "sw_vers"),
+        ];
+        for (line, want) in cases {
+            let a = r.quick(line).unwrap_or_else(|| panic!("no answer for {:?}", line));
+            assert_eq!(a.command, want, "line {:?}", line);
+        }
+    }
+
+    #[test]
+    fn t_new_patterns_no_command() {
+        let r = mk(base_map());
+        for line in &[
+            "copy a;b to clipboard",
+            "copy $(reboot) to clipboard",
+            "flush",
+            "stay",
+        ] {
+            assert!(r.quick(line).is_none(), "expected no command for {:?}", line);
+        }
     }
 }

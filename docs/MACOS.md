@@ -16,6 +16,36 @@ brew install gtk4 vte3 rust
 `--python` installs the old Python app in place of the Rust window. `--with-router` also builds
 the model helper.
 
+## Keys
+
+| Keys | What happens |
+| --- | --- |
+| Option+Left / Option+Right | move one word |
+| Option+Backspace | delete the word before the cursor |
+| Option+Delete | delete the word after the cursor |
+| Cmd+Left / Cmd+Right | start / end of the line |
+| Cmd+Backspace | delete to the start of the line |
+| Option+Right (with a grey suggestion) | take one word of the suggestion |
+
+The switch is `"mac_text_keys"` (default `true`). Moving between panes by direction is
+Cmd+Option+Arrow. With `"mac_text_keys": false`, Option+Arrow moves between panes as before.
+
+Other keys:
+
+| Keys | What happens |
+| --- | --- |
+| Cmd+Shift+S | star map |
+| Cmd+K | one bar |
+| Cmd+Up / Cmd+Down | jump between commands |
+| Cmd+Shift+C | copy the last output |
+| Cmd+Y | peek at the last file name on the screen |
+| Cmd (hold) + pointer on a file name | peek at that file |
+
+## Menu bar and drop
+
+The Mac build has a real menu bar, made from the key table. Drop a file on the window and its path
+is typed; a folder on an empty prompt gives `cd`.
+
 ## The one rule: no cross-compile, so macOS code must compile on Linux
 
 - No `#[cfg(target_os)]` in `rust/app`. Choose at run time with `crate::os::is_mac()`.
@@ -32,6 +62,9 @@ the model helper.
 
 - `VAANAM_TEST_OS=macos vaanam-rs ...` makes `os::is_mac()` true on Linux: Cmd key caps, the
   login-shell argument, the macOS commands of plain English, the open-file limit clamp.
+- `VAANAM_TEST_OS=macos vaanam-rs --nl "battery status"` prints the macOS command.
+- `vaanam-rs --decide-run "diskutil zeroDisk /dev/disk4"` prints the verdict on any system.
+- `--script "wait:1200;state;quit"` prints `mac_text_keys=true`.
 - Pure parsers (`vm_stat`, `netstat`, `ps` text) have unit tests with sample text.
 - The rest needs the Mac. Make a kit (a source tarball with a short list of steps to run there) and send the
   full output of each step back. Scripted runs lock the keyboard, so nobody's keys reach the test
@@ -71,6 +104,8 @@ at 12 fps on that screen): this is why the sky stands still after `still_after` 
 
 ## Not done on macOS
 
-- Voice in the Rust window (the only action of the key table that it lacks).
 - CPU temperature is not shown.
 - The app is signed ad hoc only. macOS asks once before the first start.
+- Option as Meta for letters (Option+B, Option+F, Option+.) is not there: Option+letter types the
+  macOS special character.
+- Everything from 2026-12-21 and 2026-12-22 is not tested on a Mac yet (kit 18).

@@ -286,4 +286,199 @@ mod tests {
         assert!((short[1] - 136.0 / 255.0).abs() < 1e-6);
         assert!(short[2].abs() < 1e-6);
     }
+
+    #[test]
+    fn hex_empty_and_whitespace() {
+        assert_eq!(hex_rgb(""), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("   "), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("\t\n\r "), [1.0, 1.0, 1.0]);
+        let c = hex_rgb("  #ff8000  ");
+        assert!((c[0] - 1.0).abs() < 1e-6);
+        assert!((c[1] - 128.0 / 255.0).abs() < 1e-6);
+        assert!(c[2].abs() < 1e-6);
+        let d = hex_rgb("\t#123456\n");
+        assert!((d[0] - 0x12 as f32 / 255.0).abs() < 1e-6);
+        assert!((d[1] - 0x34 as f32 / 255.0).abs() < 1e-6);
+        assert!((d[2] - 0x56 as f32 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hex_short_forms() {
+        assert_eq!(hex_rgb("#000"), [0.0, 0.0, 0.0]);
+        assert_eq!(hex_rgb("#fff"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#f00"), [1.0, 0.0, 0.0]);
+        assert_eq!(hex_rgb("#0f0"), [0.0, 1.0, 0.0]);
+        assert_eq!(hex_rgb("#00f"), [0.0, 0.0, 1.0]);
+        let c = hex_rgb("#123");
+        assert!((c[0] - 0x11 as f32 / 255.0).abs() < 1e-6);
+        assert!((c[1] - 0x22 as f32 / 255.0).abs() < 1e-6);
+        assert!((c[2] - 0x33 as f32 / 255.0).abs() < 1e-6);
+        let d = hex_rgb("f80");
+        assert!((d[0] - 1.0).abs() < 1e-6);
+        assert!((d[1] - 136.0 / 255.0).abs() < 1e-6);
+        assert!(d[2].abs() < 1e-6);
+    }
+
+    #[test]
+    fn hex_case_insensitive() {
+        let lower = hex_rgb("#abcdef");
+        let upper = hex_rgb("#ABCDEF");
+        let mixed = hex_rgb("#aBcDeF");
+        assert_eq!(lower, upper);
+        assert_eq!(lower, mixed);
+        assert!((lower[0] - 0xab as f32 / 255.0).abs() < 1e-6);
+        assert!((lower[1] - 0xcd as f32 / 255.0).abs() < 1e-6);
+        assert!((lower[2] - 0xef as f32 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hex_wrong_lengths() {
+        assert_eq!(hex_rgb("#f"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff80"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff800"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff80000"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff8000ff"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("##ff8000"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("####"), [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn hex_invalid_digits() {
+        assert_eq!(hex_rgb("#gggggg"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#12345g"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#-12345"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#+12345"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("# 12345"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#123 45"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#12345 "), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("xyz"), [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn hex_non_ascii_input() {
+        assert_eq!(hex_rgb("தமிழ்"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#தமிழ்"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("😀"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#😀😀"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#ff80😀"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("a\u{0301}"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("#a\u{0301}b"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("ééé"), [1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn hex_very_long_input() {
+        let long = "a".repeat(100_000);
+        assert_eq!(hex_rgb(&long), [1.0, 1.0, 1.0]);
+        let long_hash = format!("#{}", "f".repeat(100_000));
+        assert_eq!(hex_rgb(&long_hash), [1.0, 1.0, 1.0]);
+        let long_short = "f".repeat(3);
+        let c = hex_rgb(&long_short);
+        assert!((c[0] - 1.0).abs() < 1e-6);
+        assert!((c[1] - 1.0).abs() < 1e-6);
+        assert!((c[2] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hex_repeated_calls_are_stable() {
+        let a = hex_rgb("#ff8000");
+        let b = hex_rgb("#ff8000");
+        assert_eq!(a, b);
+        let c = hex_rgb("#000000");
+        assert_eq!(c, [0.0, 0.0, 0.0]);
+        let d = hex_rgb("#ffffff");
+        assert_eq!(d, [1.0, 1.0, 1.0]);
+        let e = hex_rgb("#010203");
+        assert!((e[0] - 1.0 / 255.0).abs() < 1e-6);
+        assert!((e[1] - 2.0 / 255.0).abs() < 1e-6);
+        assert!((e[2] - 3.0 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn get_empty_and_unknown_names() {
+        assert_eq!(get("").name, "aurora");
+        assert_eq!(get(" ").name, "aurora");
+        assert_eq!(get("SKY").name, "aurora");
+        assert_eq!(get(" sky").name, "aurora");
+        assert_eq!(get("sky ").name, "aurora");
+        assert_eq!(get("sky\n").name, "aurora");
+        assert_eq!(get("sk").name, "aurora");
+        assert_eq!(get("sky2").name, "aurora");
+    }
+
+    #[test]
+    fn get_non_ascii_and_long_names() {
+        assert_eq!(get("தமிழ்").name, "aurora");
+        assert_eq!(get("😀").name, "aurora");
+        assert_eq!(get("a\u{0301}").name, "aurora");
+        let long = "x".repeat(100_000);
+        assert_eq!(get(&long).name, "aurora");
+        let long_sky = format!("sky{}", "x".repeat(100_000));
+        assert_eq!(get(&long_sky).name, "aurora");
+    }
+
+    #[test]
+    fn get_repeated_calls_same_pointer() {
+        let a = get("sky");
+        let b = get("sky");
+        assert!(std::ptr::eq(a, b));
+        let c = get("nope");
+        let d = get("nope");
+        assert!(std::ptr::eq(c, d));
+        assert_eq!(c.name, "aurora");
+        let e = get("mecha");
+        let f = get("mecha");
+        assert!(std::ptr::eq(e, f));
+    }
+
+    #[test]
+    fn next_unknown_and_empty() {
+        assert_eq!(next("").name, "aurora");
+        assert_eq!(next(" ").name, "aurora");
+        assert_eq!(next("SKY").name, "aurora");
+        assert_eq!(next(" sky").name, "aurora");
+        assert_eq!(next("sky ").name, "aurora");
+        assert_eq!(next("தமிழ்").name, "aurora");
+        assert_eq!(next("😀").name, "aurora");
+        let long = "x".repeat(100_000);
+        assert_eq!(next(&long).name, "aurora");
+    }
+
+    #[test]
+    fn next_wraps_from_last_to_first() {
+        assert_eq!(next("mecha").name, "sky");
+        assert_eq!(next("void").name, "mecha");
+        assert_eq!(next("ember").name, "void");
+        assert_eq!(next("abyss").name, "ember");
+        assert_eq!(next("horizon").name, "abyss");
+        assert_eq!(next("nebula").name, "horizon");
+        assert_eq!(next("aurora").name, "nebula");
+        assert_eq!(next("sky").name, "aurora");
+    }
+
+    #[test]
+    fn next_repeated_calls_are_stable() {
+        let a = next("sky");
+        let b = next("sky");
+        assert!(std::ptr::eq(a, b));
+        assert_eq!(a.name, "aurora");
+        let c = next("nope");
+        let d = next("nope");
+        assert!(std::ptr::eq(c, d));
+        assert_eq!(c.name, "aurora");
+    }
+
+    #[test]
+    fn order_contains_all_theme_names() {
+        for name in ORDER {
+            let t = get(name);
+            assert_eq!(t.name, name);
+            assert!(THEMES.iter().any(|x| x.name == name));
+        }
+        for t in THEMES.iter() {
+            assert!(ORDER.contains(&t.name));
+        }
+    }
 }

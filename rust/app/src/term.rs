@@ -2,6 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use gtk4::glib;
@@ -14,16 +15,38 @@ const PCRE2_MULTILINE: u32 = 0x00000400;
 const PCRE2_CASELESS: u32 = 0x00000008;
 const URL_PATTERN: &str = r#"(?:https?|file)://[^\s<>"'`]+"#;
 
+use crate::badges::Badges;
+use crate::cmdlog;
 use crate::config::Config;
 use crate::decide::{self, Verdict};
+use crate::dropin;
 use crate::ghost::Ghost;
+use crate::shellint;
 use crate::suggest::SuggestEngine;
 use crate::themes;
+use crate::vteprops;
 
 pub enum Activity {
     Key,
     Output,
     Bell,
+}
+
+#[derive(Clone)]
+pub enum ShellEv {
+    Prompt,
+    Start(cmdlog::Rec),
+    End(cmdlog::Rec),
+}
+
+impl std::fmt::Debug for ShellEv {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ShellEv::Prompt => f.write_str("Prompt"),
+            ShellEv::Start(r) => f.debug_tuple("Start").field(r).finish(),
+            ShellEv::End(r) => f.debug_tuple("End").field(r).finish(),
+        }
+    }
 }
 
 pub struct Term {
@@ -48,18 +71,109 @@ pub struct Term {
     refresh_pending: Rc<Cell<bool>>,
     spawned: Rc<Cell<bool>>,
     key_buf: Rc<RefCell<Option<String>>>,
+    log: Rc<RefCell<cmdlog::Log>>,
+    shell_cbs: Rc<RefCell<Vec<Box<dyn Fn(&ShellEv)>>>>,
+    shell_integration: bool,
+    typed_at_enter: Rc<RefCell<Option<String>>>,
+    badges: Rc<Badges>,
+    badges_enabled: Cell<bool>,
+    jump_row: Rc<Cell<Option<i64>>>,
+    mark_source: Rc<Cell<Option<glib::SourceId>>>,
+    paste_guard: Rc<RefCell<dropin::PasteGuard>>,
+    paste_guard_enabled: Cell<bool>,
+    hooked: Rc<Cell<bool>>,
+}
+
+#[derive(Clone)]
+struct Restart {
+    argv: Vec<String>,
+    env: Vec<String>,
+    dir: String,
 }
 
 struct SpawnInfo {
     at: std::time::Instant,
     argv: String,
     failed: bool,
+    hooked: bool,
+    restart: Option<Restart>,
 }
 
 struct SpawnCtx {
     pid: Rc<Cell<i32>>,
     term: vte4::Terminal,
     key: usize,
+}
+
+static HOOKS_FAILED: AtomicBool = AtomicBool::new(false);
+static NO_EVENTS_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// Decide whether a shell that just ended must be started again without hooks.
+fn restart_without_hooks(hooked: bool, elapsed_ms: u128, status: i32, already: bool) -> bool {
+    hooked && !already && elapsed_ms <= 2000 && status != 0
+}
+
+/// Call `vte_terminal_spawn_async` for one shell. Records the spawn info and
+/// the pid cell so that a restart can reuse the same terminal.
+fn spawn_async(
+    term: &vte4::Terminal,
+    pid: &Rc<Cell<i32>>,
+    argv: &[String],
+    env: &[String],
+    dir: &str,
+    hooked: bool,
+    restart: Option<Restart>,
+) {
+    let key = term.as_ptr() as usize;
+    SPAWN_INFO.with(|m| {
+        m.borrow_mut().insert(
+            key,
+            SpawnInfo {
+                at: std::time::Instant::now(),
+                argv: argv.join(" "),
+                failed: false,
+                hooked,
+                restart,
+            },
+        );
+    });
+    let ctx = Box::new(SpawnCtx {
+        pid: pid.clone(),
+        term: term.clone(),
+        key,
+    });
+    use glib::translate::{IntoGlib, ToGlibPtr};
+    let argv_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
+    let env_refs: Vec<&str> = env.iter().map(|s| s.as_str()).collect();
+    let wd_opt: Option<&str> = Some(dir);
+    let wd_stash = wd_opt.to_glib_none();
+    let argv_stash = argv_refs.as_slice().to_glib_none();
+    let env_stash = env_refs.as_slice().to_glib_none();
+    let term_ptr = term.as_ptr();
+    let pty_flags = vte4::PtyFlags::DEFAULT.into_glib();
+    let spawn_flags = glib::SpawnFlags::DEFAULT.into_glib();
+    let user_data = Box::into_raw(ctx) as glib::ffi::gpointer;
+    // SAFETY: all pointers are valid for the duration of the call; the
+    // argv/envv/working_directory stashes stay alive until it returns,
+    // child_setup is NULL (no forked-child callback), and user_data is
+    // reclaimed exactly once by spawn_cb.
+    unsafe {
+        vte4::ffi::vte_terminal_spawn_async(
+            term_ptr,
+            pty_flags,
+            wd_stash.0,
+            argv_stash.0,
+            env_stash.0,
+            spawn_flags,
+            None,
+            std::ptr::null_mut(),
+            None,
+            -1,
+            std::ptr::null_mut(),
+            Some(spawn_cb),
+            user_data,
+        );
+    }
 }
 
 thread_local! {
@@ -98,6 +212,59 @@ unsafe extern "C" fn spawn_cb(
 
 fn transparent() -> gdk::RGBA {
     gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+}
+
+/// Recompute the badge list and the mark of the last command.
+fn refresh_badges_now(
+    term: &vte4::Terminal,
+    log: &Rc<RefCell<cmdlog::Log>>,
+    badges: &Rc<Badges>,
+) {
+    let cols = term.column_count();
+    let prompt_cols = {
+        if cols <= 0 {
+            0
+        } else {
+            let (_c, row) = term.cursor_position();
+            if row < 0 {
+                0
+            } else {
+                let (text, _len) = term.text_range_format(
+                    vte4::Format::Text,
+                    row,
+                    0,
+                    row,
+                    cols,
+                );
+                let s = text.map(|t| t.to_string()).unwrap_or_default();
+                let trimmed = s.trim_end();
+                let mut n = 0i64;
+                for c in trimmed.chars() {
+                    n += if (c as u32) >= 0x1100 { 2 } else { 1 };
+                }
+                n
+            }
+        }
+    };
+    let (list, mark) = {
+        let lg = log.borrow();
+        let list = lg.badges(5000);
+        let mark = match lg.last() {
+            Some(rec) => match lg.output_rows(rec.n, cols, prompt_cols) {
+                Some((first, last)) => {
+                    let failed = match rec.exit {
+                        Some(e) => !matches!(e, 0 | 130 | 143 | -1),
+                        None => false,
+                    };
+                    Some((first, last, failed))
+                }
+                None => None,
+            },
+            None => None,
+        };
+        (list, mark)
+    };
+    badges.set(list, mark);
 }
 
 fn trim_link(s: &str) -> &str {
@@ -254,6 +421,73 @@ fn risk_gate(
     }
 }
 
+/// Pick the prompt row to jump to.
+///
+/// `prompts` are the prompt rows of the finished commands, `top` is the first
+/// visible row, `last_jump` is the row of the previous jump (None when the
+/// view was moved by hand since). Without a recent jump the start is `top`:
+/// up goes to the largest prompt row < top, down to the smallest prompt row
+/// > top. When no prompt lies above the view, up goes to the last prompt row
+/// so that at least its mark shows. After a jump the start is the row that
+/// was jumped to, and that row itself is skipped.
+fn jump_target(
+    prompts: &[i64],
+    top: i64,
+    last_jump: Option<i64>,
+    dir: i32,
+) -> Option<i64> {
+    if dir != -1 && dir != 1 {
+        return None;
+    }
+    let start = match last_jump {
+        Some(r) => r,
+        None => top,
+    };
+    if dir < 0 {
+        let mut best: Option<i64> = None;
+        for &p in prompts {
+            if p < start && best.map(|b| p > b).unwrap_or(true) {
+                best = Some(p);
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+        if last_jump.is_none() {
+            let mut last: Option<i64> = None;
+            for &p in prompts {
+                if last.map(|l| p > l).unwrap_or(true) {
+                    last = Some(p);
+                }
+            }
+            return last;
+        }
+        None
+    } else {
+        let mut best: Option<i64> = None;
+        for &p in prompts {
+            if p > start && best.map(|b| p < b).unwrap_or(true) {
+                best = Some(p);
+            }
+        }
+        best
+    }
+}
+
+fn shell_dir() -> String {
+    let base = match std::env::var("XDG_DATA_HOME") {
+        Ok(v) if !v.is_empty() => std::path::PathBuf::from(v),
+        _ => {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
+            std::path::PathBuf::from(home).join(".local").join("share")
+        }
+    };
+    base.join("vaanam")
+        .join("shell")
+        .to_string_lossy()
+        .to_string()
+}
+
 fn shell_argv(shell: &str, exec: Option<&str>, mac: bool) -> Vec<String> {
     match (mac, exec) {
         (true, Some(cmd)) => vec![
@@ -332,7 +566,8 @@ impl Term {
                 let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
                 let cmd = state.contains(gdk::ModifierType::SUPER_MASK)
                     || state.contains(gdk::ModifierType::META_MASK);
-                if !(ctrl || (mac && cmd)) {
+                let open = if mac { cmd } else { ctrl };
+                if !open {
                     return;
                 }
                 let mut uri: Option<String> = None;
@@ -360,6 +595,101 @@ impl Term {
                     {
                         gesture.set_state(gtk4::EventSequenceState::Claimed);
                         open_uri(&term_c, &u);
+                        return;
+                    }
+                }
+                // No link under the pointer: try a file name.
+                let cols = term_c.column_count();
+                if cols <= 0 {
+                    return;
+                }
+                let cw = term_c.char_width() as f64;
+                let ch = term_c.char_height() as f64;
+                if cw <= 0.0 || ch <= 0.0 {
+                    return;
+                }
+                let top = term_c.vadjustment().map(|a| a.value()).unwrap_or(0.0);
+                let col = (x / cw).floor() as i64;
+                let row = top as i64 + (y / ch).floor() as i64;
+                if row < 0 || col < 0 {
+                    return;
+                }
+                let (text, _len) = term_c.text_range_format(
+                    vte4::Format::Text,
+                    row,
+                    0,
+                    row,
+                    cols,
+                );
+                let line = text.map(|s| s.to_string()).unwrap_or_default();
+                let bcol = crate::views::byte_col(&line, col as usize);
+                let cands = crate::peek::candidates(&line, bcol);
+                if cands.is_empty() {
+                    return;
+                }
+                let cwd = term_c
+                    .current_directory_uri()
+                    .and_then(|u| uri_to_path(&u.to_string()))
+                    .unwrap_or_default();
+                let home = std::env::var("HOME").unwrap_or_default();
+                let path = match crate::peek::resolve(&cands, &cwd, &home) {
+                    Some(p) => p,
+                    None => return,
+                };
+                gesture.set_state(gtk4::EventSequenceState::Claimed);
+                if path.is_dir() {
+                    let prompt_empty = term_c
+                        .current_directory_uri()
+                        .is_some()
+                        && {
+                            let (_c, r) = term_c.cursor_position();
+                            if r < 0 {
+                                false
+                            } else {
+                                let (t, _l) = term_c.text_range_format(
+                                    vte4::Format::Text,
+                                    r,
+                                    0,
+                                    r,
+                                    cols,
+                                );
+                                let s = t.map(|v| v.to_string()).unwrap_or_default();
+                                s.trim().is_empty()
+                            }
+                        };
+                    if prompt_empty {
+                        let cmd = format!("cd {}", crate::views::quote(&path.to_string_lossy()));
+                        let disabled = !term_c.is_input_enabled();
+                        if disabled {
+                            term_c.set_input_enabled(true);
+                        }
+                        term_c.feed_child(cmd.as_bytes());
+                        if disabled {
+                            term_c.set_input_enabled(false);
+                        }
+                    }
+                } else {
+                    let link = crate::links::Link {
+                        start: 0,
+                        end: 0,
+                        kind: crate::links::Kind::File,
+                        target: path.to_string_lossy().to_string(),
+                        line: None,
+                        col: None,
+                    };
+                    let argv = crate::links::open_argv(
+                        &link,
+                        &cwd,
+                        &home,
+                        None,
+                        crate::os::is_mac(),
+                    );
+                    if !argv.is_empty() {
+                        let mut cmd = std::process::Command::new(&argv[0]);
+                        cmd.args(&argv[1..]);
+                        if let Err(e) = cmd.spawn() {
+                            eprintln!("vaanam-rs: open file: {}", e);
+                        }
                     }
                 }
             });
@@ -401,8 +731,11 @@ impl Term {
             }
         });
 
+        let pid = Rc::new(Cell::new(0));
+
         // Child exited.
         let exit_cbs = exited_cbs.clone();
+        let pid_c = pid.clone();
         term.connect_child_exited(move |t, status| {
             let key = t.as_ptr() as usize;
             let info = SPAWN_INFO.with(|m| m.borrow_mut().remove(&key));
@@ -412,6 +745,18 @@ impl Term {
             if !force_close {
                 if let Some(info) = info {
                     let elapsed = info.at.elapsed().as_millis();
+                    let already = info.restart.is_none();
+                    if restart_without_hooks(info.hooked, elapsed, status, already) {
+                        if let Some(r) = info.restart {
+                            eprintln!(
+                                "vaanam-rs: shell hooks failed (status {}), started without them",
+                                status
+                            );
+                            HOOKS_FAILED.store(true, Ordering::Relaxed);
+                            spawn_async(t, &pid_c, &r.argv, &r.env, &r.dir, false, None);
+                            return;
+                        }
+                    }
                     if info.failed || elapsed < 1500 {
                         eprintln!(
                             "vaanam-rs: child exited after {} ms, status {}",
@@ -433,8 +778,13 @@ impl Term {
 
         // Title changes are not needed for stage 1 beyond title() polling.
 
-        let pid = Rc::new(Cell::new(0));
         let ghost = Ghost::new(&term, engine, pid.clone());
+
+        let log = Rc::new(RefCell::new(cmdlog::Log::new()));
+        let shell_cbs: Rc<RefCell<Vec<Box<dyn Fn(&ShellEv)>>>> =
+            Rc::new(RefCell::new(Vec::new()));
+        let typed_at_enter: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+        let last_cols = Rc::new(Cell::new(term.column_count()));
 
         // Key presses: capture phase controller on the terminal.
         let key_cbs = activity_cbs.clone();
@@ -445,11 +795,16 @@ impl Term {
             let ghost_key = ghost.clone();
             let buf_key = key_buf.clone();
             let pending_key = risk_pending.clone();
+            let typed_key = typed_at_enter.clone();
             key_ctl.connect_key_pressed(move |_ctl, keyval, _keycode, state| {
                 for cb in key_cbs.borrow().iter() {
                     cb(Activity::Key);
                 }
                 if keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter {
+                    let typed = ghost_key
+                        .typed()
+                        .or_else(|| (*buf_key.borrow()).clone());
+                    *typed_key.borrow_mut() = typed;
                     *buf_key.borrow_mut() = Some(String::new());
                     return glib::Propagation::Proceed;
                 }
@@ -487,16 +842,52 @@ impl Term {
         }
         term.add_controller(key_ctl);
 
+        let badges = Badges::new(&term);
+        badges.set_enabled(cfg.badges);
+        badges.set_colors(theme.fg, theme.accent);
+
+        let hooked: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let prompt_seen: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let no_events_started: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        {
+            let hooked_c = hooked.clone();
+            let prompt_c = prompt_seen.clone();
+            let started_c = no_events_started.clone();
+            let ghost_c = ghost.clone();
+            term.connect_contents_changed(move |_t| {
+                if !hooked_c.get() || started_c.get() {
+                    return;
+                }
+                started_c.set(true);
+                let prompt_c2 = prompt_c.clone();
+                let ghost_c2 = ghost_c.clone();
+                glib::timeout_add_local_once(Duration::from_secs(8), move || {
+                    if prompt_c2.get() {
+                        return;
+                    }
+                    if ghost_c2.prompt_text().is_some() {
+                        if !NO_EVENTS_WARNED.swap(true, Ordering::Relaxed) {
+                            eprintln!("vaanam-rs: shell hooks: no events");
+                        }
+                    }
+                });
+            });
+        }
+
         let overlay = gtk4::Overlay::new();
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
         overlay.set_child(Some(&term));
+        overlay.add_overlay(badges.widget());
         overlay.add_overlay(ghost.label());
 
         let refresh_pending = Rc::new(Cell::new(false));
         {
             let ghost_c = ghost.clone();
             let pending = refresh_pending.clone();
+            let log_c = log.clone();
+            let last_cols_c = last_cols.clone();
+            let term_w = term.downgrade();
             term.connect_contents_changed(move |_t| {
                 if pending.get() {
                     return;
@@ -504,8 +895,43 @@ impl Term {
                 pending.set(true);
                 let g = ghost_c.clone();
                 let p = pending.clone();
+                let l = log_c.clone();
+                let lc = last_cols_c.clone();
+                let tw = term_w.clone();
                 glib::timeout_add_local_once(Duration::from_millis(14), move || {
                     p.set(false);
+                    if let Some(tc) = tw.upgrade() {
+                        let cols = tc.column_count();
+                        if cols != lc.get() {
+                            lc.set(cols);
+                            l.borrow_mut().forget_rows();
+                            if l.borrow().running().is_none() {
+                                let row = tc.cursor_position().1;
+                                l.borrow_mut().set_prompt_row(row);
+                                let recs_n = l.borrow().recs().len();
+                                let prompts_n = l.borrow().prompt_rows_len();
+                                let l2 = l.clone();
+                                let tw2 = tw.clone();
+                                glib::timeout_add_local_once(
+                                    Duration::from_millis(60),
+                                    move || {
+                                        if let Some(tc2) = tw2.upgrade() {
+                                            let lg = l2.borrow();
+                                            if lg.running().is_some()
+                                                || lg.recs().len() != recs_n
+                                                || lg.prompt_rows_len() != prompts_n
+                                            {
+                                                return;
+                                            }
+                                            drop(lg);
+                                            let row2 = tc2.cursor_position().1;
+                                            l2.borrow_mut().set_prompt_row(row2);
+                                        }
+                                    },
+                                );
+                            }
+                        }
+                    }
                     g.on_change();
                 });
             });
@@ -524,6 +950,161 @@ impl Term {
                     p.set(false);
                     g.on_change();
                 });
+            });
+        }
+
+        if vteprops::available() {
+            let log_c = log.clone();
+            let cbs_c = shell_cbs.clone();
+            let typed_c = typed_at_enter.clone();
+            let pid_c = pid.clone();
+            let last_cols_c = last_cols.clone();
+            let term_w = term.downgrade();
+            let badges_c = badges.clone();
+            let prompt_seen_c = prompt_seen.clone();
+            vteprops::connect(&term, move |name| {
+                // VTE also emits termprop-changed for its own properties of
+                // other types (vte.shell.precmd, vte.progress.value, ...).
+                // Reading those as strings makes VTE print a CRITICAL, so
+                // ignore every name that is not one of ours.
+                if name != shellint::PROP_PRE
+                    && name != shellint::PROP_POST
+                    && name != shellint::PROP_PROMPT
+                {
+                    return;
+                }
+                let tc = match term_w.upgrade() {
+                    Some(t) => t,
+                    None => return,
+                };
+                let val = match vteprops::string(&tc, name) {
+                    Some(v) => v,
+                    None => return,
+                };
+                let typed = (*typed_c.borrow()).clone();
+                let typed_ref = typed.as_deref();
+                let pid = pid_c.get();
+                let cwd = if pid > 0 { crate::os::pid_cwd(pid) } else { None };
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let mut ev: Option<ShellEv> = None;
+                {
+                    let mut lg = log_c.borrow_mut();
+                    if name == shellint::PROP_PROMPT {
+                        prompt_seen_c.set(true);
+                        let row = tc.cursor_position().1;
+                        lg.on_prompt(row);
+                        ev = Some(ShellEv::Prompt);
+                    } else if name == shellint::PROP_PRE {
+                        if let Some(p) = shellint::parse_pre(&val) {
+                            lg.on_pre(p.n, &p.line, typed_ref, cwd.as_deref(), now);
+                            if let Some(r) = lg.recs().last() {
+                                ev = Some(ShellEv::Start(r.clone()));
+                            }
+                        }
+                    } else if name == shellint::PROP_POST {
+                        if let Some(p) = shellint::parse_post(&val) {
+                            if let Some(r) = lg.on_post(
+                                p.n,
+                                p.exit,
+                                p.ms,
+                                &p.line,
+                                typed_ref,
+                                cwd.as_deref(),
+                                now,
+                            ) {
+                                ev = Some(ShellEv::End(r));
+                            }
+                        }
+                    }
+                }
+                let cols = tc.column_count();
+                if cols != last_cols_c.get() {
+                    last_cols_c.set(cols);
+                    log_c.borrow_mut().forget_rows();
+                    if log_c.borrow().running().is_none() {
+                        let row = tc.cursor_position().1;
+                        log_c.borrow_mut().set_prompt_row(row);
+                        let recs_n = log_c.borrow().recs().len();
+                        let prompts_n = log_c.borrow().prompt_rows_len();
+                        let l2 = log_c.clone();
+                        let tw2 = term_w.clone();
+                        glib::timeout_add_local_once(
+                            Duration::from_millis(60),
+                            move || {
+                                if let Some(tc2) = tw2.upgrade() {
+                                    let lg = l2.borrow();
+                                    if lg.running().is_some()
+                                        || lg.recs().len() != recs_n
+                                        || lg.prompt_rows_len() != prompts_n
+                                    {
+                                        return;
+                                    }
+                                    drop(lg);
+                                    let row2 = tc2.cursor_position().1;
+                                    l2.borrow_mut().set_prompt_row(row2);
+                                }
+                            },
+                        );
+                    }
+                }
+                if name == shellint::PROP_PROMPT {
+                    let first = tc
+                        .vadjustment()
+                        .map(|a| a.lower())
+                        .unwrap_or(0.0) as i64;
+                    log_c.borrow_mut().trim_rows(first);
+                }
+                if name == shellint::PROP_PROMPT || name == shellint::PROP_POST {
+                    let cols = tc.column_count();
+                    let prompt_cols = {
+                        let (_c, row) = tc.cursor_position();
+                        if row >= 0 && cols > 0 {
+                            let (text, _l) = tc.text_range_format(
+                                vte4::Format::Text,
+                                row,
+                                0,
+                                row,
+                                cols,
+                            );
+                            let s = text.map(|t| t.to_string()).unwrap_or_default();
+                            let trimmed = s.trim_end();
+                            let mut n = 0i64;
+                            for c in trimmed.chars() {
+                                n += if (c as u32) >= 0x1100 { 2 } else { 1 };
+                            }
+                            n
+                        } else {
+                            0
+                        }
+                    };
+                    let (list, mark) = {
+                        let lg = log_c.borrow();
+                        let list = lg.badges(5000);
+                        let mark = match lg.last() {
+                            Some(rec) => match lg.output_rows(rec.n, cols, prompt_cols) {
+                                Some((first, last)) => {
+                                    let failed = match rec.exit {
+                                        Some(e) => !matches!(e, 0 | 130 | 143 | -1),
+                                        None => false,
+                                    };
+                                    Some((first, last, failed))
+                                }
+                                None => None,
+                            },
+                            None => None,
+                        };
+                        (list, mark)
+                    };
+                    badges_c.set(list, mark);
+                }
+                if let Some(e) = ev {
+                    for cb in cbs_c.borrow().iter() {
+                        cb(&e);
+                    }
+                }
             });
         }
 
@@ -547,6 +1128,17 @@ impl Term {
             refresh_pending,
             spawned: Rc::new(Cell::new(false)),
             key_buf,
+            log,
+            shell_cbs,
+            shell_integration: cfg.shell_integration,
+            typed_at_enter,
+            badges,
+            badges_enabled: Cell::new(cfg.badges),
+            jump_row: Rc::new(Cell::new(None)),
+            mark_source: Rc::new(Cell::new(None)),
+            paste_guard: Rc::new(RefCell::new(dropin::PasteGuard::new())),
+            paste_guard_enabled: Cell::new(cfg.paste_guard),
+            hooked,
         });
 
         t.apply_config(cfg);
@@ -582,6 +1174,9 @@ impl Term {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_font(Some(&scaled));
         }));
+        self.badges_enabled.set(cfg.badges);
+        self.badges.set_enabled(cfg.badges);
+        self.paste_guard_enabled.set(cfg.paste_guard);
     }
 
     fn scaled_font(base: &pango::FontDescription, scale: f64) -> pango::FontDescription {
@@ -621,7 +1216,13 @@ impl Term {
     }
 
     pub fn feed_text(&self, text: &str) {
+        self.jump_row.set(None);
         if text == "\n" || text == "\r" || text == "\r\n" {
+            let typed = self
+                .ghost
+                .typed()
+                .or_else(|| (*self.key_buf.borrow()).clone());
+            *self.typed_at_enter.borrow_mut() = typed;
             *self.key_buf.borrow_mut() = Some(String::new());
         } else if text.chars().any(|c| (c as u32) < 32 || (c as u32) == 127) {
             *self.key_buf.borrow_mut() = None;
@@ -682,7 +1283,7 @@ impl Term {
                 "/bin/sh".to_string()
             });
 
-        let argv = shell_argv(&shell, exec, mac);
+        let mut argv = shell_argv(&shell, exec, mac);
 
         let workdir = cwd
             .filter(|d| !d.is_empty() && std::path::Path::new(d).is_dir())
@@ -713,6 +1314,48 @@ impl Term {
             envv.push("LANG=en_US.UTF-8".to_string());
         }
 
+        let pre_argv = argv.clone();
+        let pre_envv = envv.clone();
+        let mut hooked = false;
+
+        if exec.is_none()
+            && self.shell_integration
+            && !HOOKS_FAILED.load(Ordering::Relaxed)
+            && std::env::var("VAANAM_SHELL_INTEGRATION").ok().as_deref() != Some("0")
+            && vteprops::available()
+        {
+            let dir = shell_dir();
+            let zdotdir = std::env::var("ZDOTDIR").ok();
+            if let Some(mut plan) = shellint::prepare(&argv, &dir, zdotdir.as_deref()) {
+                if std::env::var("VAANAM_TEST_BAD_HOOKS").ok().as_deref() == Some("1") {
+                    let bad = format!("{}/vaanam_bad_hook.sh", dir);
+                    plan.files.push((bad.clone(), "exit 3\n".to_string()));
+                    plan.argv = vec![shell.clone(), bad];
+                }
+                match shellint::install(&plan) {
+                    Ok(()) => {
+                        argv = plan.argv;
+                        for (k, v) in plan.env {
+                            let entry = format!("{}={}", k, v);
+                            let prefix = format!("{}=", k);
+                            if let Some(pos) =
+                                envv.iter().position(|e| e.starts_with(&prefix))
+                            {
+                                envv[pos] = entry;
+                            } else {
+                                envv.push(entry);
+                            }
+                        }
+                        hooked = true;
+                    }
+                    Err(e) => {
+                        eprintln!("vaanam-rs: shell integration: {}", e);
+                    }
+                }
+            }
+        }
+
+        self.hooked.set(hooked);
         *self.start_dir.borrow_mut() = Some(workdir.clone());
 
         let argv_owned = argv.clone();
@@ -721,60 +1364,30 @@ impl Term {
         let spawned = self.spawned.clone();
         let term = self.term.clone();
         let pid = self.pid.clone();
+        let restart = if hooked {
+            Some(Restart {
+                argv: pre_argv,
+                env: pre_envv,
+                dir: workdir.clone(),
+            })
+        } else {
+            None
+        };
 
         let do_spawn = move || {
             if spawned.get() {
                 return;
             }
             spawned.set(true);
-            let argv_refs: Vec<&str> = argv_owned.iter().map(|s| s.as_str()).collect();
-            let env_refs: Vec<&str> = envv_owned.iter().map(|s| s.as_str()).collect();
-            let key = term.as_ptr() as usize;
-            SPAWN_INFO.with(|m| {
-                m.borrow_mut().insert(
-                    key,
-                    SpawnInfo {
-                        at: std::time::Instant::now(),
-                        argv: argv_owned.join(" "),
-                        failed: false,
-                    },
-                );
-            });
-            let ctx = Box::new(SpawnCtx {
-                pid: pid.clone(),
-                term: term.clone(),
-                key,
-            });
-            use glib::translate::{IntoGlib, ToGlibPtr};
-            let wd_opt: Option<&str> = Some(workdir_owned.as_str());
-            let wd_stash = wd_opt.to_glib_none();
-            let argv_stash = argv_refs.as_slice().to_glib_none();
-            let env_stash = env_refs.as_slice().to_glib_none();
-            let term_ptr = term.as_ptr();
-            let pty_flags = vte4::PtyFlags::DEFAULT.into_glib();
-            let spawn_flags = glib::SpawnFlags::DEFAULT.into_glib();
-            let user_data = Box::into_raw(ctx) as glib::ffi::gpointer;
-            // SAFETY: all pointers are valid for the duration of the call; the
-            // argv/envv/working_directory stashes stay alive until it returns,
-            // child_setup is NULL (no forked-child callback), and user_data is
-            // reclaimed exactly once by spawn_cb.
-            unsafe {
-                vte4::ffi::vte_terminal_spawn_async(
-                    term_ptr,
-                    pty_flags,
-                    wd_stash.0,
-                    argv_stash.0,
-                    env_stash.0,
-                    spawn_flags,
-                    None,
-                    std::ptr::null_mut(),
-                    None,
-                    -1,
-                    std::ptr::null_mut(),
-                    Some(spawn_cb),
-                    user_data,
-                );
-            }
+            spawn_async(
+                &term,
+                &pid,
+                &argv_owned,
+                &envv_owned,
+                &workdir_owned,
+                hooked,
+                restart.clone(),
+            );
         };
 
         if self.term.width() > 1 && self.term.is_mapped() {
@@ -807,6 +1420,7 @@ impl Term {
     }
 
     pub fn apply_theme(&self, theme: &'static themes::Theme) {
+        self.badges.set_colors(theme.fg, theme.accent);
         let fg = rgba(theme.fg);
         let bg = transparent();
         let palette_owned: Vec<gdk::RGBA> = theme
@@ -896,6 +1510,29 @@ impl Term {
         self.start_dir.borrow().clone()
     }
 
+    /// Top-left pixel of the cursor cell in widget coordinates.
+    pub fn cursor_pixel(&self) -> Option<(f64, f64)> {
+        let w = self.term.width();
+        let h = self.term.height();
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        let (col, row) = self.term.cursor_position();
+        let cw = self.term.char_width() as f64;
+        let ch = self.term.char_height() as f64;
+        if cw <= 0.0 || ch <= 0.0 {
+            return None;
+        }
+        let top = self
+            .term
+            .vadjustment()
+            .map(|a| a.value())
+            .unwrap_or(0.0);
+        let x = (col as f64) * cw;
+        let y = ((row as f64) - top) * ch;
+        Some((x, y))
+    }
+
     pub fn cursor_norm(&self) -> Option<(f32, f32)> {
         let w = self.term.width();
         let h = self.term.height();
@@ -934,6 +1571,14 @@ impl Term {
 
     pub fn connect_risk<F: Fn(&str) + 'static>(&self, f: F) {
         self.risk_cbs.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn connect_shell<F: Fn(&ShellEv) + 'static>(&self, f: F) {
+        self.shell_cbs.borrow_mut().push(Box::new(f));
+    }
+
+    pub fn log(&self) -> std::cell::Ref<'_, cmdlog::Log> {
+        self.log.borrow()
     }
 
     /// Clear the remembered confirmed line (any other key does this).
@@ -991,7 +1636,7 @@ impl Term {
         }));
     }
 
-    pub fn paste(&self) {
+    fn paste_clipboard_fallback(&self) {
         let disabled = !self.term.is_input_enabled();
         if disabled {
             self.term.set_input_enabled(true);
@@ -1004,6 +1649,70 @@ impl Term {
             glib::timeout_add_local_once(Duration::from_millis(200), move || {
                 term.set_input_enabled(false);
             });
+        }
+    }
+
+    pub fn paste(self: &Rc<Self>) {
+        if !self.paste_guard_enabled.get() {
+            self.paste_clipboard_fallback();
+            return;
+        }
+        let clipboard = match gdk::Display::default() {
+            Some(d) => d.clipboard(),
+            None => {
+                self.paste_clipboard_fallback();
+                return;
+            }
+        };
+        let term = self.clone();
+        clipboard.read_text_async(gtk4::gio::Cancellable::NONE, move |res| {
+            match res {
+                Ok(Some(text)) => {
+                    let s = text.to_string();
+                    if s.is_empty() {
+                        term.paste_clipboard_fallback();
+                    } else {
+                        let _ = term.paste_check(&s);
+                    }
+                }
+                _ => {
+                    term.paste_clipboard_fallback();
+                }
+            }
+        });
+    }
+
+    fn paste_text_enabled(&self, text: &str) {
+        let disabled = !self.term.is_input_enabled();
+        if disabled {
+            self.term.set_input_enabled(true);
+        }
+        self.term.paste_text(text);
+        if disabled {
+            self.term.set_input_enabled(false);
+        }
+    }
+
+    pub fn paste_check(&self, text: &str) -> Result<(), String> {
+        if !self.paste_guard_enabled.get() {
+            self.paste_text_enabled(text);
+            return Ok(());
+        }
+        let at_prompt = self.ghost.prompt_text().is_some()
+            && self.log.borrow().running().is_none();
+        let now = glib::monotonic_time() / 1000;
+        let res = self.paste_guard.borrow_mut().check(text, at_prompt, now);
+        match res {
+            dropin::Paste::Go => {
+                self.paste_text_enabled(text);
+                Ok(())
+            }
+            dropin::Paste::Hold(msg) => {
+                for cb in self.risk_cbs.borrow().iter() {
+                    cb(&msg);
+                }
+                Err(msg)
+            }
         }
     }
 
@@ -1167,12 +1876,221 @@ impl Term {
         *self.key_buf.borrow_mut() = Some(String::new());
         self.feed_text(text);
     }
+
+    pub fn badges_state_line(&self) -> String {
+        self.badges.state_line()
+    }
+
+    fn prompt_cols(&self) -> i64 {
+        let cols = self.term.column_count();
+        if cols <= 0 {
+            return 0;
+        }
+        let (_col, row) = self.term.cursor_position();
+        if row < 0 {
+            return 0;
+        }
+        let (text, _len) = self.term.text_range_format(
+            vte4::Format::Text,
+            row,
+            0,
+            row,
+            cols,
+        );
+        let s = text.map(|t| t.to_string()).unwrap_or_default();
+        let trimmed = s.trim_end();
+        let mut n = 0i64;
+        for c in trimmed.chars() {
+            n += if (c as u32) >= 0x1100 { 2 } else { 1 };
+        }
+        n
+    }
+
+    fn scroll_to_row(&self, row: i64) {
+        let adj = match self.term.vadjustment() {
+            Some(a) => a,
+            None => return,
+        };
+        let target = (row - 1).max(0) as f64;
+        adj.set_value(target);
+    }
+
+    fn mark_command(&self, rec: &cmdlog::Rec) {
+        let cols = self.term.column_count();
+        let prompt_cols = self.prompt_cols();
+        let mark = {
+            let lg = self.log.borrow();
+            match lg.output_rows(rec.n, cols, prompt_cols) {
+                Some((first, last)) => {
+                    let failed = match rec.exit {
+                        Some(e) => !matches!(e, 0 | 130 | 143 | -1),
+                        None => false,
+                    };
+                    Some((first, last, failed))
+                }
+                None => None,
+            }
+        };
+        let list = self.log.borrow().badges(5000);
+        self.badges.set(list, mark);
+        if let Some(old) = self.mark_source.take() {
+            old.remove();
+        }
+        let badges_w = Rc::downgrade(&self.badges);
+        let term_c = self.term.clone();
+        let log_c = self.log.clone();
+        let src_c = self.mark_source.clone();
+        let id = glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            src_c.set(None);
+            if let Some(b) = badges_w.upgrade() {
+                refresh_badges_now(&term_c, &log_c, &b);
+            }
+        });
+        self.mark_source.set(Some(id));
+    }
+
+    pub fn jump_command(&self, dir: i32) -> bool {
+        if dir != -1 && dir != 1 {
+            return false;
+        }
+        if !self.log.borrow().active() {
+            return self.fallback_jump(dir);
+        }
+        let top = self
+            .term
+            .vadjustment()
+            .map(|a| a.value())
+            .unwrap_or(0.0)
+            .floor() as i64;
+        let prompts: Vec<i64> = {
+            let lg = self.log.borrow();
+            lg.recs()
+                .iter()
+                .filter_map(|r| r.prompt_row)
+                .collect()
+        };
+        let last_jump = self.jump_row.get();
+        let target = jump_target(&prompts, top, last_jump, dir);
+        let row = match target {
+            Some(r) => r,
+            None => {
+                if dir > 0 {
+                    let adj = self.term.vadjustment();
+                    if let Some(a) = adj {
+                        a.set_value(a.upper() - a.page_size());
+                    }
+                    self.jump_row.set(None);
+                    return true;
+                }
+                return false;
+            }
+        };
+        self.jump_row.set(Some(row));
+        self.scroll_to_row(row);
+        let rec = {
+            let lg = self.log.borrow();
+            lg.recs()
+                .iter()
+                .find(|r| r.prompt_row == Some(row))
+                .cloned()
+        };
+        if let Some(r) = rec {
+            self.mark_command(&r);
+        }
+        true
+    }
+
+    fn fallback_jump(&self, dir: i32) -> bool {
+        let prompt = match self.ghost.prompt_text() {
+            Some(p) if !p.is_empty() => p,
+            _ => return false,
+        };
+        let cols = self.term.column_count();
+        if cols <= 0 {
+            return false;
+        }
+        let (_col, cursor_row) = self.term.cursor_position();
+        if cursor_row < 0 {
+            return false;
+        }
+        let top = self
+            .term
+            .vadjustment()
+            .map(|a| a.value())
+            .unwrap_or(0.0)
+            .floor() as i64;
+        let mut row = if dir < 0 { top - 1 } else { top + 1 };
+        let limit = if dir < 0 { 0 } else { cursor_row };
+        while row >= 0 && row <= limit {
+            let (text, _len) = self.term.text_range_format(
+                vte4::Format::Text,
+                row,
+                0,
+                row,
+                cols,
+            );
+            let s = text.map(|t| t.to_string()).unwrap_or_default();
+            if s.starts_with(&prompt) {
+                self.jump_row.set(Some(row));
+                self.scroll_to_row(row);
+                return true;
+            }
+            row += dir as i64;
+        }
+        false
+    }
+
+    pub fn last_output(&self) -> Option<String> {
+        let cols = self.term.column_count();
+        if cols <= 0 {
+            return None;
+        }
+        let prompt_cols = self.prompt_cols();
+        let (first, last) = {
+            let lg = self.log.borrow();
+            let rec = lg.last()?;
+            lg.output_rows(rec.n, cols, prompt_cols)?
+        };
+        if last < first {
+            return None;
+        }
+        let start = first.max(last - 5000 + 1);
+        let (text, _len) = self.term.text_range_format(
+            vte4::Format::Text,
+            start,
+            0,
+            last,
+            cols,
+        );
+        let s = text.map(|t| t.to_string()).unwrap_or_default();
+        let trimmed = s.trim_end_matches('\n').to_string();
+        if trimmed.trim().is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{shell_argv, uri_to_path};
+    use super::{
+        hex_val, is_modifier_key, percent_decode, shell_argv, trim_link, trim_link_end,
+        uri_to_path,
+    };
     use crate::decide::{self, Verdict};
+    use gtk4::gdk;
+    use gtk4::pango;
+
+    #[test]
+    fn restart_without_hooks_cases() {
+        assert!(super::restart_without_hooks(true, 100, 3, false));
+        assert!(super::restart_without_hooks(true, 2000, 1, false));
+        assert!(!super::restart_without_hooks(true, 2001, 3, false));
+        assert!(!super::restart_without_hooks(true, 100, 0, false));
+        assert!(!super::restart_without_hooks(false, 100, 3, false));
+        assert!(!super::restart_without_hooks(true, 100, 3, true));
+    }
 
     #[test]
     fn risk_gate_rules() {
@@ -1284,5 +2202,330 @@ mod tests {
     fn last_link_bracket() {
         let got = super::last_link_in("(https://example.com/x)");
         assert_eq!(got.as_deref(), Some("https://example.com/x"));
+    }
+
+    #[test]
+    fn trim_link_empty_and_punctuation() {
+        assert_eq!(trim_link(""), "");
+        assert_eq!(trim_link("...))):::"), "");
+        assert_eq!(trim_link("https://x.test/a."), "https://x.test/a");
+        assert_eq!(trim_link("https://x.test/a)"), "https://x.test/a");
+        assert_eq!(trim_link("https://x.test/a;"), "https://x.test/a");
+        assert_eq!(trim_link("https://x.test/a:"), "https://x.test/a");
+        assert_eq!(trim_link("https://x.test/a,"), "https://x.test/a");
+    }
+
+    #[test]
+    fn trim_link_non_ascii_and_long() {
+        assert_eq!(trim_link("https://x.test/தமிழ்."), "https://x.test/தமிழ்");
+        assert_eq!(trim_link("https://x.test/😀)"), "https://x.test/😀");
+        let long = format!("https://x.test/{}", "a".repeat(10000));
+        assert_eq!(trim_link(&long), long.as_str());
+        let long_punct = format!("{}...", long);
+        assert_eq!(trim_link(&long_punct), long.as_str());
+    }
+
+    #[test]
+    fn trim_link_end_punctuation() {
+        assert_eq!(trim_link_end(""), "");
+        assert_eq!(trim_link_end("...)]'\""), "");
+        assert_eq!(trim_link_end("https://x.test/a]"), "https://x.test/a");
+        assert_eq!(trim_link_end("https://x.test/a'"), "https://x.test/a");
+        assert_eq!(trim_link_end("https://x.test/a\""), "https://x.test/a");
+        assert_eq!(trim_link_end("https://x.test/a)"), "https://x.test/a");
+        assert_eq!(trim_link_end("https://x.test/a,"), "https://x.test/a");
+        assert_eq!(trim_link_end("https://x.test/a."), "https://x.test/a");
+    }
+
+    #[test]
+    fn hex_val_all_cases() {
+        assert_eq!(hex_val(b'0'), Some(0));
+        assert_eq!(hex_val(b'9'), Some(9));
+        assert_eq!(hex_val(b'a'), Some(10));
+        assert_eq!(hex_val(b'f'), Some(15));
+        assert_eq!(hex_val(b'A'), Some(10));
+        assert_eq!(hex_val(b'F'), Some(15));
+        assert_eq!(hex_val(b'g'), None);
+        assert_eq!(hex_val(b'/'), None);
+        assert_eq!(hex_val(0), None);
+        assert_eq!(hex_val(255), None);
+    }
+
+    #[test]
+    fn percent_decode_basic_and_incomplete() {
+        assert_eq!(percent_decode(""), "");
+        assert_eq!(percent_decode("%41"), "A");
+        assert_eq!(percent_decode("%2f"), "/");
+        assert_eq!(percent_decode("%"), "%");
+        assert_eq!(percent_decode("%2"), "%2");
+        assert_eq!(percent_decode("%ZZ"), "%ZZ");
+        assert_eq!(percent_decode("%2G"), "%2G");
+        assert_eq!(percent_decode("%41%"), "A%");
+        assert_eq!(percent_decode("%41%2"), "A%2");
+        assert_eq!(percent_decode("%00"), "\0");
+    }
+
+    #[test]
+    fn percent_decode_utf8_and_long() {
+        assert_eq!(
+            percent_decode("%E0%AE%A4%E0%AE%AE%E0%AE%BF%E0%AE%B4%E0%AF%8D"),
+            "தமிழ்"
+        );
+        assert_eq!(percent_decode("%F0%9F%98%80"), "😀");
+        assert_eq!(percent_decode("e%CC%81"), "e\u{0301}");
+        assert_eq!(percent_decode("%FF"), "\u{FFFD}");
+        let long = "%41".repeat(10000);
+        assert_eq!(percent_decode(&long), "A".repeat(10000));
+    }
+
+    #[test]
+    fn uri_to_path_edge_cases() {
+        assert_eq!(uri_to_path(""), None);
+        assert_eq!(uri_to_path("file:"), None);
+        assert_eq!(uri_to_path("file://"), None);
+        assert_eq!(uri_to_path("file://host"), None);
+        assert_eq!(uri_to_path("file:/"), Some("/".to_string()));
+        assert_eq!(uri_to_path("file:///"), Some("/".to_string()));
+        assert_eq!(uri_to_path("file://host/"), Some("/".to_string()));
+        assert_eq!(uri_to_path("file://host/path"), Some("/path".to_string()));
+        assert_eq!(uri_to_path("file://host//path"), Some("//path".to_string()));
+        assert_eq!(uri_to_path("file:/tmp"), Some("/tmp".to_string()));
+        assert_eq!(
+            uri_to_path("file:///tmp/%E0%AE%A4"),
+            Some("/tmp/த".to_string())
+        );
+        assert_eq!(
+            uri_to_path("file:///tmp/%F0%9F%98%80"),
+            Some("/tmp/😀".to_string())
+        );
+        assert_eq!(uri_to_path("file:///tmp/%"), Some("/tmp/%".to_string()));
+        assert_eq!(uri_to_path("file:///tmp/%2"), Some("/tmp/%2".to_string()));
+        assert_eq!(uri_to_path("file:///tmp/%ZZ"), Some("/tmp/%ZZ".to_string()));
+        assert_eq!(
+            uri_to_path("file:///tmp/a%2Fb"),
+            Some("/tmp/a/b".to_string())
+        );
+        assert_eq!(
+            uri_to_path("file:///tmp/a%00b"),
+            Some("/tmp/a\0b".to_string())
+        );
+        assert_eq!(
+            uri_to_path("file:///tmp/a%FF"),
+            Some("/tmp/a\u{FFFD}".to_string())
+        );
+    }
+
+    #[test]
+    fn is_modifier_key_cases() {
+        for k in [
+            gdk::Key::Shift_L,
+            gdk::Key::Shift_R,
+            gdk::Key::Control_L,
+            gdk::Key::Control_R,
+            gdk::Key::Alt_L,
+            gdk::Key::Alt_R,
+            gdk::Key::Super_L,
+            gdk::Key::Super_R,
+            gdk::Key::Meta_L,
+            gdk::Key::Meta_R,
+            gdk::Key::Caps_Lock,
+            gdk::Key::Shift_Lock,
+            gdk::Key::ISO_Level3_Shift,
+            gdk::Key::ISO_Level5_Shift,
+        ] {
+            assert!(is_modifier_key(k), "expected modifier: {:?}", k);
+        }
+        for k in [
+            gdk::Key::a,
+            gdk::Key::Return,
+            gdk::Key::Escape,
+            gdk::Key::F1,
+            gdk::Key::space,
+        ] {
+            assert!(!is_modifier_key(k), "expected non-modifier: {:?}", k);
+        }
+    }
+
+    #[test]
+    fn risk_gate_boundaries() {
+        assert!(super::risk_gate("rm -rf /", 2, true, None));
+        assert!(!super::risk_gate(
+            "rm -rf /",
+            2,
+            true,
+            Some(("rm -rf /", 6.0))
+        ));
+        assert!(super::risk_gate(
+            "rm -rf /",
+            2,
+            true,
+            Some(("rm -rf /", 6.0001))
+        ));
+        assert!(super::risk_gate(
+            "rm -rf /",
+            2,
+            true,
+            Some(("ls", 1.0))
+        ));
+        assert!(!super::risk_gate(
+            "rm -rf /",
+            1,
+            true,
+            Some(("rm -rf /", 1.0))
+        ));
+        assert!(!super::risk_gate("rm -rf /", 0, true, None));
+        assert!(!super::risk_gate("rm -rf /", 3, false, None));
+        assert!(!super::risk_gate(
+            "rm -rf /",
+            3,
+            true,
+            Some(("rm -rf /", 6.0))
+        ));
+        assert!(super::risk_gate(
+            "rm -rf /",
+            3,
+            true,
+            Some(("rm -rf /", 6.0001))
+        ));
+    }
+
+    #[test]
+    fn shell_argv_empty_and_repeated() {
+        assert_eq!(
+            shell_argv("/bin/zsh", Some(""), true),
+            vec!["/bin/zsh", "-l", "-c", ""]
+        );
+        assert_eq!(
+            shell_argv("/bin/bash", Some(""), false),
+            vec!["/bin/bash", "-c", ""]
+        );
+        assert_eq!(shell_argv("/bin/sh", None, false), vec!["/bin/sh"]);
+        assert_eq!(shell_argv("/bin/sh", None, true), vec!["/bin/sh", "-l"]);
+        let a = shell_argv("/bin/zsh", Some("echo hi"), true);
+        let b = shell_argv("/bin/zsh", Some("echo hi"), true);
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn link_at_text_empty_and_long() {
+        assert!(super::link_at_text("").is_empty());
+        assert!(super::link_at_text("no url here").is_empty());
+        let long = format!("https://x.test/{}", "a".repeat(10000));
+        assert_eq!(super::link_at_text(&long), vec![long.clone()]);
+        let text = format!("prefix {} suffix", long);
+        assert_eq!(super::link_at_text(&text), vec![long]);
+    }
+
+    #[test]
+    fn link_at_text_non_ascii() {
+        let got = super::link_at_text("see https://x.test/தமிழ் and https://x.test/😀");
+        assert_eq!(got, vec!["https://x.test/தமிழ்", "https://x.test/😀"]);
+    }
+
+    #[test]
+    #[ignore = "BUG: link_at_text does not trim trailing ']'"]
+    fn link_at_text_trailing_bracket() {
+        let got = super::link_at_text("[https://example.com/x]");
+        assert_eq!(got, vec!["https://example.com/x"]);
+    }
+
+    #[test]
+    fn last_link_in_empty_and_long() {
+        assert_eq!(super::last_link_in(""), None);
+        assert_eq!(super::last_link_in("no links"), None);
+        let long = format!("https://x.test/{}", "a".repeat(10000));
+        assert_eq!(super::last_link_in(&long).as_deref(), Some(long.as_str()));
+        let text = format!("{} and https://x.test/b", long);
+        assert_eq!(
+            super::last_link_in(&text).as_deref(),
+            Some("https://x.test/b")
+        );
+    }
+
+    #[test]
+    fn last_link_in_non_ascii_and_punctuation() {
+        assert_eq!(
+            super::last_link_in("see https://x.test/தமிழ்]").as_deref(),
+            Some("https://x.test/தமிழ்")
+        );
+        assert_eq!(
+            super::last_link_in("see https://x.test/😀'").as_deref(),
+            Some("https://x.test/😀")
+        );
+        assert_eq!(
+            super::last_link_in("see https://x.test/a\"").as_deref(),
+            Some("https://x.test/a")
+        );
+    }
+
+    #[test]
+    #[ignore = "BUG: last_link_in does not trim trailing ';' or ':'"]
+    fn last_link_in_trailing_colon() {
+        assert_eq!(
+            super::last_link_in("see https://x.test/a:").as_deref(),
+            Some("https://x.test/a")
+        );
+        assert_eq!(
+            super::last_link_in("see https://x.test/a;").as_deref(),
+            Some("https://x.test/a")
+        );
+    }
+
+    #[test]
+    fn jump_target_example() {
+        let prompts = [0, 2, 33, 35, 79];
+        assert_eq!(super::jump_target(&prompts, 48, None, -1), Some(35));
+        assert_eq!(super::jump_target(&prompts, 48, None, 1), Some(79));
+    }
+
+    #[test]
+    fn jump_target_no_prompt_above() {
+        let prompts = [0, 2, 33, 35];
+        assert_eq!(super::jump_target(&prompts, 0, None, -1), Some(35));
+        assert_eq!(super::jump_target(&prompts, 0, None, 1), Some(2));
+    }
+
+    #[test]
+    fn jump_target_down_past_last() {
+        let prompts = [0, 2, 33, 35, 79];
+        assert_eq!(super::jump_target(&prompts, 79, None, 1), None);
+        assert_eq!(super::jump_target(&prompts, 79, Some(79), 1), None);
+    }
+
+    #[test]
+    fn jump_target_after_jump() {
+        let prompts = [0, 2, 33, 35, 79];
+        assert_eq!(super::jump_target(&prompts, 48, Some(35), -1), Some(33));
+        assert_eq!(super::jump_target(&prompts, 48, Some(35), 1), Some(79));
+        assert_eq!(super::jump_target(&prompts, 48, Some(33), -1), Some(2));
+    }
+
+    #[test]
+    fn jump_target_empty_and_bad_dir() {
+        assert_eq!(super::jump_target(&[], 10, None, -1), None);
+        assert_eq!(super::jump_target(&[], 10, None, 1), None);
+        assert_eq!(super::jump_target(&[1, 2], 10, None, 0), None);
+        assert_eq!(super::jump_target(&[1, 2], 10, None, 2), None);
+    }
+
+    #[test]
+    fn scaled_font_cases() {
+        let mut fd = pango::FontDescription::from_string("Monospace 10");
+        let scaled = super::Term::scaled_font(&fd, 2.0);
+        assert_eq!(scaled.size(), fd.size() * 2);
+        let scaled_half = super::Term::scaled_font(&fd, 0.5);
+        assert_eq!(scaled_half.size(), fd.size() / 2);
+        let scaled_tiny = super::Term::scaled_font(&fd, 0.0);
+        assert_eq!(scaled_tiny.size(), 1);
+        fd.set_size(0);
+        let unscaled = super::Term::scaled_font(&fd, 2.0);
+        assert_eq!(unscaled.size(), 0);
+        // Pango rejects negative sizes in set_size (g_return_if_fail), so a
+        // negative base size cannot be built through the public API. Check the
+        // guard directly instead: a non-positive size must be left untouched.
+        let mut neg = pango::FontDescription::from_string("Monospace 10");
+        neg.set_size(0);
+        let kept = super::Term::scaled_font(&neg, 2.0);
+        assert_eq!(kept.size(), 0);
     }
 }

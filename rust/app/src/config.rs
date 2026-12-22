@@ -35,9 +35,21 @@ pub struct Config {
     pub ssh_command: String,
     pub restore_session: bool,
     pub restore_scrollback: bool,
+    pub shell_integration: bool,
+    pub mac_text_keys: bool,
     pub restore_lines: usize,
     pub coach: bool,
     pub voice: crate::voice::VoiceConfig,
+    pub sky_moments: bool,
+    pub day_stars: bool,
+    pub next_step: bool,
+    pub fix_it: bool,
+    pub one_bar: bool,
+    pub badges: bool,
+    pub paste_guard: bool,
+    pub peek: bool,
+    pub recap: bool,
+    pub sky_stars: bool,
 }
 
 #[derive(Clone)]
@@ -106,9 +118,21 @@ impl Default for Config {
             ssh_command: "ssh".to_string(),
             restore_session: true,
             restore_scrollback: true,
+            shell_integration: true,
+            mac_text_keys: true,
             restore_lines: 2000,
             coach: true,
             voice: crate::voice::VoiceConfig::defaults(crate::os::is_mac()),
+            sky_moments: true,
+            day_stars: true,
+            next_step: true,
+            fix_it: true,
+            one_bar: true,
+            badges: true,
+            paste_guard: true,
+            peek: true,
+            recap: true,
+            sky_stars: true,
         }
     }
 }
@@ -317,6 +341,12 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "restore_scrollback") {
         cfg.restore_scrollback = v;
     }
+    if let Some(v) = get_bool(m, "shell_integration") {
+        cfg.shell_integration = v;
+    }
+    if let Some(v) = get_bool(m, "mac_text_keys") {
+        cfg.mac_text_keys = v;
+    }
     if let Some(v) = get_int(m, "restore_lines") {
         cfg.restore_lines = v.max(0).min(20000) as usize;
     }
@@ -325,6 +355,36 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = m.get("voice") {
         cfg.voice = crate::voice::VoiceConfig::from_json(v, crate::os::is_mac());
+    }
+    if let Some(v) = get_bool(m, "sky_moments") {
+        cfg.sky_moments = v;
+    }
+    if let Some(v) = get_bool(m, "day_stars") {
+        cfg.day_stars = v;
+    }
+    if let Some(v) = get_bool(m, "next_step") {
+        cfg.next_step = v;
+    }
+    if let Some(v) = get_bool(m, "fix_it") {
+        cfg.fix_it = v;
+    }
+    if let Some(v) = get_bool(m, "one_bar") {
+        cfg.one_bar = v;
+    }
+    if let Some(v) = get_bool(m, "badges") {
+        cfg.badges = v;
+    }
+    if let Some(v) = get_bool(m, "paste_guard") {
+        cfg.paste_guard = v;
+    }
+    if let Some(v) = get_bool(m, "peek") {
+        cfg.peek = v;
+    }
+    if let Some(v) = get_bool(m, "recap") {
+        cfg.recap = v;
+    }
+    if let Some(v) = get_bool(m, "sky_stars") {
+        cfg.sky_stars = v;
     }
 }
 
@@ -675,6 +735,23 @@ mod tests {
     }
 
     #[test]
+    fn mac_text_keys_default_and_parse() {
+        let d = tmp_dir("mactextkeys");
+        let c = load_from(&d);
+        assert!(c.mac_text_keys);
+        let _ = fs::write(d.join("config.json"), r#"{"mac_text_keys":false}"#);
+        let c = load_from(&d);
+        assert!(!c.mac_text_keys);
+        let _ = fs::write(d.join("config.json"), r#"{"mac_text_keys":"no"}"#);
+        let c = load_from(&d);
+        assert!(c.mac_text_keys);
+        let _ = fs::write(d.join("config.json"), r#"{"mac_text_keys":0}"#);
+        let c = load_from(&d);
+        assert!(c.mac_text_keys);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn coach_default_and_parse() {
         let d = tmp_dir("coach");
         let c = load_from(&d);
@@ -685,6 +762,26 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"coach":"no"}"#);
         let c = load_from(&d);
         assert!(c.coach);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn flow_keys_default_and_parse() {
+        let d = tmp_dir("flowkeys");
+        let c = load_from(&d);
+        assert!(c.sky_moments);
+        assert!(c.day_stars);
+        assert!(c.next_step);
+        assert!(c.fix_it);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"sky_moments":false,"day_stars":false,"next_step":false,"fix_it":false}"#,
+        );
+        let c = load_from(&d);
+        assert!(!c.sky_moments);
+        assert!(!c.day_stars);
+        assert!(!c.next_step);
+        assert!(!c.fix_it);
         let _ = fs::remove_dir_all(&d);
     }
 

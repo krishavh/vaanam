@@ -14,6 +14,8 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ## What it does
 
+- Star map, fix-it and the sky answers: the window knows each command, its result and its time.
+  See "The window knows your commands" below.
 - Focus mode, made for ADHD (Ctrl+Shift+G): 15 minute sprints with a calm time bar, stand-up
   breaks, one pinned goal split into small steps, one key to park a stray thought, and "where was
   I" when you come back. See "Focus mode" below.
@@ -42,6 +44,59 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - Alerts when a long command ends in a background tab or while the window has no focus.
 - Small: about 60 MB of own memory, installed size about 1 MB, no pip packages. It draws no frames
   when minimized.
+
+## The window knows your commands
+
+- **Shell events.** The window starts bash and zsh with small hooks, so it knows each command, its
+  result and its time. bash: `--rcfile` with a script that reads your `.bashrc` first. zsh:
+  `ZDOTDIR` points to a start file that gives your own `ZDOTDIR` back at once. Files:
+  `~/.local/share/vaanam/shell/`. Needs VTE 0.78. Other shells work as before, without these
+  features. Switch: `"shell_integration": false`, or `VAANAM_SHELL_INTEGRATION=0` for one start. A
+  command that starts with a space is private: the hooks send no text for it.
+- **Fix-it.** After a failed command the repaired one shows in grey on the empty prompt; Tab takes
+  it, Enter still runs it. Rules only, no model, no network. Examples: `gti status` -> `git status`;
+  `cat ntoes.txt` -> `cat notes.txt` when that file exists; `mkdir a/b/c` -> `mkdir -p a/b/c`;
+  `git push` without upstream -> the command that git prints; port in use -> the command that shows
+  the program on that port; a missing Python module -> its install command. The output of a program
+  is not trusted: only plain words from it can reach the suggestion. It never offers a delete and
+  never adds sudo to an unknown program. `vaanam-rs --fix "LINE" --exit N < output` asks the same
+  rules. Switch: `"fix_it": false`.
+- **Next step.** After a command that worked, the likely next one shows in grey, learned from your
+  own past on this computer (it must have followed at least twice), plus a few habits: `git add` ->
+  `git commit -m "`, `git clone X` -> `cd X`. Switch: `"next_step": false`.
+- **The sky answers.** A shooting star when a command of 2 s or more works; a slow warm glow from
+  below when one fails; a small moon that crosses the sky and fills up while a program shows
+  progress (percent, `12/340`, a bar). Switch: `"sky_moments": false`.
+- **Star map** (Ctrl+Shift+L, Cmd+Shift+S). Each command of the day is a star, each folder a
+  constellation, red = failed. Arrows walk, typing filters, Enter puts the command on the prompt,
+  Ctrl+C / Cmd+C copies it, Alt+Enter goes to its folder, Page Up / Page Down shows another day.
+  The day starts at 04:00. The data is one file, `~/.local/share/vaanam/day.jsonl`, mode 600, 90
+  days; lines that look like they hold a secret, and private lines, are not stored. Switch:
+  `"day_stars": false`.
+- **Your day in the sky.** The same stars shine faintly behind the terminal, at the same places as in
+  the star map. By the evening the sky holds your day. Switch: `"sky_stars": false`.
+- **Where you were.** After a pause of 3 hours or more, the first prompt shows a small card: the
+  folder, how long you worked, and where it stopped (a failed test, a commit without a push). Tab
+  takes you back to that folder. Switch: `"recap": false`.
+- **One bar** (Cmd+K, Ctrl+Shift+P). One field for actions, commands of your past, ssh hosts, folders
+  and skies; it also calculates. First character chooses a kind: `>` actions, `$` commands, `@`
+  hosts, `~` folders, `:` skies. Switch: `"one_bar": false` gives the old list. F1 / Cmd+/ still
+  opens the key list.
+- **Calculator.** `=3*47` shows `= 141` after the cursor; Ctrl+Enter (macOS also Shift+Enter) copies
+  it. Also `= 15% of 240`, `= 2 gib in mb`, `= 100 c in f`, `= 255 in hex`, `= now + 3 days`, a unix
+  time, `= #7aa2f7`.
+- **Jump and copy.** Ctrl+Shift+Up / Down (Cmd+Up / Cmd+Down) jumps between commands; Ctrl+Shift+O
+  (Cmd+Shift+C) copies the last output. Small signs at the right edge show the exit code and long
+  times. Switch: `"badges": false`.
+- **Peek.** Hold Ctrl (Cmd) and rest the pointer on a file name: a card shows the text, picture or
+  folder. Ctrl+Shift+I (Cmd+Y) does it for the last file name on the screen. Files that can hold
+  secrets (`.env`, keys) are not shown. Switch: `"peek": false`.
+- **Paste guard.** A paste with more than one line waits for a second paste. Switch:
+  `"paste_guard": false`. **Drop** a file on the window: its path is typed; a folder on an empty
+  prompt gives `cd`.
+- **macOS:** a real menu bar, made from the key table.
+- Not tested on a Mac yet: all of the above (kit 18). zsh hooks were written by the rules of zsh and
+  read twice, but no zsh was on the build machine.
 
 ## Install
 
@@ -106,6 +161,10 @@ command and inserts it. You still press Enter yourself.
 | `find all python files` | `find . -name '*.py'` |
 | `show the last 50 lines of app.log` | `tail -n 50 app.log` |
 | `which process is eating memory` | `ps aux --sort=-%mem \| head -n 10` |
+| `battery status` | `upower -i "$(upower -e \| grep -m1 BAT)"` |
+| `flush dns` | `sudo resolvectl flush-caches` |
+| `keep the mac awake` | `systemd-inhibit --what=idle:sleep --why=vaanam sleep infinity` |
+| `copy notes.txt to clipboard` | `wl-copy < notes.txt` |
 
 Three tiers, tried in this order:
 
@@ -174,6 +233,15 @@ build for macOS, and it will replace the Python window on Linux when it has ever
 | Voice commands (local speech to text; a spoken command is typed, never run) | yes | yes |
 | Asks before a destructive command runs ("Enter again to run") | yes | no |
 | Reloads `config.json` when it changes | yes | no |
+| Fix-it and next step | yes | no |
+| Star map | yes | no |
+| One bar | yes | no |
+| "Where you were" card after a pause | yes | no |
+| Calculator | yes | no |
+| Jump between commands and copy output | yes | no |
+| Peek | yes | no |
+| Paste guard | yes | no |
+| Menu bar (macOS) | yes | no |
 
 Cost on Linux (Iris Xe, 1320x783 window, aurora sky, side panel on): first frame after about
 220 ms. The sky draws 30 frames a second while you type, 12 after 8 s of rest (about 2 % of one
@@ -181,7 +249,7 @@ core), and stands still after 3 minutes without activity (under 1 %; `still_afte
 `config.json`, 0 = never). A key or new output wakes it. It stops when the window is hidden or
 the screen is locked.
 
-Check everything in one go: `bash tools/rscheck.sh` (115 scripted checks, about 7 minutes).
+Check everything in one go: `bash tools/rscheck.sh` (160 scripted checks, about 9 minutes).
 
 Build on Linux:
 
@@ -241,6 +309,18 @@ brew install gtk4 vte3 rust
 Shortcuts use Cmd (Cmd+T, Cmd+W, Cmd+C, Cmd+/ for the overlay). The app is not signed with a
 developer certificate: macOS asks once at the first start. Details and known limits:
 `docs/MACOS.md`.
+
+Mac text keys: Option+Left and Option+Right move one word, Option+Backspace deletes the word before
+the cursor, Option+Delete deletes the word after the cursor. Cmd+Left and Cmd+Right go to the start
+or end of the line, Cmd+Backspace deletes to the start of the line. Option+Right takes one word of
+the grey suggestion when one shows. Moving between panes by direction is Cmd+Option+Arrow.
+`"mac_text_keys": false` turns this off and Option+Arrow moves between panes as before.
+
+Type-ahead knows 40 macOS commands (`open`, `pbcopy`, `defaults`, `mdfind`, `diskutil`, `launchctl`,
+`say`, `security` and more), with their common subcommands and options. Plain English has 11 new
+macOS requests, each with a Linux command too: `battery status`, `flush dns`, `keep the mac awake`,
+`copy notes.txt to clipboard` and others; `macos version` now gives `sw_vers`. Commands that need a
+second Enter now include `diskutil zeroDisk /dev/disk4`, `csrutil disable` and `rm -rf ~/Library`.
 
 ## Keys
 
@@ -360,11 +440,23 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `restore_scrollback` (Rust window) | `true` |
 | `restore_lines` (Rust window) | `2000` |
 | `confirm_risky` (Rust window) | `true` |
+| `mac_text_keys` (Rust window, macOS) | `true` |
 | `clusters_interval` | `10` |
 | `suggest.enabled` | `true` |
 | `suggest.plain_english` | `true` |
 | `suggest.tab_accepts` | `true` |
 | `suggest.y_nudge` | `0` |
+| `shell_integration` (Rust window) | `true` |
+| `fix_it` (Rust window) | `true` |
+| `next_step` (Rust window) | `true` |
+| `sky_moments` (Rust window) | `true` |
+| `day_stars` (Rust window) | `true` |
+| `sky_stars` (Rust window) | `true` |
+| `recap` (Rust window) | `true` |
+| `one_bar` (Rust window) | `true` |
+| `badges` (Rust window) | `true` |
+| `peek` (Rust window) | `true` |
+| `paste_guard` (Rust window) | `true` |
 
 `~/.config/vaanam/local.json` is a second, read-only settings file in the same folder. It takes the
 same keys as `config.json` and is merged on top of it (dicts deep-merge, lists replace). The app
@@ -445,7 +537,7 @@ is `fps` when focused and `idle_fps` when not focused; it stops when minimized.
 - `voiceorb.py` - the floating pill that shows the microphone state.
 - `ai.py` - OpenAI-compatible streaming client on threads.
 - `suggest.py` - type-ahead suggestions (history, PATH, command table, paths, ssh hosts).
-- `cmdtable.py` - table of about 200 commands with sub commands and flags.
+- `cmdtable.py` - table of 248 commands with sub commands and flags.
 - `ghost.py` - draws the ghost text over the terminal and handles the accept keys.
 - `nl.py` - plain-English decision layer (patterns, recipes, package lookups).
 - `recipes.py` - reviewed recipe book and request patterns.

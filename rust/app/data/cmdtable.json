@@ -15,6 +15,21 @@
 "e "
 ]
 },
+"afplay": {
+"desc": "play audio files from command line",
+"flags": [
+"-v",
+"-t",
+"-r",
+"-q"
+],
+"subs": [
+"-v ",
+"-t ",
+"-r ",
+"-q "
+]
+},
 "alias": {
 "desc": "define or show command aliases",
 "flags": [
@@ -197,14 +212,27 @@
 ],
 "subs": [
 "install ",
+"install --cask ",
 "uninstall ",
 "update",
 "upgrade ",
+"upgrade",
 "list",
 "search ",
 "info ",
+"outdated",
+"cleanup",
 "doctor",
-"services"
+"services list",
+"services start ",
+"services stop ",
+"services restart ",
+"tap ",
+"bundle",
+"autoremove",
+"leaves",
+"deps --tree ",
+"pin "
 ]
 },
 "btop": {
@@ -236,6 +264,27 @@
 "build ",
 "init ",
 "x "
+]
+},
+"caffeinate": {
+"desc": "prevent macos from sleeping",
+"flags": [
+"-d",
+"-i",
+"-s",
+"-u",
+"-t",
+"-w",
+"-m"
+],
+"subs": [
+"-d ",
+"-i ",
+"-s ",
+"-u ",
+"-t ",
+"-w ",
+"-m "
 ]
 },
 "cargo": {
@@ -417,6 +466,35 @@
 "--list-extensions"
 ]
 },
+"codesign": {
+"desc": "sign and verify macos code",
+"flags": [
+"-dv",
+"--verify",
+"-s",
+"--force",
+"--deep",
+"--remove-signature",
+"-d",
+"-v",
+"--display",
+"--sign"
+],
+"subs": [
+"-dv ",
+"--verify ",
+"-s ",
+"--force ",
+"--deep ",
+"--remove-signature ",
+"-d ",
+"-v ",
+"--display ",
+"--sign ",
+"--options ",
+"--timestamp "
+]
+},
 "codex": {
 "desc": "openai codex command line",
 "flags": [
@@ -579,6 +657,33 @@
 "skip="
 ]
 },
+"defaults": {
+"desc": "read and write macos preferences",
+"flags": [
+"-currentHost",
+"-host",
+"-app",
+"-g",
+"-globalDomain",
+"-bool",
+"-int",
+"-string",
+"-float",
+"-array"
+],
+"subs": [
+"read ",
+"write ",
+"delete ",
+"domains",
+"find ",
+"import ",
+"export ",
+"read-type ",
+"rename ",
+"-currentHost "
+]
+},
 "deno": {
 "desc": "secure javascript and typescript runtime",
 "flags": [
@@ -665,6 +770,62 @@
 ],
 "subs": [
 "-z "
+]
+},
+"diskutil": {
+"desc": "manage disks and volumes on macos",
+"flags": [
+"list",
+"info",
+"mount",
+"unmount",
+"eject",
+"verifyVolume",
+"repairVolume",
+"apfs",
+"rename",
+"activity"
+],
+"subs": [
+"list",
+"info ",
+"mount ",
+"unmount ",
+"unmountDisk ",
+"eject ",
+"verifyVolume ",
+"repairVolume ",
+"apfs list",
+"rename ",
+"mountDisk ",
+"activity "
+]
+},
+"ditto": {
+"desc": "copy files and directories with metadata",
+"flags": [
+"-V",
+"-c",
+"-k",
+"-x",
+"-z",
+"--keepParent",
+"--norsrc",
+"--rsrc",
+"--extattr",
+"--noqtn"
+],
+"subs": [
+"-V ",
+"-c -k ",
+"-x -k ",
+"--keepParent ",
+"--norsrc ",
+"-z ",
+"--rsrc ",
+"--extattr ",
+"--noqtn ",
+"--sequesterRsrc "
 ]
 },
 "dmesg": {
@@ -759,6 +920,48 @@
 "-S ",
 "--configure ",
 "-P "
+]
+},
+"dscacheutil": {
+"desc": "query and flush directory service cache",
+"flags": [
+"-flushcache",
+"-q",
+"-statistics",
+"-configuration",
+"-a"
+],
+"subs": [
+"-flushcache",
+"-q host -a name ",
+"-statistics",
+"-q user -a name ",
+"-q group -a name ",
+"-q service -a name ",
+"-configuration ",
+"-q "
+]
+},
+"dscl": {
+"desc": "directory service command line utility",
+"flags": [
+"-list",
+"-read",
+"-search",
+"-passwd",
+"-create",
+"-append",
+"-merge"
+],
+"subs": [
+". -list /Users",
+". -read /Users/",
+". -list /Groups",
+". -list /Local/Default/Users",
+". -read /Local/Default/Users/",
+". -list /Users/",
+". -search /Users ",
+". -passwd /Users/"
 ]
 },
 "du": {
@@ -1228,6 +1431,33 @@
 "-l "
 ]
 },
+"hdiutil": {
+"desc": "create and manage disk images",
+"flags": [
+"attach",
+"detach",
+"create",
+"convert",
+"info",
+"verify",
+"resize",
+"burn",
+"checksum",
+"plist"
+],
+"subs": [
+"attach ",
+"detach ",
+"create ",
+"convert ",
+"info",
+"verify ",
+"resize ",
+"burn ",
+"checksum ",
+"plist "
+]
+},
 "head": {
 "desc": "output the first part of files",
 "flags": [
@@ -1429,6 +1659,29 @@
 "route get "
 ]
 },
+"ipconfig": {
+"desc": "view and set ip configuration",
+"flags": [
+"getifaddr",
+"getsummary",
+"getpacket",
+"getoption",
+"set",
+"setverbose",
+"waitall"
+],
+"subs": [
+"getifaddr en0",
+"getsummary en0",
+"getpacket en0",
+"getoption en0 ",
+"getifaddr en1",
+"getsummary en1",
+"setverbose ",
+"set ",
+"waitall "
+]
+},
 "iperf3": {
 "desc": "network bandwidth measurement",
 "flags": [
@@ -1580,6 +1833,35 @@
 "scale "
 ]
 },
+"launchctl": {
+"desc": "control launchd services and agents",
+"flags": [
+"list",
+"print",
+"bootstrap",
+"bootout",
+"kickstart",
+"enable",
+"disable",
+"load",
+"unload",
+"submit"
+],
+"subs": [
+"list",
+"print ",
+"bootstrap ",
+"bootout ",
+"kickstart ",
+"enable ",
+"disable ",
+"load ",
+"unload ",
+"submit ",
+"start ",
+"stop "
+]
+},
 "less": {
 "desc": "page through text one screen at a time",
 "flags": [
@@ -1658,6 +1940,32 @@
 "-l ",
 "-r ",
 "-e "
+]
+},
+"log": {
+"desc": "view and filter system logs",
+"flags": [
+"--style",
+"--info",
+"--debug",
+"--predicate",
+"--last",
+"--start",
+"--end",
+"--level",
+"--style compact"
+],
+"subs": [
+"show --last ",
+"stream",
+"show --predicate '",
+"stream --predicate '",
+"--style compact",
+"--info",
+"--debug",
+"show --last 5m",
+"stream --level ",
+"show --start "
 ]
 },
 "loginctl": {
@@ -1828,6 +2136,33 @@
 "-w "
 ]
 },
+"mas": {
+"desc": "mac app store command line interface",
+"flags": [
+"list",
+"search",
+"install",
+"outdated",
+"upgrade",
+"info",
+"lucky",
+"account",
+"signin",
+"open"
+],
+"subs": [
+"list",
+"search ",
+"install ",
+"outdated",
+"upgrade",
+"info ",
+"lucky ",
+"account ",
+"signin ",
+"open "
+]
+},
 "md5sum": {
 "desc": "compute md5 checksums",
 "flags": [
@@ -1841,6 +2176,42 @@
 "-c ",
 "-b ",
 "-t "
+]
+},
+"mdfind": {
+"desc": "search spotlight index from terminal",
+"flags": [
+"-name",
+"-onlyin",
+"-live",
+"-count",
+"-0",
+"-s",
+"-literal"
+],
+"subs": [
+"-name ",
+"-onlyin ",
+"-live ",
+"-count ",
+"-0 ",
+"-s ",
+"-literal "
+]
+},
+"mdls": {
+"desc": "list metadata attributes of files",
+"flags": [
+"-name",
+"-raw",
+"-plist",
+"-nullMarker"
+],
+"subs": [
+"-name ",
+"-raw ",
+"-plist ",
+"-nullMarker "
 ]
 },
 "mkdir": {
@@ -2021,6 +2392,35 @@
 "-u ",
 "-w ",
 "-n "
+]
+},
+"networksetup": {
+"desc": "configure network settings on macos",
+"flags": [
+"-listallhardwareports",
+"-listallnetworkservices",
+"-getinfo",
+"-getdnsservers",
+"-setdnsservers",
+"-getwebproxy",
+"-setairportpower",
+"-getairportpower",
+"-getnetworkserviceenabled",
+"-setnetworkserviceenabled"
+],
+"subs": [
+"-listallhardwareports",
+"-listallnetworkservices",
+"-getinfo ",
+"-getdnsservers ",
+"-setdnsservers ",
+"-getwebproxy ",
+"-setairportpower ",
+"-getairportpower ",
+"-getnetworkserviceenabled ",
+"-setnetworkserviceenabled ",
+"-listnetworkserviceorder",
+"-setmanual "
 ]
 },
 "nice": {
@@ -2251,6 +2651,35 @@
 "create "
 ]
 },
+"open": {
+"desc": "open files and applications on macos",
+"flags": [
+"-a",
+"-e",
+"-R",
+"-n",
+"-g",
+"-b",
+"-t",
+"-f",
+"-W",
+"-u"
+],
+"subs": [
+".",
+"-a ",
+"-e ",
+"-R ",
+"-n ",
+"-g ",
+"-b ",
+"-t ",
+"-f ",
+"-W ",
+"-u ",
+"-s "
+]
+},
 "opencode": {
 "desc": "terminal ai coding agent",
 "flags": [
@@ -2264,6 +2693,24 @@
 "--model ",
 "--version",
 "--help"
+]
+},
+"osascript": {
+"desc": "run applescript and javascript for automation",
+"flags": [
+"-e",
+"-l",
+"-s",
+"-i",
+"-l JavaScript",
+"-l AppleScript"
+],
+"subs": [
+"-e '",
+"-l JavaScript ",
+"-s ",
+"-i ",
+"-l AppleScript "
 ]
 },
 "passwd": {
@@ -2281,6 +2728,38 @@
 "-d ",
 "-e ",
 "-S "
+]
+},
+"pbcopy": {
+"desc": "copy standard input to clipboard",
+"flags": [
+"-pboard",
+"-Prefer",
+"-pboard general",
+"-pboard find"
+],
+"subs": [
+"< "
+]
+},
+"pbpaste": {
+"desc": "paste clipboard to standard output",
+"flags": [
+"-pboard",
+"-Prefer",
+"-pboard general",
+"-Prefer txt"
+],
+"subs": [
+"> ",
+"| ",
+"-pboard general ",
+"-pboard ruler ",
+"-pboard find ",
+"-pboard font ",
+"-Prefer txt ",
+"-Prefer rtf ",
+"-Prefer ps "
 ]
 },
 "pgrep": {
@@ -2379,6 +2858,31 @@
 "ensurepath"
 ]
 },
+"pkgutil": {
+"desc": "inspect and unpack installer packages",
+"flags": [
+"--pkgs",
+"--files",
+"--pkg-info",
+"--expand",
+"--forget",
+"--check-signature",
+"--flatten",
+"--payload-files",
+"--pkgs-plist"
+],
+"subs": [
+"--pkgs",
+"--files ",
+"--pkg-info ",
+"--expand ",
+"--forget ",
+"--check-signature ",
+"--flatten ",
+"--payload-files ",
+"--pkgs-plist"
+]
+},
 "pkill": {
 "desc": "signal processes by name",
 "flags": [
@@ -2394,6 +2898,61 @@
 "-u ",
 "-n ",
 "-x "
+]
+},
+"plutil": {
+"desc": "check and edit property list files",
+"flags": [
+"-p",
+"-lint",
+"-convert",
+"-extract",
+"-replace",
+"-insert",
+"-remove",
+"-help",
+"-s"
+],
+"subs": [
+"-p ",
+"-lint ",
+"-convert xml1 ",
+"-convert json ",
+"-convert binary1 ",
+"-extract ",
+"-replace ",
+"-insert ",
+"-remove ",
+"-help"
+]
+},
+"pmset": {
+"desc": "manage power and sleep settings",
+"flags": [
+"-g",
+"-a",
+"-b",
+"-c",
+"-g ps",
+"-g batt",
+"-g assertions",
+"-g custom",
+"-g sched",
+"-g log"
+],
+"subs": [
+"-g",
+"-g batt",
+"-g assertions",
+"-g custom",
+"sleepnow",
+"displaysleepnow",
+"-a ",
+"-b ",
+"-c ",
+"-g ps",
+"-g sched",
+"-g log"
 ]
 },
 "pnpm": {
@@ -2441,6 +3000,28 @@
 "rm ",
 "rmi ",
 "inspect "
+]
+},
+"powermetrics": {
+"desc": "sample cpu and power usage",
+"flags": [
+"--samplers",
+"-n",
+"-i",
+"-f",
+"--show-process-energy",
+"--show-process-gpu",
+"--show-all"
+],
+"subs": [
+"--samplers ",
+"-n ",
+"-i ",
+"--show-process-energy",
+"--show-process-gpu",
+"--samplers cpu_power ",
+"-f ",
+"--show-all"
 ]
 },
 "printf": {
@@ -2565,6 +3146,31 @@
 "-u ",
 "-O ",
 "-W "
+]
+},
+"qlmanage": {
+"desc": "quick look preview and thumbnail generator",
+"flags": [
+"-p",
+"-t",
+"-r",
+"-m",
+"-s",
+"-o",
+"-x",
+"-c",
+"-h"
+],
+"subs": [
+"-p ",
+"-t ",
+"-r",
+"-m",
+"-s ",
+"-o ",
+"-x ",
+"-c ",
+"-h"
 ]
 },
 "read": {
@@ -2754,6 +3360,25 @@
 "show"
 ]
 },
+"say": {
+"desc": "convert text to audible speech",
+"flags": [
+"-v",
+"-r",
+"-o",
+"-f",
+"-a",
+"-v '?'"
+],
+"subs": [
+"-v ",
+"-r ",
+"-o ",
+"-f ",
+"-v '?'",
+"-a "
+]
+},
 "scp": {
 "desc": "secure copy over ssh",
 "flags": [
@@ -2792,6 +3417,87 @@
 "-d ",
 "-x ",
 "-dmS "
+]
+},
+"screencapture": {
+"desc": "capture screen images and video",
+"flags": [
+"-i",
+"-c",
+"-w",
+"-R",
+"-T",
+"-x",
+"-t",
+"-l",
+"-o",
+"-v"
+],
+"subs": [
+"-i ",
+"-c",
+"-w ",
+"-R ",
+"-T ",
+"-x ",
+"-t png ",
+"-t jpg ",
+"-l ",
+"-o ",
+"-v ",
+"-m "
+]
+},
+"scutil": {
+"desc": "read and set system configuration",
+"flags": [
+"--dns",
+"--proxy",
+"--nwi",
+"--get",
+"--set",
+"--nc",
+"--prefs"
+],
+"subs": [
+"--dns",
+"--proxy",
+"--nwi",
+"--get ComputerName",
+"--get HostName",
+"--get LocalHostName",
+"--set ",
+"--get ",
+"--nc list"
+]
+},
+"security": {
+"desc": "manage keychains and certificates",
+"flags": [
+"find-generic-password",
+"find-internet-password",
+"find-identity",
+"list-keychains",
+"unlock-keychain",
+"add-generic-password",
+"verify-cert",
+"dump-keychain",
+"default-keychain",
+"lock-keychain"
+],
+"subs": [
+"find-generic-password ",
+"find-internet-password ",
+"find-identity -v -p codesigning",
+"list-keychains",
+"unlock-keychain ",
+"add-generic-password ",
+"verify-cert ",
+"dump-keychain ",
+"show-keychain-info ",
+"default-keychain ",
+"lock-keychain ",
+"create-keychain "
 ]
 },
 "sed": {
@@ -2910,6 +3616,34 @@
 "-h +5"
 ]
 },
+"sips": {
+"desc": "resize and convert images",
+"flags": [
+"-g",
+"-Z",
+"-z",
+"-s",
+"-r",
+"--out",
+"-c",
+"-p",
+"-g all",
+"-g pixelWidth"
+],
+"subs": [
+"-g all ",
+"-g pixelWidth ",
+"-Z ",
+"-z ",
+"-s format png ",
+"-r ",
+"--out ",
+"-g pixelHeight ",
+"-s format jpeg ",
+"-c ",
+"-p "
+]
+},
 "sleep": {
 "desc": "delay for a given time",
 "flags": [
@@ -2940,6 +3674,30 @@
 "info ",
 "services",
 "logs "
+]
+},
+"softwareupdate": {
+"desc": "check and install macos updates",
+"flags": [
+"-l",
+"-i",
+"-ia",
+"--install-rosetta",
+"--history",
+"-d",
+"--fetch-full-installer",
+"--background",
+"--verbose"
+],
+"subs": [
+"-l",
+"-i ",
+"-ia",
+"--install-rosetta",
+"--history",
+"-d ",
+"--fetch-full-installer",
+"--background"
 ]
 },
 "sort": {
@@ -2977,6 +3735,27 @@
 ".bashrc ",
 ".profile ",
 "venv/bin/activate "
+]
+},
+"spctl": {
+"desc": "assess and manage gatekeeper policy",
+"flags": [
+"--status",
+"--assess",
+"-a",
+"-vv",
+"--list",
+"--add",
+"--type"
+],
+"subs": [
+"--status",
+"--assess ",
+"-a -vv ",
+"--list",
+"--add ",
+"--type execute",
+"--label "
 ]
 },
 "sqlite3": {
@@ -3192,6 +3971,46 @@
 "-E "
 ]
 },
+"sw_vers": {
+"desc": "print macos version information",
+"flags": [
+"-productVersion",
+"-buildVersion",
+"-productName",
+"-productVersionExtra"
+],
+"subs": [
+"-productVersion",
+"-buildVersion",
+"-productName",
+"-productVersionExtra"
+]
+},
+"system_profiler": {
+"desc": "report hardware and software details",
+"flags": [
+"-listDataTypes",
+"-json",
+"-xml",
+"-detailLevel",
+"-detailLevel mini",
+"-detailLevel full"
+],
+"subs": [
+"SPHardwareDataType",
+"SPSoftwareDataType",
+"SPDisplaysDataType",
+"SPStorageDataType",
+"SPNetworkDataType",
+"SPPowerDataType",
+"-listDataTypes",
+"-json ",
+"-detailLevel mini",
+"SPBluetoothDataType",
+"SPAudioDataType",
+"SPApplicationsDataType"
+]
+},
 "systemctl": {
 "desc": "control the systemd system",
 "flags": [
@@ -3334,6 +4153,31 @@
 "import "
 ]
 },
+"textutil": {
+"desc": "convert and inspect text documents",
+"flags": [
+"-convert",
+"-cat",
+"-info",
+"-output",
+"-font",
+"-fontsize",
+"-encoding"
+],
+"subs": [
+"-convert txt ",
+"-convert html ",
+"-convert docx ",
+"-cat txt ",
+"-info ",
+"-output ",
+"-convert rtf ",
+"-convert doc ",
+"-font ",
+"-fontsize ",
+"-encoding "
+]
+},
 "time": {
 "desc": "measure command run time",
 "flags": [
@@ -3374,6 +4218,35 @@
 "10 ",
 "-s ",
 "-k "
+]
+},
+"tmutil": {
+"desc": "manage time machine backups",
+"flags": [
+"listbackups",
+"latestbackup",
+"startbackup",
+"stopbackup",
+"status",
+"destinationinfo",
+"addexclusion",
+"isexcluded",
+"removeexclusion",
+"listlocalsnapshots"
+],
+"subs": [
+"listbackups",
+"latestbackup",
+"startbackup",
+"stopbackup",
+"status",
+"destinationinfo",
+"listlocalsnapshots /",
+"addexclusion ",
+"isexcluded ",
+"removeexclusion ",
+"listlocalsnapshotdates",
+"calculatedrift "
 ]
 },
 "tmux": {
@@ -3698,6 +4571,23 @@
 "+"
 ]
 },
+"vm_stat": {
+"desc": "show virtual memory statistics",
+"flags": [
+"-c",
+"1",
+"2",
+"5"
+],
+"subs": [
+"1",
+"-c ",
+"2",
+"5",
+"-c 10 ",
+"-c 5 "
+]
+},
 "watch": {
 "desc": "execute a program periodically",
 "flags": [
@@ -3791,6 +4681,79 @@
 "-P ",
 "-r ",
 "-t "
+]
+},
+"xattr": {
+"desc": "view and edit extended file attributes",
+"flags": [
+"-l",
+"-d",
+"-c",
+"-cr",
+"-w",
+"-p",
+"-r",
+"-s",
+"-v"
+],
+"subs": [
+"-l ",
+"-d ",
+"-c ",
+"-cr ",
+"-w ",
+"-p ",
+"-d com.apple.quarantine ",
+"-r ",
+"-s ",
+"-v "
+]
+},
+"xcode-select": {
+"desc": "manage xcode command line tools",
+"flags": [
+"--install",
+"-p",
+"-s",
+"--reset",
+"--version",
+"--switch",
+"--print-path"
+],
+"subs": [
+"--install",
+"-p",
+"-s ",
+"--reset",
+"--version",
+"--switch ",
+"--print-path"
+]
+},
+"xcrun": {
+"desc": "locate and run xcode developer tools",
+"flags": [
+"--find",
+"--sdk",
+"--show-sdk-path",
+"--show-sdk-version",
+"--show-sdk-platform-path",
+"--no-cache",
+"--verbose"
+],
+"subs": [
+"simctl list",
+"--find ",
+"--sdk ",
+"--show-sdk-path",
+"notarytool ",
+"stapler staple ",
+"--show-sdk-version",
+"--show-sdk-platform-path",
+"simctl boot ",
+"simctl install ",
+"swift ",
+"clang "
 ]
 },
 "xz": {

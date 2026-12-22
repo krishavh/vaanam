@@ -68,6 +68,8 @@ impl TopBar {
             area.add_css_class("topbar-btn");
             area.set_valign(Align::Center);
             area.set_cursor_from_name(Some("pointer"));
+            area.set_focusable(false);
+            area.set_focus_on_click(false);
             area.set_tooltip_text(Some(&tooltip_for(id, crate::os::is_mac())));
 
             let hovered = Rc::new(Cell::new(false));
@@ -254,6 +256,18 @@ fn draw_button(
             let _ = cr.arc(cx - 1.5, cy - 1.5, 1.4, 0.0, TAU);
             let _ = cr.fill();
         }
+        "starmap" => {
+            let _ = cr.move_to(cx, cy - 7.0);
+            let _ = cr.line_to(cx + 2.0, cy - 2.0);
+            let _ = cr.line_to(cx + 7.0, cy);
+            let _ = cr.line_to(cx + 2.0, cy + 2.0);
+            let _ = cr.line_to(cx, cy + 7.0);
+            let _ = cr.line_to(cx - 2.0, cy + 2.0);
+            let _ = cr.line_to(cx - 7.0, cy);
+            let _ = cr.line_to(cx - 2.0, cy - 2.0);
+            let _ = cr.close_path();
+            let _ = cr.stroke();
+        }
         "next-sky" => {
             let _ = cr.arc(cx, cy, 6.5, 0.0, TAU);
             let _ = cr.stroke();
@@ -305,9 +319,9 @@ pub fn spaced_label(name: &str) -> String {
 
 pub fn button_ids(voice: bool) -> Vec<&'static str> {
     if voice {
-        vec!["ssh", "voice", "palette", "next-sky", "toggle-hud"]
+        vec!["ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
     } else {
-        vec!["ssh", "palette", "next-sky", "toggle-hud"]
+        vec!["ssh", "palette", "starmap", "next-sky", "toggle-hud"]
     }
 }
 
@@ -316,6 +330,7 @@ pub fn tooltip_for(id: &str, mac: bool) -> String {
         "ssh" => "ssh hosts",
         "voice" => "Voice",
         "palette" => "Everything",
+        "starmap" => "Star map",
         "next-sky" => "Next sky",
         "toggle-hud" => "Side panel",
         _ => return String::new(),
@@ -359,11 +374,11 @@ mod tests {
     fn button_ids_match() {
         assert_eq!(
             button_ids(false),
-            vec!["ssh", "palette", "next-sky", "toggle-hud"]
+            vec!["ssh", "palette", "starmap", "next-sky", "toggle-hud"]
         );
         assert_eq!(
             button_ids(true),
-            vec!["ssh", "voice", "palette", "next-sky", "toggle-hud"]
+            vec!["ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
         );
     }
 

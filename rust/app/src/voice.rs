@@ -1457,4 +1457,269 @@ mod tests {
         assert!(saw_end, "no error or text event");
         assert_eq!(v.state(), "idle");
     }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "vaanam-voice-test-{}-{}",
+            std::process::id(),
+            tag
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn test_short_err_ascii_and_whitespace() {
+        assert_eq!(short_err(&"  a\t b\n c  "), "a b c");
+        let s = short_err(&"a".repeat(200));
+        assert_eq!(s.len(), 140);
+        assert!(s.ends_with("..."));
+        assert_eq!(short_err(&""), "");
+    }
+
+    #[test]
+    fn test_err_msg_ascii_and_whitespace() {
+        assert_eq!(err_msg(&"  hello\tworld  "), "HELLO WORLD");
+        let s = err_msg(&"a".repeat(200));
+        assert_eq!(s.len(), 160);
+        assert!(s.ends_with("..."));
+        assert_eq!(err_msg(&""), "");
+    }
+
+    #[test]
+    #[ignore = "BUG: short_err truncates at byte 137 and panics on multi-byte text"]
+    fn test_short_err_multibyte_truncation() {
+        let s = short_err(&"é".repeat(100));
+        assert!(s.len() <= 140);
+        assert!(s.ends_with("..."));
+    }
+
+    #[test]
+    #[ignore = "BUG: err_msg truncates at byte 157 and panics on multi-byte text"]
+    fn test_err_msg_multibyte_truncation() {
+        let s = err_msg(&"é".repeat(100));
+        assert!(s.len() <= 160);
+        assert!(s.ends_with("..."));
+    }
+
+    #[test]
+    fn test_is_executable_and_has_program_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("exec");
+        let file = dir.join("tool");
+        std::fs::write(&file, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(!is_executable(&file));
+        assert!(!has_program(file.to_str().unwrap()));
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(is_executable(&file));
+        assert!(has_program(file.to_str().unwrap()));
+        assert!(!is_executable(&dir.join("missing")));
+        assert!(!has_program(dir.join("missing").to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_wav_bytes_empty_and_stereo() {
+        let w = wav_bytes(&[], 16000, 1);
+        assert_eq!(w.len(), 44);
+        assert_eq!(u32::from_le_bytes([w[4], w[5], w[6], w[7]]), 36);
+        assert_eq!(u32::from_le_bytes([w[40], w[41], w[42], w[43]]), 0);
+        let s = wav_bytes(&[1, 2, 3, 4], 44100, 2);
+        assert_eq!(u32::from_le_bytes([s[24], s[25], s[26], s[27]]), 44100);
+        assert_eq!(u32::from_le_bytes([s[28], s[29], s[30], s[31]]), 176400);
+        assert_eq!(u16::from_le_bytes([s[32], s[33]]), 4);
+    }
+
+    #[test]
+    fn test_rms_odd_length_and_extremes() {
+        assert_eq!(rms_level(&[0x00]), 0.0);
+        let l = rms_level(&[0xff, 0x7f, 0x00]);
+        assert!(l > 0.99 && l <= 1.0, "level {}", l);
+        let m = rms_level(&[0x00, 0x80]);
+        assert!((m - 1.0).abs() < 0.0001, "level {}", m);
+        assert!(!is_silence(&[0, 0, 0, 0], 0.0));
+        assert!(is_silence(&[0, 0, 0, 0], 0.001));
+        assert!(!is_silence(&[0xff, 0x7f], 0.0));
+        assert!(is_silence(&[0xff, 0x7f], 1.0));
+    }
+
+    #[test]
+    fn test_clean_transcript_edges_and_unicode() {
+        assert_eq!(clean_transcript("hello [world"), "hello [world");
+        assert_eq!(clean_transcript("hello (world"), "hello (world");
+        assert_eq!(clean_transcript("hello *world"), "hello *world");
+        assert_eq!(clean_transcript("hello..."), "hello");
+        assert_eq!(clean_transcript("வணக்கம்"), "வணக்கம்");
+        assert_eq!(clean_transcript("hi 😀"), "hi 😀");
+        assert_eq!(clean_transcript("😀"), "");
+        assert_eq!(clean_transcript("e\u{0301}"), "e\u{0301}");
+        let long = "a".repeat(10000);
+        assert_eq!(clean_transcript(&long), long);
+        assert_eq!(clean_transcript("a [b] c"), "a c");
+        assert_eq!(clean_transcript("a [b] c"), "a c");
+    }
+
+    #[test]
+    fn test_parse_tcp_edges() {
+        assert_eq!(parse_tcp(""), None);
+        assert_eq!(parse_tcp("tcp://"), None);
+        assert_eq!(parse_tcp("tcp://host:"), None);
+        assert_eq!(parse_tcp("tcp://host:65535"), Some(("host".to_string(), 65535)));
+        assert_eq!(parse_tcp("tcp://host:65536"), None);
+        assert_eq!(parse_tcp("tcp://host:1/2"), None);
+        assert_eq!(parse_tcp("tcp://host: 1"), None);
+        assert_eq!(parse_tcp("tcp://host:1\n"), None);
+    }
+
+    #[test]
+    fn test_say_argv_unicode_and_limits() {
+        let a = say_argv(true, &has_none, "  hi  ").unwrap();
+        assert_eq!(a, vec!["/usr/bin/say", "hi"]);
+        let t = "é".repeat(300);
+        let b = say_argv(true, &has_none, &t).unwrap();
+        assert_eq!(b[1], t);
+        assert_eq!(b[1].chars().count(), 300);
+        let t2 = "é".repeat(301);
+        let c = say_argv(true, &has_none, &t2).unwrap();
+        assert_eq!(c[1].chars().count(), 300);
+        assert_eq!(c[1], "é".repeat(300));
+        assert!(say_argv(true, &has_none, "").is_none());
+        assert!(say_argv(false, &has_all, "hi").is_some());
+    }
+
+    #[test]
+    fn test_whisper_argv_empty_and_repeat() {
+        let a = whisper_argv("", "", "", "");
+        assert_eq!(a, vec!["", "-m", "", "-l", "", "-nt", "-np", "-sns", "-f", ""]);
+        let b = whisper_argv("bin", "m", "w", "ta");
+        let c = whisper_argv("bin", "m", "w", "ta");
+        assert_eq!(b, c);
+    }
+
+    #[test]
+    fn test_wyoming_malformed_and_combined() {
+        let mut cur = std::io::Cursor::new(b"not json\n".to_vec());
+        assert!(wy_read(&mut cur).is_err());
+        let mut cur = std::io::Cursor::new(b"{}\n".to_vec());
+        assert!(wy_read(&mut cur).is_err());
+        let mut cur = std::io::Cursor::new(b"{\"type\":\"x\",\"data_length\":5}\nabc".to_vec());
+        assert!(wy_read(&mut cur).is_err());
+        let mut cur = std::io::Cursor::new(b"{\"type\":\"x\",\"payload_length\":5}\nabc".to_vec());
+        assert!(wy_read(&mut cur).is_err());
+        let mut cur = std::io::Cursor::new(vec![0xff, b'\n']);
+        assert!(wy_read(&mut cur).is_err());
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&wy_event("x", Some(&json!({"a": 1})), b"hi"));
+        let mut cur = std::io::Cursor::new(buf);
+        let (t, d, p) = wy_read(&mut cur).unwrap();
+        assert_eq!(t, "x");
+        assert_eq!(d["a"], 1);
+        assert_eq!(p, b"hi");
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&wy_event("x", None, &[]));
+        let mut cur = std::io::Cursor::new(buf);
+        let (t, d, p) = wy_read(&mut cur).unwrap();
+        assert_eq!(t, "x");
+        assert_eq!(d, json!({}));
+        assert!(p.is_empty());
+    }
+
+    #[test]
+    fn test_config_from_json_wrong_types_and_limits() {
+        let d = VoiceConfig::defaults(false);
+        assert_eq!(VoiceConfig::from_json(&json!(null), false), d);
+        assert_eq!(VoiceConfig::from_json(&json!([]), false), d);
+        assert_eq!(VoiceConfig::from_json(&json!("x"), false), d);
+        let v = json!({
+            "enabled": "yes",
+            "max_seconds": "10",
+            "language": 5,
+            "stt_url": null,
+            "speak": 1
+        });
+        assert_eq!(VoiceConfig::from_json(&v, false), d);
+        let v = json!({"max_seconds": u64::MAX});
+        assert_eq!(VoiceConfig::from_json(&v, false).max_seconds, u32::MAX);
+        let v = json!({"max_seconds": 0});
+        assert_eq!(VoiceConfig::from_json(&v, false).max_seconds, 0);
+        let v = json!({"max_seconds": -1});
+        assert_eq!(VoiceConfig::from_json(&v, false).max_seconds, 12);
+        let v = json!({"max_seconds": 5.5});
+        assert_eq!(VoiceConfig::from_json(&v, false).max_seconds, 12);
+        let v = json!({"language": "தமிழ்"});
+        assert_eq!(VoiceConfig::from_json(&v, false).language, "தமிழ்");
+    }
+
+    #[test]
+    fn test_voice_available_without_machine_deps() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.enabled = false;
+        let v = Voice::new(cfg, std::env::temp_dir());
+        assert_eq!(v.available(), Err("VOICE IS OFF (VOICE.ENABLED)".to_string()));
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "true".to_string();
+        cfg.stt_url = String::new();
+        let v = Voice::new(cfg, std::env::temp_dir());
+        assert_eq!(v.available(), Err("VOICE.STT_URL IS NOT SET".to_string()));
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "true".to_string();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let v = Voice::new(cfg, std::env::temp_dir());
+        assert_eq!(v.available(), Ok(()));
+    }
+
+    #[test]
+    fn test_voice_cancel_and_speak_noops() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.speak = false;
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.speak("hello");
+        assert_eq!(v.state(), "idle");
+        assert!(v.poll().is_empty());
+        v.cancel();
+        assert_eq!(v.state(), "idle");
+        let evs = v.poll();
+        assert_eq!(evs.len(), 1);
+        assert!(matches!(evs[0], VoiceEvent::State("idle")));
+        assert!(v.poll().is_empty());
+        v.cancel();
+        assert_eq!(v.state(), "idle");
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.speak = true;
+        cfg.tts_url = String::new();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.speak("hello");
+        assert_eq!(v.state(), "idle");
+        assert!(v.poll().is_empty());
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.speak = true;
+        cfg.tts_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.speak("   ");
+        assert_eq!(v.state(), "idle");
+        assert!(v.poll().is_empty());
+    }
+
+    #[test]
+    fn test_transcribe_short_silent_and_bad_urls() {
+        let cfg = VoiceConfig::defaults(false);
+        let dir = temp_dir("transcribe");
+        assert_eq!(transcribe(&cfg, &dir, &[]), Err("I HEARD NOTHING".to_string()));
+        let silent = vec![0u8; 9600];
+        assert_eq!(transcribe(&cfg, &dir, &silent), Err("I HEARD NOTHING".to_string()));
+        let loud: Vec<u8> = (0..4800).flat_map(|_| [0xffu8, 0x7f]).collect();
+        let mut c = cfg.clone();
+        c.stt_url = "ftp://x".to_string();
+        assert_eq!(transcribe(&c, &dir, &loud), Err("BAD VOICE.STT_URL".to_string()));
+        c.stt_url = "http://x".to_string();
+        assert_eq!(
+            transcribe(&c, &dir, &loud),
+            Err("HTTP SPEECH SERVERS ARE NOT SUPPORTED YET".to_string())
+        );
+        c.stt_url = "local://whisper".to_string();
+        assert_eq!(transcribe(&c, &dir, &loud), Err("WHISPER MODEL NOT FOUND".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

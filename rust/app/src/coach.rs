@@ -330,4 +330,243 @@ mod tests {
             assert!(c.on_action(id, Via::Overlay, false, t0).is_none(), "id {}", id);
         }
     }
+
+    #[test]
+    fn tip_text_empty_and_unknown() {
+        assert!(tip_text("", false).is_empty());
+        assert!(tip_text("", true).is_empty());
+        assert!(tip_text("no-such-action", false).is_empty());
+        assert!(tip_text("no-such-action", true).is_empty());
+        assert!(tip_text(" split-right", false).is_empty());
+    }
+
+    #[test]
+    fn tip_text_mac_has_key() {
+        let t = tip_text("split-right", true);
+        assert!(t.contains("NEXT TIME"), "tip: {}", t);
+        assert!(t.contains("SPLIT"), "tip: {}", t);
+    }
+
+    #[test]
+    fn tip_text_non_ascii_ids() {
+        let tamil = "\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}";
+        let emoji = "\u{1f600}";
+        let combining = "e\u{0301}";
+        assert!(tip_text(tamil, false).is_empty());
+        assert!(tip_text(emoji, false).is_empty());
+        assert!(tip_text(combining, false).is_empty());
+    }
+
+    #[test]
+    fn tip_text_very_long_id() {
+        let long = "a".repeat(10_000);
+        assert!(tip_text(&long, false).is_empty());
+        assert!(tip_text(&long, true).is_empty());
+    }
+
+    #[test]
+    fn missing_file_is_empty() {
+        let d = tmp("missing");
+        let c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert!(c.learned().is_empty());
+        assert_eq!(c.dump(), "COACH enabled=true tips=0 learned=0 known=");
+    }
+
+    #[test]
+    fn invalid_utf8_file_is_empty() {
+        let d = tmp("utf8");
+        let _ = std::fs::write(d.join("coach.json"), [0xffu8, 0xfe, 0x00]);
+        let c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert!(c.learned().is_empty());
+    }
+
+    #[test]
+    fn truncated_escape_json_is_empty() {
+        let d = tmp("escape");
+        let _ = std::fs::write(
+            d.join("coach.json"),
+            "{\"uses\":{\"split-right\":1},\"tips\":{\"split-right\":\"\\u12",
+        );
+        let c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert!(c.learned().is_empty());
+    }
+
+    #[test]
+    fn wrong_top_level_json_is_empty() {
+        for text in ["[]", "\"hello\"", "123", "null", "true"] {
+            let d = tmp("top");
+            let _ = std::fs::write(d.join("coach.json"), text);
+            let c = Coach::load(&d, true);
+            assert_eq!(c.key_uses("split-right"), 0, "text {}", text);
+            assert!(c.learned().is_empty(), "text {}", text);
+        }
+    }
+
+    #[test]
+    fn wrong_section_types_are_ignored() {
+        let d = tmp("sections");
+        let text = "{\"uses\":[],\"tips\":\"x\",\"recent\":{}}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert!(c.learned().is_empty());
+        assert_eq!(c.dump(), "COACH enabled=true tips=0 learned=0 known=");
+    }
+
+    #[test]
+    fn wrong_value_types_in_uses_and_tips() {
+        let d = tmp("types");
+        let text = "{\"uses\":{\"split-right\":-1,\"split-down\":3.0,\"new-tab\":\"3\",\"next-tab\":null,\"find\":true},\"tips\":{\"split-right\":\"x\",\"split-down\":-1,\"new-tab\":3.5,\"next-tab\":null}}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let mut c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert_eq!(c.key_uses("split-down"), 0);
+        assert_eq!(c.key_uses("new-tab"), 0);
+        assert_eq!(c.key_uses("next-tab"), 0);
+        assert_eq!(c.key_uses("find"), 0);
+        assert!(c.learned().is_empty());
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-right", Via::Overlay, false, t0).is_some());
+    }
+
+    #[test]
+    fn wrong_types_in_recent_are_ignored() {
+        let d = tmp("recent-types");
+        let text = "{\"recent\":[1,\"x\",null,2.5,-1,3,true,{}]}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let mut c = Coach::load(&d, true);
+        let t0 = 10u64;
+        assert!(c.on_action("split-right", Via::Overlay, false, t0).is_some());
+    }
+
+    #[test]
+    fn recent_trimmed_to_max_on_load() {
+        let d = tmp("trim");
+        let now = 1_700_000_000u64;
+        let mut recent = vec![now, now, now];
+        recent.extend(std::iter::repeat(0u64).take(10));
+        let body = serde_json::json!({"recent": recent});
+        let _ = std::fs::write(d.join("coach.json"), body.to_string());
+        let mut c = Coach::load(&d, true);
+        assert!(c.on_action("split-right", Via::Overlay, false, now).is_some());
+    }
+
+    #[test]
+    fn uses_min_max_and_saturation() {
+        let d = tmp("uses-range");
+        let text = "{\"uses\":{\"split-right\":0,\"split-down\":4294967295,\"new-tab\":18446744073709551615}}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let mut c = Coach::load(&d, true);
+        assert_eq!(c.key_uses("split-right"), 0);
+        assert_eq!(c.key_uses("split-down"), u32::MAX);
+        assert_eq!(c.key_uses("new-tab"), u32::MAX);
+        assert!(c.learned().contains(&"split-down".to_string()));
+        assert!(c.learned().contains(&"new-tab".to_string()));
+        assert!(!c.learned().contains(&"split-right".to_string()));
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-down", Via::Key, false, t0).is_none());
+        assert_eq!(c.key_uses("split-down"), u32::MAX);
+    }
+
+    #[test]
+    fn learned_sorted_by_count_then_id() {
+        let d = tmp("sort");
+        let text = "{\"uses\":{\"split-right\":5,\"split-down\":5,\"new-tab\":3}}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let c = Coach::load(&d, true);
+        assert_eq!(
+            c.learned(),
+            vec![
+                "split-down".to_string(),
+                "split-right".to_string(),
+                "new-tab".to_string()
+            ]
+        );
+        assert_eq!(
+            c.dump(),
+            "COACH enabled=true tips=0 learned=3 known=split-down,split-right,new-tab"
+        );
+    }
+
+    #[test]
+    fn dump_disabled_with_learned() {
+        let d = tmp("dump-off");
+        let text = "{\"uses\":{\"split-right\":3}}";
+        let _ = std::fs::write(d.join("coach.json"), text);
+        let c = Coach::load(&d, false);
+        assert_eq!(
+            c.dump(),
+            "COACH enabled=false tips=0 learned=1 known=split-right"
+        );
+    }
+
+    #[test]
+    fn overlay_empty_unknown_and_excluded_do_not_save() {
+        let d = tmp("no-save");
+        let mut c = Coach::load(&d, true);
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("", Via::Overlay, false, t0).is_none());
+        assert!(c.on_action("no-such-action", Via::Overlay, false, t0).is_none());
+        assert!(c.on_action("shortcuts", Via::Overlay, false, t0).is_none());
+        assert!(!d.join("coach.json").exists());
+    }
+
+    #[test]
+    fn disabled_overlay_does_not_save() {
+        let d = tmp("off-no-save");
+        let mut c = Coach::load(&d, false);
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-right", Via::Overlay, false, t0).is_none());
+        assert!(!d.join("coach.json").exists());
+    }
+
+    #[test]
+    fn disabled_key_saves_and_reloads() {
+        let d = tmp("off-key-save");
+        {
+            let mut c = Coach::load(&d, false);
+            let t0 = 1_700_000_000u64;
+            assert!(c.on_action("split-right", Via::Key, false, t0).is_none());
+        }
+        let c = Coach::load(&d, false);
+        assert_eq!(c.key_uses("split-right"), 1);
+    }
+
+    #[test]
+    fn per_action_gap_boundary() {
+        let d = tmp("gap-boundary");
+        let mut c = Coach::load(&d, true);
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-right", Via::Overlay, false, t0).is_some());
+        assert!(c.on_action("split-right", Via::Overlay, false, t0 + 1199).is_none());
+        assert!(c.on_action("split-right", Via::Overlay, false, t0 + 1200).is_some());
+    }
+
+    #[test]
+    fn global_window_boundary() {
+        let d = tmp("window-boundary");
+        let mut c = Coach::load(&d, true);
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-right", Via::Overlay, false, t0).is_some());
+        assert!(c.on_action("split-down", Via::Click, false, t0 + 1).is_some());
+        assert!(c.on_action("new-tab", Via::Typed, false, t0 + 2).is_some());
+        assert!(c.on_action("next-tab", Via::Overlay, false, t0 + 599).is_none());
+        assert!(c.on_action("next-tab", Via::Overlay, false, t0 + 600).is_some());
+    }
+
+    #[test]
+    fn long_and_non_ascii_key_ids_count() {
+        let d = tmp("long-key");
+        let mut c = Coach::load(&d, true);
+        let long = "a".repeat(10_000);
+        let tamil = "\u{0ba4}\u{0bae}\u{0bbf}\u{0bb4}\u{0bcd}";
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action(&long, Via::Key, false, t0).is_none());
+        assert!(c.on_action(tamil, Via::Key, false, t0 + 1).is_none());
+        assert_eq!(c.key_uses(&long), 1);
+        assert_eq!(c.key_uses(tamil), 1);
+    }
 }

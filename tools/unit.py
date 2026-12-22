@@ -1130,6 +1130,86 @@ def t_mac_test_switch():
             os.environ["VAANAM_TEST_OS"] = old
 
 
+def t_mac_requests():
+    from vaanam import nl
+    old = os.environ.get("VAANAM_TEST_OS")
+    try:
+        os.environ["VAANAM_TEST_OS"] = "linux"
+        r = nl.Router(which=lambda n: None, run=lambda argv, timeout: (1, ""))
+        cases = [
+            ("battery-status", "battery status", "how much battery is left",
+             'upower -i "$(upower -e | grep -m1 BAT)"', "pmset -g batt"),
+            ("open-folder", "open this folder", "reveal in finder",
+             "xdg-open .", "open ."),
+            ("flush-dns", "flush dns", "clear the dns cache",
+             "sudo resolvectl flush-caches",
+             "sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder"),
+            ("dns-servers", "dns servers", "which dns am i using",
+             "resolvectl dns",
+             "scutil --dns | grep 'nameserver\\[' | sort -u"),
+            ("stay-awake", "stay awake", "don't sleep",
+             "systemd-inhibit --what=idle:sleep --why=vaanam sleep infinity",
+             "caffeinate -di"),
+            ("hardware-info", "hardware info", "about this mac",
+             "hostnamectl", "system_profiler SPHardwareDataType"),
+            ("installed-packages", "installed packages", "what is installed",
+             "apt list --installed 2>/dev/null | head -n 50", "brew list"),
+            ("outdated-packages", "outdated packages", "what can be upgraded",
+             "apt list --upgradable", "brew outdated"),
+            ("package-cleanup", "clean package cache", "remove unused packages",
+             "sudo apt autoremove && sudo apt clean", "brew cleanup"),
+            ("system-updates", "check for updates", "list system updates",
+             "apt list --upgradable", "softwareupdate -l"),
+            ("copy-file-clipboard", "copy notes.txt to clipboard",
+             "put notes.txt on the clipboard",
+             "wl-copy < notes.txt", "pbcopy < notes.txt"),
+        ]
+        for pid, l1, l2, lcmd, mcmd in cases:
+            for line in (l1, l2):
+                a = r.quick(line)
+                ok("mac requests linux: %s %r" % (pid, line),
+                   a is not None and a.command == lcmd, a)
+        os.environ["VAANAM_TEST_OS"] = "macos"
+        for pid, l1, l2, lcmd, mcmd in cases:
+            for line in (l1, l2):
+                a = r.quick(line)
+                ok("mac requests mac: %s %r" % (pid, line),
+                   a is not None and a.command == mcmd, a)
+        for line in ("macos version", "mac version", "show macos version",
+                     "what version of macos", "which macos version"):
+            a = r.quick(line)
+            ok("mac requests os-version: %r" % line,
+               a is not None and a.command == "sw_vers", a)
+        a = r.quick("copy Notes.TXT to clipboard")
+        ok("mac requests copy keeps case",
+           a is not None and a.command == "pbcopy < Notes.TXT", a)
+        new_cmds = set()
+        for _, _, _, lcmd, mcmd in cases:
+            new_cmds.add(lcmd)
+            new_cmds.add(mcmd)
+        for line in ("open ports", "battery of tests", "flush",
+                     "copy to clipboard", "stay"):
+            a = r.quick(line)
+            ok("mac requests no new pattern: %r" % line,
+               a is None or a.command not in new_cmds, a)
+        try:
+            from vaanam.cmdtable import COMMANDS
+        except Exception as exc:
+            ok("mac requests: cmdtable names", False, exc)
+        else:
+            names = ("open pbcopy pbpaste defaults mdfind caffeinate diskutil "
+                     "hdiutil softwareupdate launchctl say networksetup scutil "
+                     "sw_vers system_profiler osascript plutil pmset tmutil "
+                     "dscacheutil ditto screencapture sips xattr security").split()
+            missing = [n for n in names if n not in COMMANDS]
+            ok("mac requests: cmdtable names", not missing, missing)
+    finally:
+        if old is None:
+            os.environ.pop("VAANAM_TEST_OS", None)
+        else:
+            os.environ["VAANAM_TEST_OS"] = old
+
+
 def t_mac():
     from vaanam import nl, recipes, platform as plat, routermap
     old = os.environ.get("VAANAM_TEST_OS")
@@ -1628,6 +1708,14 @@ def t_plainbg():
 def t_keymap():
     from vaanam import keymap
     ok("keymap: check clean", keymap.check() == [], keymap.check())
+    orig_shortcuts = keymap.SHORTCUTS
+    try:
+        keymap.SHORTCUTS = orig_shortcuts + (
+            keymap.Shortcut("x-dup", "Start here", "x", "Ctrl+Shift+T", "", ""),)
+        probs = keymap.check()
+        ok("keymap: duplicate reported", any("x-dup" in p for p in probs), probs)
+    finally:
+        keymap.SHORTCUTS = orig_shortcuts
     ok("keymap: first_key linux", keymap.first_key("new-tab", mac=False) == "Ctrl+Shift+T",
        keymap.first_key("new-tab", mac=False))
     ok("keymap: first_key mac", keymap.first_key("new-tab", mac=True) == "Cmd+T",
@@ -1650,7 +1738,8 @@ def t_keymap():
     except OSError:
         src = ""
     skip = {"ghost-accept", "ghost-word", "ghost-hide", "plain-english", "goto-tab", "new-window",
-            "resolve", "open-link"}
+            "resolve", "open-link", "word-move", "line-move", "word-delete", "line-delete",
+            "starmap", "cmd-prev", "cmd-next", "copy-output", "peek"}
     missing = [sc.id for sc in keymap.SHORTCUTS
                if sc.id not in skip and ('Action("%s"' % sc.id) not in src]
     ok("keymap: window has actions for every shortcut", not missing, missing)
@@ -1658,6 +1747,29 @@ def t_keymap():
        keymap.hint_line(mac=False))
     ok("keymap: hint_line mac", keymap.hint_line(mac=True).startswith("\u2318/"),
        keymap.hint_line(mac=True))
+    ok("keymap: first_key word-move mac",
+       keymap.first_key("word-move", mac=True) == "Alt+Left",
+       keymap.first_key("word-move", mac=True))
+    ok("keymap: first_key line-delete mac",
+       keymap.first_key("line-delete", mac=True) == "Cmd+Backspace",
+       keymap.first_key("line-delete", mac=True))
+    ok("keymap: first_key ghost-word mac",
+       keymap.first_key("ghost-word", mac=True) == "Alt+Right",
+       keymap.first_key("ghost-word", mac=True))
+    ok("keymap: first_key ghost-word linux",
+       keymap.first_key("ghost-word", mac=False) == "Ctrl+Right",
+       keymap.first_key("ghost-word", mac=False))
+    ok("keymap: pretty Alt+Backspace mac",
+       keymap.pretty("Alt+Backspace", mac=True) == "\u2325\u232b",
+       keymap.pretty("Alt+Backspace", mac=True))
+    ok("keymap: pretty Cmd+Left mac",
+       keymap.pretty("Cmd+Left", mac=True) == "\u2318\u2190",
+       keymap.pretty("Cmd+Left", mac=True))
+    mac_ids = [sc.id for _, rows in keymap.groups(mac=True) for sc in rows]
+    linux_ids = [sc.id for _, rows in keymap.groups(mac=False) for sc in rows]
+    new_ids = ("word-move", "line-move", "word-delete", "line-delete")
+    ok("keymap: new rows on mac", all(i in mac_ids for i in new_ids), mac_ids)
+    ok("keymap: new rows not on linux", all(i not in linux_ids for i in new_ids), linux_ids)
 
 def t_shortcut_request():
     from vaanam import nl
@@ -1708,6 +1820,6 @@ def t_shortcut_request():
        keymap.get("plain-english").note)
 
 
-which = sys.argv[1:] or ["hosts", "close_guard", "intents", "clusters", "config_local", "config_persist", "suggest", "nl", "routermodel", "ai_router", "focus", "mac", "mac_parsers", "mac_identity", "mac_test_switch", "methods", "keymap", "shortcut_request", "plainbg"]
+which = sys.argv[1:] or ["hosts", "close_guard", "intents", "clusters", "config_local", "config_persist", "suggest", "nl", "routermodel", "ai_router", "focus", "mac", "mac_parsers", "mac_identity", "mac_test_switch", "mac_requests", "methods", "keymap", "shortcut_request", "plainbg"]
 for n in which: section(n, globals()["t_" + n])
 print("RESULT %d failed" % len(fails)); sys.exit(len(fails))

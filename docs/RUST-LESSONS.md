@@ -83,3 +83,34 @@ window. Give this file as context to a model that writes the code
     then a second job that wires it into `main.rs`.
 25. After each feature add one line to `tools/rscheck.sh` that proves it (a script step that
     prints state, and a `chk` on that line).
+
+## Lessons of the night of 2026-12-21
+
+29. **`if let Some(x) = self.cell.borrow().clone() { .. self.cell.borrow_mut() .. }` panics.** In
+    edition 2021 the borrow lives to the end of the `if let` block. Take the clone into a variable
+    first. The same for `match self.cell.borrow()...`.
+30. **No empty function.** A job left out hover-peek (`let _ = state;`) and the file drop, and did not
+    say so; scripted steps passed because they called another path. If a part is not done, say it.
+31. **A scripted step is not a key press.** The terminal had no keyboard focus after the start, and
+    160 scripted checks did not see it. Test new keys and pointer work with real input
+    (`docs/TESTING.md`, "Real keys and pointer").
+32. **Focus the terminal after `present()`**, in an idle callback, and make buttons in the tab strip
+    not focusable. GTK gives the first focus to the first focusable widget.
+33. **An overlay child with `halign`/`valign` Center has its natural size**: a `DrawingArea` then
+    has size 0 and draws nothing. Use Fill.
+34. **`measure()` of a hidden widget gives 0.** Compute the size, or measure after it is shown.
+35. **`set_size_request` is a minimum.** A `Picture` is as large as its paintable: scale the paintable
+    (`Snapshot` + `texture.snapshot` + `to_paintable`).
+36. **GTK sends motion and leave events by itself** when a widget appears. Ignore a motion without a
+    move; check `contains_pointer()` a moment after a leave.
+37. **A closure on a terminal's own widget must hold a `Weak<Term>`.** A strong one keeps every closed
+    pane alive.
+38. **One CSS provider for the process, and no `load_from_string` while scrolling.**
+39. **VTE sends `termprop-changed` for its own properties too.** They are not all strings: compare the
+    name first. The signal comes after the whole chunk: the order of prompt, start and end is not fixed.
+40. **`PS0`, `PROMPT_COMMAND`: put our text first.** A `PS0` that ends with a backslash escapes the
+    first `$` of ours. In zsh hooks `local e=$?` is the first statement, before `emulate -L zsh`.
+41. **A test table with one row per line fails one row per run.** Collect all wrong rows, then assert.
+42. **`gtk4::Entry` handles Return itself.** A key controller in the bubble phase on the entry never
+    sees it. Use `PropagationPhase::Capture` on the entry, plus `connect_activate`. The one bar, the
+    ssh picker and the key list had this bug; every scripted check of them passed.

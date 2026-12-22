@@ -152,6 +152,7 @@ impl KeysOverlay {
         {
             let ov_c = ov.clone();
             let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
                 if keyval == gtk4::gdk::Key::Escape {
                     ov_c.close();
@@ -165,13 +166,26 @@ impl KeysOverlay {
                     ov_c.move_selection(-1);
                     return glib::Propagation::Stop;
                 }
-                if keyval == gtk4::gdk::Key::Return || keyval == gtk4::gdk::Key::KP_Enter {
+                if keyval == gtk4::gdk::Key::Return
+                    || keyval == gtk4::gdk::Key::KP_Enter
+                    || keyval == gtk4::gdk::Key::ISO_Enter
+                {
                     ov_c.activate_selected();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
             });
             entry.add_controller(key_ctl);
+        }
+
+        {
+            let ov_c = ov.clone();
+            entry.connect_activate(move |_e| {
+                if !ov_c.is_open() {
+                    return;
+                }
+                ov_c.activate_selected();
+            });
         }
 
         ov.rebuild("");
@@ -297,14 +311,13 @@ impl KeysOverlay {
             None => return false,
         };
         let cb = self.run_cb.borrow().clone();
-        let ran = match cb {
-            Some(f) => f(&id),
+        match cb {
+            Some(f) => {
+                self.close();
+                f(&id)
+            }
             None => false,
-        };
-        if ran {
-            self.close();
         }
-        ran
     }
 
     pub fn connect_run<F: Fn(&str) -> bool + 'static>(&self, f: F) {

@@ -1232,4 +1232,439 @@ mod tests {
         assert_eq!(best_match("tiny pie", &names, 0.6), Some("tinypi".to_string()));
         assert_eq!(best_match("zzz", &names, 0.6), None);
     }
+
+    #[test]
+    fn normalize_empty_and_punctuation() {
+        assert_eq!(normalize(""), "");
+        assert_eq!(normalize("   "), "");
+        assert_eq!(normalize("..."), "");
+        assert_eq!(normalize("!?.,;:"), "");
+        assert_eq!(normalize("---"), "");
+        assert_eq!(normalize("___"), "");
+        assert_eq!(normalize("."), "");
+    }
+
+    #[test]
+    fn normalize_non_ascii_and_combining() {
+        // Non-ASCII letters are removed by the [^a-z0-9 ]+ rule.
+        assert_eq!(normalize("தமிழ்"), "");
+        assert_eq!(normalize("nova 😀 one"), "nova 1");
+        assert_eq!(normalize("e\u{0301}"), "e");
+        assert_eq!(normalize("İ"), "i");
+        assert_eq!(normalize("ß"), "");
+    }
+
+    #[test]
+    fn parse_empty_and_punctuation_only() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("", &c, &h, &th), Intent::None);
+        assert_eq!(parse("   ", &c, &h, &th), Intent::None);
+        assert_eq!(parse("...", &c, &h, &th), Intent::None);
+        assert_eq!(parse("!?", &c, &h, &th), Intent::None);
+        assert_eq!(parse(".", &c, &h, &th), Intent::None);
+    }
+
+    #[test]
+    fn parse_very_long_unknown_input() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        let long = "word ".repeat(5000);
+        let trimmed = long.trim();
+        assert_eq!(parse(&long, &c, &h, &th), Intent::Unknown(trimmed.to_string()));
+        let long_dot = format!("{}.", trimmed);
+        assert_eq!(parse(&long_dot, &c, &h, &th), Intent::Unknown(trimmed.to_string()));
+    }
+
+    #[test]
+    fn parse_non_ascii_unknown_keeps_original_text() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("what is தமிழ்", &c, &h, &th),
+            Intent::Unknown("what is தமிழ்".into())
+        );
+        assert_eq!(
+            parse("what is 😀", &c, &h, &th),
+            Intent::Unknown("what is 😀".into())
+        );
+        assert_eq!(
+            parse("what is e\u{0301}", &c, &h, &th),
+            Intent::Unknown("what is e\u{0301}".into())
+        );
+    }
+
+    #[test]
+    fn parse_repeated_calls_are_stable() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        let first = parse("ping nova one", &c, &h, &th);
+        for _ in 0..100 {
+            assert_eq!(parse("ping nova one", &c, &h, &th), first);
+        }
+        let first_theme = parse("switch to ember", &c, &h, &th);
+        for _ in 0..100 {
+            assert_eq!(parse("switch to ember", &c, &h, &th), first_theme);
+        }
+    }
+
+    #[test]
+    fn focus_minutes_boundaries() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("start a sprint for 0 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(0), text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 4294967295 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(4294967295), text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 4294967296 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 999999999999999999999999 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: None }
+        );
+    }
+
+    #[test]
+    fn focus_on_minutes_boundaries() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("focus on writing for 0 minutes", &c, &h, &th),
+            Intent::Focus {
+                cmd: "start".into(),
+                minutes: Some(0),
+                text: Some("writing for 0 minutes".into()),
+            }
+        );
+        assert_eq!(
+            parse("focus on writing for 4294967295 minutes", &c, &h, &th),
+            Intent::Focus {
+                cmd: "start".into(),
+                minutes: Some(4294967295),
+                text: Some("writing for 4294967295 minutes".into()),
+            }
+        );
+        assert_eq!(
+            parse("focus on writing for 4294967296 minutes", &c, &h, &th),
+            Intent::Focus {
+                cmd: "start".into(),
+                minutes: None,
+                text: Some("writing for 4294967296 minutes".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn focus_on_goal_only() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+        assert_eq!(
+            parse("i want to focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+        assert_eq!(
+            parse("i wanna focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+        assert_eq!(
+            parse("let s focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+        assert_eq!(
+            parse("lets focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+        assert_eq!(
+            parse("let us focus on writing", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("writing".into()) }
+        );
+    }
+
+    #[test]
+    fn focus_note_to_self_without_body_is_unknown() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("note to self", &c, &h, &th),
+            Intent::Unknown("note to self".into())
+        );
+        assert_eq!(
+            parse("note to self.", &c, &h, &th),
+            Intent::Unknown("note to self".into())
+        );
+    }
+
+    #[test]
+    fn ping_alone_and_health_alone() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("ping", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("ping ", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("check", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("health", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("status of", &c, &h, &th), Intent::Ping("all".into()));
+    }
+
+    #[test]
+    fn ping_all_words() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("ping everything", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("ping them", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("ping every", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("ping both", &c, &h, &th), Intent::Ping("all".into()));
+    }
+
+    #[test]
+    fn ping_is_up_forms() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("is nova one up", &c, &h, &th), Intent::Ping("nova1".into()));
+        assert_eq!(parse("is nova 1 up", &c, &h, &th), Intent::Ping("nova1".into()));
+        assert_eq!(parse("is the cluster up", &c, &h, &th), Intent::Ping("all".into()));
+        assert_eq!(parse("is up", &c, &h, &th), Intent::Ping("all".into()));
+    }
+
+    #[test]
+    fn ping_health_of_target() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("health of nova one", &c, &h, &th), Intent::Ping("nova1".into()));
+        assert_eq!(parse("status of nova one", &c, &h, &th), Intent::Ping("nova1".into()));
+        assert_eq!(parse("how is nova one", &c, &h, &th), Intent::Ping("nova1".into()));
+    }
+
+    #[test]
+    fn ssh_alone_is_unknown() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("ssh", &c, &h, &th), Intent::Unknown("ssh".into()));
+        assert_eq!(parse("connect", &c, &h, &th), Intent::Unknown("connect".into()));
+        assert_eq!(parse("connect to", &c, &h, &th), Intent::Unknown("connect to".into()));
+    }
+
+    #[test]
+    fn theme_alone_is_unknown() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("theme", &c, &h, &th), Intent::Unknown("theme".into()));
+        assert_eq!(parse("sky", &c, &h, &th), Intent::Unknown("sky".into()));
+        assert_eq!(parse("scene", &c, &h, &th), Intent::Unknown("scene".into()));
+        assert_eq!(parse("backdrop", &c, &h, &th), Intent::Unknown("backdrop".into()));
+    }
+
+    #[test]
+    fn theme_next_words() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("change theme", &c, &h, &th), Intent::Theme("next".into()));
+        assert_eq!(parse("another theme", &c, &h, &th), Intent::Theme("next".into()));
+        assert_eq!(parse("different theme", &c, &h, &th), Intent::Theme("next".into()));
+    }
+
+    #[test]
+    fn theme_verb_with_article() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("go to the ember", &c, &h, &th), Intent::Theme("ember".into()));
+        assert_eq!(parse("switch to the ember", &c, &h, &th), Intent::Theme("ember".into()));
+        assert_eq!(parse("use the ember", &c, &h, &th), Intent::Theme("ember".into()));
+    }
+
+    #[test]
+    fn theme_case_and_whitespace() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("EMBER", &c, &h, &th), Intent::Theme("ember".into()));
+        assert_eq!(parse("  ember  ", &c, &h, &th), Intent::Theme("ember".into()));
+        assert_eq!(parse("Ember.", &c, &h, &th), Intent::Theme("ember".into()));
+    }
+
+    #[test]
+    fn focus_alone_is_zen() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("focus", &c, &h, &th), Intent::Action("zen".into()));
+    }
+
+    #[test]
+    fn focus_mode_minutes_forms() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("focus mode for 25 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start focus for 25 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start sprint for 25 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start focus mode for 25 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+    }
+
+    #[test]
+    fn focus_minutes_suffix_forms() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("start a sprint for 25 min", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 25 mins", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 25 minute", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+        assert_eq!(
+            parse("start a sprint for 25 minutes.", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None }
+        );
+    }
+
+    #[test]
+    fn focus_on_minutes_suffix_forms() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("focus on writing for 25 min", &c, &h, &th),
+            Intent::Focus {
+                cmd: "start".into(),
+                minutes: Some(25),
+                text: Some("writing for 25 min".into()),
+            }
+        );
+        assert_eq!(
+            parse("focus on writing for 25 minutes and more", &c, &h, &th),
+            Intent::Focus {
+                cmd: "start".into(),
+                minutes: Some(25),
+                text: Some("writing for 25 minutes and more".into()),
+            }
+        );
+    }
+
+    #[test]
+    fn focus_on_goal_without_minutes() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("focus on 25", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: None, text: Some("25".into()) }
+        );
+        assert_eq!(
+            parse("focus on 25 minutes", &c, &h, &th),
+            Intent::Focus { cmd: "start".into(), minutes: Some(25), text: Some("25 minutes".into()) }
+        );
+    }
+
+    #[test]
+    fn focus_on_empty_goal_falls_through_to_zen() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("focus on", &c, &h, &th), Intent::Action("zen".into()));
+        assert_eq!(parse("focus on.", &c, &h, &th), Intent::Action("zen".into()));
+    }
+
+    #[test]
+    fn focus_jot_with_punctuation() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("note to self buy milk.", &c, &h, &th),
+            Intent::Focus { cmd: "jot".into(), minutes: None, text: Some("buy milk".into()) }
+        );
+        assert_eq!(
+            parse("note to self  buy milk", &c, &h, &th),
+            Intent::Focus { cmd: "jot".into(), minutes: None, text: Some("buy milk".into()) }
+        );
+        assert_eq!(
+            parse("note to self buy milk and eggs", &c, &h, &th),
+            Intent::Focus { cmd: "jot".into(), minutes: None, text: Some("buy milk and eggs".into()) }
+        );
+    }
+
+    #[test]
+    fn remember_alone_is_unknown() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(parse("remember", &c, &h, &th), Intent::Unknown("remember".into()));
+        assert_eq!(parse("remember ", &c, &h, &th), Intent::Unknown("remember".into()));
+    }
+
+    #[test]
+    fn unknown_trailing_period_removed_once() {
+        let c = clusters();
+        let h = hosts();
+        let th = themes();
+        assert_eq!(
+            parse("what is the meaning of life..", &c, &h, &th),
+            Intent::Unknown("what is the meaning of life.".into())
+        );
+        assert_eq!(
+            parse("what is the meaning of life. ", &c, &h, &th),
+            Intent::Unknown("what is the meaning of life".into())
+        );
+    }
+
+    #[test]
+    fn best_match_empty_and_short() {
+        let names = vec!["nova1".to_string(), "nova2".to_string(), "tinypi".to_string()];
+        assert_eq!(best_match("", &names, 0.6), None);
+        assert_eq!(best_match("   ", &names, 0.6), None);
+        assert_eq!(best_match("a", &names, 0.6), None);
+        assert_eq!(best_match("nova one", &[], 0.6), None);
+    }
+
+    #[test]
+    fn ratio_edge_cases() {
+        assert!((ratio("", "abc") - 0.0).abs() < 1e-9);
+        assert!((ratio("abc", "") - 0.0).abs() < 1e-9);
+        assert!((ratio("a", "a") - 1.0).abs() < 1e-9);
+        assert!((ratio("a", "b") - 0.0).abs() < 1e-9);
+    }
 }

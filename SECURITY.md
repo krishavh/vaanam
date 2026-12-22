@@ -30,6 +30,15 @@ This is a home project. We answer when we can; there is no fixed time.
   token is replaced with `[hidden]` first. This is a filter, not a promise. Set
   `"restore_scrollback": false` to save no screen text, or `"restore_session": false` to save
   nothing.
+- The Rust window keeps a list of your commands of the day in `~/.local/share/vaanam/day.jsonl`
+  (mode 600, 90 days). Lines that look like they hold a secret, and commands that start with a
+  space, are not stored. Set `"day_stars": false` to stop writing it, and delete the file to remove
+  the list.
+- Fix-it reads the output of a failed command. It does not trust that output: only plain words from
+  it can reach the suggestion.
+- Shell hooks: the window starts bash and zsh with small hooks in `~/.local/share/vaanam/shell/`,
+  so it knows each command, its result and its time. Set `"shell_integration": false`, or
+  `VAANAM_SHELL_INTEGRATION=0` for one start, to turn them off.
 
 ## 3. Safety features, and what they are not
 

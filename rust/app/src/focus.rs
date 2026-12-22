@@ -646,7 +646,9 @@ impl FocusSession {
         self.roll_day();
         if let Some(g) = goal {
             let text = g.trim().to_string();
-            if !text.is_empty() && text != self.goal {
+            // Steps belong to a goal that was already set. When no goal was
+            // set yet, steps prepared before start() are kept for the new one.
+            if !self.goal.is_empty() && !text.is_empty() && text != self.goal {
                 self.steps.clear();
             }
             self.goal = text;
@@ -1577,7 +1579,7 @@ mod tests {
         }
         assert!(reached_break);
         s.save();
-        let mut s2 = c.session(mk(60.0, &[]), dir);
+        let s2 = c.session(mk(60.0, &[]), dir);
         assert_eq!(s2.goal(), "round trip");
         let texts: Vec<String> = s2.steps().into_iter().map(|(t, _)| t).collect();
         assert_eq!(texts, vec!["one".to_string(), "two".to_string()]);
@@ -1684,5 +1686,654 @@ mod tests {
         s.take_break(None);
         let _ = s.snapshot();
         let _ = s.where_was_i();
+    }
+
+    #[test]
+    fn focus_clamp_scale_edges() {
+        assert_eq!(clamp_scale(f64::NAN), 1.0);
+        assert_eq!(clamp_scale(f64::INFINITY), 1.0);
+        assert_eq!(clamp_scale(f64::NEG_INFINITY), 1.0);
+        assert_eq!(clamp_scale(0.0), 0.01);
+        assert_eq!(clamp_scale(-5.0), 0.01);
+        assert_eq!(clamp_scale(0.01), 0.01);
+        assert_eq!(clamp_scale(10000.0), 10000.0);
+        assert_eq!(clamp_scale(10000.1), 10000.0);
+        assert_eq!(clamp_scale(1.0), 1.0);
+    }
+
+    #[test]
+    fn focus_map_config_wrong_types_and_strings() {
+        let mut map: HashMap<String, Value> = HashMap::new();
+        map.insert("focus.f".into(), json!("2.5"));
+        map.insert("focus.i".into(), json!("7"));
+        map.insert("focus.b".into(), json!(1));
+        map.insert("focus.bad_f".into(), json!(true));
+        map.insert("focus.bad_i".into(), json!(7.9));
+        map.insert("focus.bad_b".into(), json!("true"));
+        let cfg = MapConfig(map);
+        assert_eq!(cfg.get_f64("f", 0.0), 2.5);
+        assert_eq!(cfg.get_i64("i", 0), 7);
+        assert!(cfg.get_bool("b", false));
+        assert_eq!(cfg.get_f64("bad_f", 9.0), 9.0);
+        assert_eq!(cfg.get_i64("bad_i", 9), 9);
+        assert!(!cfg.get_bool("bad_b", false));
+        assert_eq!(cfg.get_f64("missing", 3.0), 3.0);
+        assert_eq!(cfg.get_i64("missing", 4), 4);
+        assert!(cfg.get_bool("missing", true));
+    }
+
+    #[test]
+    fn focus_parse_date_and_date_minus_days() {
+        assert!(parse_date("").is_none());
+        assert!(parse_date("2024-01").is_none());
+        assert!(parse_date("2024-01-01-01").is_none());
+        assert!(parse_date("abcd-01-01").is_none());
+        assert!(parse_date("2024-01-01").is_some());
+        assert_eq!(date_minus_days("bad", 1), None);
+        assert_eq!(date_minus_days("2024-03-01", 1), Some("2024-02-29".to_string()));
+        assert_eq!(date_minus_days("2024-01-01", 0), Some("2024-01-01".to_string()));
+        assert_eq!(date_minus_days("2024-01-01", -1), Some("2024-01-02".to_string()));
+    }
+
+    #[test]
+    fn focus_parse_stamp_round_trip_and_invalid() {
+        assert!(parse_stamp("").is_none());
+        assert!(parse_stamp("2024-01-01").is_none());
+        assert!(parse_stamp("2024-01-01 12").is_none());
+        assert!(parse_stamp("2024-01-01 12:00").is_some());
+        let t = 1766000040.0;
+        let s = local_stamp_from_unix(t);
+        assert_eq!(s.len(), 16);
+        assert_eq!(&s[4..5], "-");
+        assert_eq!(&s[7..8], "-");
+        assert_eq!(&s[10..11], " ");
+        assert_eq!(&s[13..14], ":");
+        let t2 = parse_stamp(&s).unwrap();
+        assert!((t2 - t).abs() < 1.0);
+    }
+
+    #[test]
+    fn focus_jot_non_ascii_and_long_truncation() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let tamil = "\u{0BA4}\u{0BAE}\u{0BBF}\u{0BB4}\u{0BCD}";
+        let emoji = "\u{1F600}";
+        let combining = "e\u{0301}";
+        let long_tamil: String = tamil.repeat(100);
+        let long_emoji: String = emoji.repeat(400);
+        let long_combining: String = combining.repeat(200);
+        s.jot(&long_tamil);
+        s.jot(&long_emoji);
+        s.jot(&long_combining);
+        let pk = s.parking(3);
+        assert_eq!(pk.len(), 3);
+        assert_eq!(pk[0].text.chars().count(), 300);
+        assert_eq!(pk[1].text.chars().count(), 300);
+        assert_eq!(pk[2].text.chars().count(), 300);
+        assert_eq!(s.jot("\n\t\r"), "");
+    }
+
+    #[test]
+    fn focus_parking_missing_and_malformed() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let s = c.session(mk(1.0, &[]), dir.clone());
+        assert!(s.parking(5).is_empty());
+        let _ = fs::write(
+            dir.join("parking-lot.md"),
+            "not a line\n- bad  text\n- 2024-01-01 12:00  good\n- onlyone\n",
+        );
+        let pk = s.parking(10);
+        assert_eq!(pk.len(), 2);
+        assert_eq!(pk[0].text, "good");
+        assert_eq!(pk[1].text, "text");
+        assert_eq!(pk[1].when, 0.0);
+    }
+
+    #[test]
+    fn focus_steps_non_ascii_and_long_truncation() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let tamil = "\u{0BA4}\u{0BAE}\u{0BBF}\u{0BB4}\u{0BCD}";
+        let long_tamil: String = tamil.repeat(100);
+        let long_emoji: String = "\u{1F600}".repeat(200);
+        let long_combining: String = "e\u{0301}".repeat(200);
+        s.set_steps(&[
+            long_tamil,
+            long_emoji,
+            long_combining,
+            "  ".to_string(),
+            "a\nb".to_string(),
+        ]);
+        let steps = s.steps();
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].0.chars().count(), 120);
+        assert_eq!(steps[1].0.chars().count(), 120);
+        assert_eq!(steps[2].0.chars().count(), 120);
+        assert_eq!(steps[3].0, "a b");
+    }
+
+    #[test]
+    fn focus_check_next_and_current_step_exhausted() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.set_steps(&["one".to_string(), "two".to_string()]);
+        assert_eq!(s.check_next(), Some("one".to_string()));
+        assert_eq!(s.check_next(), Some("two".to_string()));
+        assert_eq!(s.check_next(), None);
+        assert_eq!(s.check_next(), None);
+        assert_eq!(s.current_step(), None);
+    }
+
+    #[test]
+    fn focus_note_command_long_and_non_ascii() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let long_cmd: String = "\u{0BA4}\u{0BAE}\u{0BBF}\u{0BB4}\u{0BCD}".repeat(100);
+        s.note_command(&long_cmd, None);
+        let w = s.where_was_i();
+        assert_eq!(w["last_command"].as_str().unwrap().chars().count(), 200);
+        assert_eq!(w["cwd"], "");
+        s.note_command("short", Some("/tmp"));
+        assert_eq!(s.where_was_i()["last_command"], "short");
+        assert_eq!(s.where_was_i()["cwd"], "/tmp");
+        s.note_command("", Some("/x"));
+        assert_eq!(s.where_was_i()["last_command"], "short");
+    }
+
+    #[test]
+    fn focus_extend_negative_and_off() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.extend(5.0);
+        assert_eq!(s.snapshot().remaining_s, 0);
+        s.start(Some("g"), None);
+        let before = s.snapshot().remaining_s;
+        s.extend(-5.0);
+        assert_eq!(s.snapshot().remaining_s, before);
+        s.extend(0.0);
+        assert_eq!(s.snapshot().remaining_s, before);
+        s.extend(5.0);
+        assert!(s.snapshot().remaining_s > before);
+    }
+
+    #[test]
+    fn focus_pause_resume_guards() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.pause("user");
+        assert_eq!(s.state(), "off");
+        s.resume();
+        assert_eq!(s.state(), "off");
+        s.start(Some("g"), None);
+        s.resume();
+        assert_eq!(s.state(), "sprint");
+        s.pause("user");
+        assert_eq!(s.state(), "paused");
+        s.pause("away");
+        assert_eq!(s.snapshot().reason, "user");
+        s.resume();
+        assert_eq!(s.state(), "sprint");
+        s.take_break(None);
+        s.pause("user");
+        assert_eq!(s.state(), "break");
+    }
+
+    #[test]
+    fn focus_take_break_and_skip_break_guards() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.take_break(None);
+        assert_eq!(s.state(), "off");
+        s.skip_break();
+        assert_eq!(s.state(), "off");
+        s.start(Some("g"), None);
+        s.skip_break();
+        assert_eq!(s.state(), "sprint");
+        s.take_break(None);
+        assert_eq!(s.state(), "break");
+        s.skip_break();
+        assert_eq!(s.state(), "sprint");
+        assert_eq!(s.snapshot().skipped_in_row, 1);
+    }
+
+    #[test]
+    fn focus_long_break_selection() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.sprints_today = 3;
+        s.take_break(None);
+        assert!(!s.snapshot().long_break);
+        s.skip_break();
+        s.sprints_today = 4;
+        s.take_break(None);
+        assert!(s.snapshot().long_break);
+        assert_eq!(s.snapshot().message, LONG_BREAK_MESSAGE);
+        s.skip_break();
+        s.sprints_today = 0;
+        s.take_break(None);
+        assert!(!s.snapshot().long_break);
+    }
+
+    #[test]
+    fn focus_auto_break_false_pauses() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(60.0, &[("auto_break", json!(false))]), tmpdir());
+        s.start(Some("g"), None);
+        for _ in 0..20 {
+            c.now.set(c.now.get() + 1.0);
+            c.wall.set(c.wall.get() + 1.0);
+            s.tick();
+            if s.state() != "sprint" {
+                break;
+            }
+        }
+        assert_eq!(s.state(), "paused");
+        assert_eq!(s.snapshot().reason, "user");
+        assert_eq!(s.snapshot().remaining_s, 0);
+        assert_eq!(s.snapshot().total_s, 0);
+    }
+
+    #[test]
+    fn focus_auto_next_false_pauses() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(60.0, &[("auto_next", json!(false))]), tmpdir());
+        s.start(Some("g"), None);
+        s.take_break(None);
+        for _ in 0..5 {
+            c.now.set(c.now.get() + 1.0);
+            c.wall.set(c.wall.get() + 1.0);
+            s.tick();
+            if s.state() != "break" {
+                break;
+            }
+        }
+        assert_eq!(s.state(), "paused");
+        assert_eq!(s.snapshot().reason, "user");
+        assert_eq!(s.snapshot().remaining_s, 15);
+        assert_eq!(s.snapshot().sprint_no, s.snapshot().sprints_today + 1);
+    }
+
+    #[test]
+    fn focus_note_window_resumes_away() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.note_window(false);
+        for _ in 0..400 {
+            c.now.set(c.now.get() + 1.0);
+            c.wall.set(c.wall.get() + 1.0);
+            s.tick();
+            if s.state() == "paused" {
+                break;
+            }
+        }
+        assert_eq!(s.state(), "paused");
+        let _ = s.drain();
+        s.note_window(true);
+        assert_eq!(s.state(), "sprint");
+        let evs = s.drain();
+        assert!(evs.iter().any(|e| e.name == "welcome-back"));
+    }
+
+    #[test]
+    fn focus_note_input_during_break_records_seconds() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.take_break(None);
+        c.now.set(c.now.get() + 5.0);
+        s.note_input();
+        assert!(s.break_input_secs.contains(&5));
+        c.now.set(c.now.get() + 5.0);
+        s.note_input();
+        assert!(s.break_input_secs.contains(&10));
+    }
+
+    #[test]
+    fn focus_where_was_i_away_seconds() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.pause("away");
+        c.now.set(c.now.get() + 10.0);
+        let w = s.where_was_i();
+        assert_eq!(w["away_s"], 10);
+        s.resume();
+        assert_eq!(s.where_was_i()["away_s"], 0);
+    }
+
+    #[test]
+    fn focus_tick_clock_backwards_no_progress() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        let before = s.snapshot().remaining_s;
+        c.now.set(c.now.get() - 10.0);
+        c.wall.set(c.wall.get() - 10.0);
+        s.tick();
+        assert_eq!(s.snapshot().remaining_s, before);
+    }
+
+    #[test]
+    fn focus_tick_off_empty() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let evs = s.tick();
+        assert!(evs.is_empty());
+        assert_eq!(s.state(), "off");
+    }
+
+    #[test]
+    fn focus_break_ending_once() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.take_break(None);
+        c.now.set(c.now.get() + 105.0);
+        c.wall.set(c.wall.get() + 105.0);
+        let evs = s.tick();
+        assert_eq!(evs.iter().filter(|e| e.name == "break-ending").count(), 1);
+        c.now.set(c.now.get() + 1.0);
+        c.wall.set(c.wall.get() + 1.0);
+        let evs2 = s.tick();
+        assert_eq!(evs2.iter().filter(|e| e.name == "break-ending").count(), 0);
+    }
+
+    #[test]
+    fn focus_sprint_ending_requires_three_minutes() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[("sprint_minutes", json!(2))]), tmpdir());
+        s.start(Some("g"), None);
+        c.now.set(c.now.get() + 70.0);
+        c.wall.set(c.wall.get() + 70.0);
+        let evs = s.tick();
+        assert!(!evs.iter().any(|e| e.name == "sprint-ending"));
+        let mut s2 = c.session(mk(1.0, &[("sprint_minutes", json!(3))]), tmpdir());
+        s2.start(Some("g"), None);
+        c.now.set(c.now.get() + 120.0);
+        c.wall.set(c.wall.get() + 120.0);
+        let evs2 = s2.tick();
+        assert_eq!(evs2.iter().filter(|e| e.name == "sprint-ending").count(), 1);
+        c.now.set(c.now.get() + 1.0);
+        c.wall.set(c.wall.get() + 1.0);
+        let evs3 = s2.tick();
+        assert_eq!(evs3.iter().filter(|e| e.name == "sprint-ending").count(), 0);
+    }
+
+    #[test]
+    fn focus_hyperfocus_threshold_and_no_repeat() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.since_real_break_s = 5399.0;
+        c.now.set(c.now.get() + 1.0);
+        c.wall.set(c.wall.get() + 1.0);
+        let evs = s.tick();
+        assert_eq!(evs.iter().filter(|e| e.name == "hyperfocus").count(), 1);
+        c.now.set(c.now.get() + 1.0);
+        c.wall.set(c.wall.get() + 1.0);
+        let evs2 = s.tick();
+        assert_eq!(evs2.iter().filter(|e| e.name == "hyperfocus").count(), 0);
+    }
+
+    #[test]
+    fn focus_focused_true_never_away_pauses() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.note_window(true);
+        for _ in 0..400 {
+            c.now.set(c.now.get() + 1.0);
+            c.wall.set(c.wall.get() + 1.0);
+            s.tick();
+        }
+        assert_eq!(s.state(), "sprint");
+    }
+
+    #[test]
+    fn focus_stop_resets_and_saves() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let mut s = c.session(mk(1.0, &[]), dir.clone());
+        s.start(Some("g"), None);
+        s.stop();
+        assert_eq!(s.state(), "off");
+        assert_eq!(s.snapshot().remaining_s, 0);
+        assert_eq!(s.snapshot().total_s, 0);
+        assert_eq!(s.snapshot().sprint_no, 0);
+        assert_eq!(s.snapshot().message, "");
+        assert!(!s.snapshot().long_break);
+        assert!(dir.join("focus.json").exists());
+    }
+
+    #[test]
+    fn focus_start_goal_change_clears_steps() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.set_steps(&["one".to_string()]);
+        s.start(Some("same"), None);
+        s.start(Some("same"), None);
+        assert_eq!(s.steps().len(), 1);
+        s.start(Some("other"), None);
+        assert!(s.steps().is_empty());
+        s.set_steps(&["two".to_string()]);
+        s.start(None, None);
+        assert_eq!(s.goal(), "other");
+        assert_eq!(s.steps().len(), 1);
+    }
+
+    #[test]
+    fn focus_snapshot_off_and_progress_bounds() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let snap = s.snapshot();
+        assert_eq!(snap.state, "off");
+        assert_eq!(snap.remaining_s, 0);
+        assert_eq!(snap.total_s, 0);
+        assert_eq!(snap.progress, 0.0);
+        assert_eq!(snap.message, "");
+        s.start(Some("g"), None);
+        assert_eq!(s.snapshot().progress, 0.0);
+        s.remaining_s = -5.0;
+        assert_eq!(s.snapshot().progress, 1.0);
+        s.total_s = 0.0;
+        assert_eq!(s.snapshot().progress, 0.0);
+    }
+
+    #[test]
+    fn focus_load_wrong_types_no_crash() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let today = local_date_from_unix(1766000000.0);
+        let payload = json!({
+            "goal": 123,
+            "steps": "not array",
+            "days": {
+                today.clone(): {
+                    "sprints": "x",
+                    "minutes": 5,
+                    "real_breaks": null,
+                    "skipped_breaks": true
+                }
+            },
+            "last_command": 5,
+            "last_cwd": true,
+            "last_command_wall": "x",
+            "skipped_in_row": "y",
+            "since_real_break_s": null,
+            "hyper_count": [],
+            "last_break_msg": 9
+        });
+        let _ = fs::write(dir.join("focus.json"), payload.to_string());
+        let s = c.session(mk(1.0, &[]), dir);
+        assert_eq!(s.goal(), "");
+        assert!(s.steps().is_empty());
+        assert_eq!(s.last_command, "");
+        assert_eq!(s.last_cwd, "");
+        assert_eq!(s.last_command_wall, 0.0);
+        assert_eq!(s.skipped_in_row, 0);
+        assert_eq!(s.since_real_break_s, 0.0);
+        assert_eq!(s.hyper_count, 0);
+        assert_eq!(s.last_break_msg, "");
+        let rec = s.days.get(&today).unwrap();
+        assert_eq!(rec.sprints, 0);
+        assert_eq!(rec.minutes, 5);
+        assert_eq!(rec.real_breaks, 0);
+        assert_eq!(rec.skipped_breaks, 0);
+    }
+
+    #[test]
+    fn focus_load_steps_wrong_items() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let payload = json!({
+            "steps": [
+                123,
+                {"text": 5, "done": true},
+                {"text": "ok", "done": "yes"},
+                {"text": "done", "done": true}
+            ]
+        });
+        let _ = fs::write(dir.join("focus.json"), payload.to_string());
+        let s = c.session(mk(1.0, &[]), dir);
+        let steps = s.steps();
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0], ("ok".to_string(), false));
+        assert_eq!(steps[1], ("done".to_string(), true));
+    }
+
+    #[test]
+    fn focus_save_load_non_ascii_round_trip() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let mut s = c.session(mk(1.0, &[]), dir.clone());
+        let goal = "\u{0BA4}\u{0BAE}\u{0BBF}\u{0BB4}\u{0BCD} \u{1F600}";
+        let step = "\u{0BA4}\u{0BAE}\u{0BBF}\u{0BB4}\u{0BCD}";
+        s.set_goal(goal);
+        s.set_steps(&[step.to_string()]);
+        s.note_command("\u{1F600}cmd", Some("/tmp"));
+        s.save();
+        let s2 = c.session(mk(1.0, &[]), dir);
+        assert_eq!(s2.goal(), goal);
+        assert_eq!(s2.steps()[0].0, step);
+        assert_eq!(s2.where_was_i()["last_command"], "\u{1F600}cmd");
+    }
+
+    #[test]
+    fn focus_save_file_mode_and_no_tmp_left() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let mut s = c.session(mk(1.0, &[]), dir.clone());
+        s.start(Some("g"), None);
+        s.save();
+        let path = dir.join("focus.json");
+        let mode = std::os::unix::fs::PermissionsExt::mode(
+            &fs::metadata(&path).unwrap().permissions(),
+        );
+        assert_eq!(mode & 0o777, 0o600);
+        let leftovers: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with(".focus-"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn focus_maybe_save_threshold() {
+        let c = Clocks::new();
+        let dir = tmpdir();
+        let mut s = c.session(mk(1.0, &[]), dir.clone());
+        s.start(Some("g"), None);
+        c.now.set(c.now.get() + 29.0);
+        c.wall.set(c.wall.get() + 29.0);
+        s.tick();
+        assert!(!dir.join("focus.json").exists());
+        c.now.set(c.now.get() + 1.0);
+        c.wall.set(c.wall.get() + 1.0);
+        s.tick();
+        assert!(dir.join("focus.json").exists());
+    }
+
+    #[test]
+    fn focus_roll_day_and_prune_days() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let today = s.today();
+        let old = date_minus_days(&today, KEEP_DAYS + 1).unwrap();
+        let edge = date_minus_days(&today, KEEP_DAYS).unwrap();
+        s.days.insert(old.clone(), DayRec { sprints: 1, ..Default::default() });
+        s.days.insert(edge.clone(), DayRec { sprints: 2, ..Default::default() });
+        s.days.insert(today.clone(), DayRec { sprints: 3, ..Default::default() });
+        s.day = "2000-01-01".to_string();
+        s.sprints_today = 9;
+        s.state = "off".to_string();
+        s.sprint_no = 7;
+        s.roll_day();
+        assert_eq!(s.day, today);
+        assert_eq!(s.sprints_today, 3);
+        assert_eq!(s.sprint_no, 0);
+        assert!(!s.days.contains_key(&old));
+        assert!(s.days.contains_key(&edge));
+        assert!(s.days.contains_key(&today));
+    }
+
+    #[test]
+    fn focus_streak_days_counts() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        assert_eq!(s.streak_days(), 0);
+        let today = s.today();
+        let y1 = date_minus_days(&today, 1).unwrap();
+        let y2 = date_minus_days(&today, 2).unwrap();
+        s.days.insert(today.clone(), DayRec { sprints: 1, ..Default::default() });
+        s.days.insert(y1.clone(), DayRec { sprints: 1, ..Default::default() });
+        s.days.insert(y2.clone(), DayRec { sprints: 0, ..Default::default() });
+        assert_eq!(s.streak_days(), 2);
+        s.days.remove(&today);
+        assert_eq!(s.streak_days(), 1);
+        s.days.remove(&y1);
+        assert_eq!(s.streak_days(), 0);
+    }
+
+    #[test]
+    fn focus_pick_break_message_long_and_rotation() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        assert_eq!(s.pick_break_message(true), LONG_BREAK_MESSAGE);
+        let mut prev = String::new();
+        for _ in 0..12 {
+            let m = s.pick_break_message(false);
+            assert_ne!(m, prev);
+            assert!(BREAK_MESSAGES.contains(&m.as_str()));
+            prev = m;
+        }
+    }
+
+    #[test]
+    fn focus_resume_zero_remaining_starts_new_sprint() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.pause("user");
+        s.remaining_s = 0.0;
+        s.resume();
+        assert_eq!(s.state(), "sprint");
+        assert_eq!(s.snapshot().sprint_no, s.snapshot().sprints_today + 1);
+    }
+
+    #[test]
+    fn focus_note_input_away_resumes_and_emits() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        s.start(Some("g"), None);
+        s.pause("away");
+        let _ = s.drain();
+        s.note_input();
+        assert_eq!(s.state(), "sprint");
+        let evs = s.drain();
+        assert!(evs.iter().any(|e| e.name == "welcome-back"));
     }
 }

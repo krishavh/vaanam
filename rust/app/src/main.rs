@@ -32,6 +32,32 @@ mod voice;
 mod session;
 mod keeper;
 mod shellmarks;
+mod fuzzy;
+mod history;
+mod links;
+mod alertrules;
+mod snippets;
+mod ansi;
+mod projscan;
+mod shellint;
+mod cmdlog;
+mod badges;
+mod appmenu;
+mod calc;
+mod fixit;
+mod oracle;
+mod vteprops;
+mod flow;
+mod starmap;
+mod omni;
+mod starview;
+mod views;
+mod dropin;
+mod omniview;
+mod peek;
+mod progress;
+mod recap;
+mod daysky;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -53,7 +79,7 @@ use crate::panes::{Dir, PaneTree};
 use crate::sky::Sky;
 use crate::sshpick::SshPick;
 use crate::suggest::SuggestEngine;
-use crate::term::{Activity, Term};
+use crate::term::{Activity, ShellEv, Term};
 use crate::themes::Theme;
 
 const APP_ID: &str = "net.hd.VaanamRs";
@@ -78,6 +104,8 @@ struct Opts {
     force: bool,
     decide: Option<String>,
     decide_run: Option<String>,
+    fix: Option<String>,
+    fix_exit: i32,
 }
 
 fn parse_args() -> Opts {
@@ -100,6 +128,8 @@ fn parse_args() -> Opts {
         force: false,
         decide: None,
         decide_run: None,
+        fix: None,
+        fix_exit: 1,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -168,6 +198,19 @@ fn parse_args() -> Opts {
                     o.decide_run = Some(v);
                 }
             }
+            "--fix" => {
+                if let Some(v) = it.next() {
+                    o.fix = Some(v);
+                }
+            }
+            "--exit" => {
+                if let Some(v) = it.next() {
+                    match v.parse::<i32>() {
+                        Ok(n) => o.fix_exit = n,
+                        Err(_) => eprintln!("vaanam-rs: bad --exit value: {}", v),
+                    }
+                }
+            }
             "-h" | "--help" => o.help = true,
             other => eprintln!("vaanam-rs: unknown option: {}", other),
         }
@@ -179,12 +222,19 @@ fn usage() {
     println!("vaanam-rs [--theme NAME] [--exec CMD] [--cwd DIR] [--no-sky] [--no-hud] [--seconds N]");
     println!("          [--shot PATH] [--shot-at S] [--self-test] [--script STEPS]");
     println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
-    println!("          [--decide JSON|-] [--decide-run LINE] [--version] [--help]");
+    println!("          [--decide JSON|-] [--decide-run LINE] [--fix LINE [--exit N]]");
+    println!("          [--version] [--help]");
     println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
     println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text? lines?");
-    println!("              shot:PATH hud? focus? state keys? toast? shortcuts find:TEXT find?");
+    println!("              shot:PATH hud? focus? state keys? toast? shortcuts find:TEXT find? cmds?");
     println!("              ask:TEXT ask? ssh ssh:TEXT ssh? explain filter:TEXT act:ID");
     println!("              actvia:HOW:ID coach? combo:TEXT risk? session? save quit wait:MS");
+    println!("              moment:meteor[:S] moment:ember[:S] moment:moon:V|off moments?");
+    println!("              moment:freeze moment:thaw flow? offer?");
+    println!("              stars stars? stars:key:KEY stars:filter:TEXT");
+    println!("              bar bar? bar:key:KEY bar:TEXT");
+    println!("              jump:-1 jump:1 badges? lastout?");
+    println!("              menu? drop:PATH[|PATH...] paste:TEXT peek peek:PATH peek?");
 }
 
 fn shader_dir() -> PathBuf {
@@ -272,6 +322,14 @@ struct State {
     session_restored: Cell<bool>,
     session_last_text: RefCell<String>,
     session_last_bytes: Cell<usize>,
+    cmds_seen: Cell<u64>,
+    flow: Rc<flow::Flow>,
+    stars: Rc<views::Stars>,
+    omni: Rc<omniview::OmniView>,
+    peek_card: Rc<peek::PeekCard>,
+    peek_gen: Rc<Cell<u64>>,
+    recap_card: Rc<views::RecapCard>,
+    daysky: Rc<daysky::DaySky>,
 }
 
 fn apply_css(provider: &CssProvider, theme: &Theme) {
@@ -509,6 +567,24 @@ fn wire_term(
 
     {
         let st = state.clone();
+        term.connect_shell(move |ev| {
+            if let ShellEv::End(_) = ev {
+                let s = st.borrow();
+                s.cmds_seen.set(s.cmds_seen.get() + 1);
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
+        let term_c = term.clone();
+        term.connect_shell(move |ev| {
+            flow::on_shell(&st, &term_c, ev);
+        });
+    }
+
+    {
+        let st = state.clone();
         term.connect_intent(move |name, query| {
             if name != "shortcuts" {
                 return;
@@ -536,6 +612,8 @@ fn wire_term(
         });
         term.widget().add_controller(focus);
     }
+
+    views::wire_term_pointer(state, term);
 }
 
 fn add_tab(
@@ -569,10 +647,14 @@ fn add_tab_restored(
     let title_button = Button::with_label("shell");
     title_button.add_css_class("tab-title");
     title_button.set_has_frame(false);
+    title_button.set_focus_on_click(false);
+    title_button.set_focusable(false);
 
     let close_button = Button::with_label("x");
     close_button.add_css_class("tab-close");
     close_button.set_has_frame(false);
+    close_button.set_focus_on_click(false);
+    close_button.set_focusable(false);
 
     tab_box.append(&title_button);
     tab_box.append(&close_button);
@@ -977,6 +1059,11 @@ fn is_supported(id: &str) -> bool {
             | "new-window"
             | "open-link"
             | "quit"
+            | "starmap"
+            | "cmd-prev"
+            | "cmd-next"
+            | "copy-output"
+            | "peek"
     )
 }
 
@@ -1091,18 +1178,23 @@ fn run_action_inner(
             true
         }
         "palette" => {
-            let (w, h, ov, learned) = {
-                let s = state.borrow();
-                let ov = s.keys_overlay.clone();
-                let learned = s.coach.learned();
-                (s.window.width(), s.window.height(), ov, learned)
-            };
-            if ov.is_open() {
-                ov.close();
+            let one_bar = state.borrow().cfg.one_bar;
+            if one_bar {
+                views::toggle_bar(state);
             } else {
-                ov.set_learned(&learned);
-                ov.open(w, h);
-                ov.set_filter("");
+                let (w, h, ov, learned) = {
+                    let s = state.borrow();
+                    let ov = s.keys_overlay.clone();
+                    let learned = s.coach.learned();
+                    (s.window.width(), s.window.height(), ov, learned)
+                };
+                if ov.is_open() {
+                    ov.close();
+                } else {
+                    ov.set_learned(&learned);
+                    ov.open(w, h);
+                    ov.set_filter("");
+                }
             }
             true
         }
@@ -1234,12 +1326,70 @@ fn run_action_inner(
             action_quit(state);
             true
         }
+        "starmap" => {
+            views::toggle(state);
+            true
+        }
+        "cmd-prev" => {
+            action_jump_command(state, -1);
+            true
+        }
+        "cmd-next" => {
+            action_jump_command(state, 1);
+            true
+        }
+        "copy-output" => {
+            action_copy_output(state);
+            true
+        }
         "voice" => {
             action_voice(state);
             true
         }
+        "peek" => {
+            views::peek_action(state);
+            true
+        }
         _ => false,
     }
+}
+
+fn action_jump_command(state: &Rc<RefCell<State>>, dir: i32) {
+    println!("ACTION jump_command");
+    let term = match active_term(state) {
+        Some(t) => t,
+        None => return,
+    };
+    let _ = term.jump_command(dir);
+}
+
+fn action_copy_output(state: &Rc<RefCell<State>>) {
+    println!("ACTION copy_output");
+    let term = match active_term(state) {
+        Some(t) => t,
+        None => {
+            toast(state, "NO OUTPUT TO COPY", 2500);
+            return;
+        }
+    };
+    let text = match term.last_output() {
+        Some(t) if !t.trim().is_empty() => t,
+        _ => {
+            toast(state, "NO OUTPUT TO COPY", 2500);
+            return;
+        }
+    };
+    let lines = text.lines().count();
+    let display = match gdk::Display::default() {
+        Some(d) => d,
+        None => {
+            toast(state, "NO OUTPUT TO COPY", 2500);
+            return;
+        }
+    };
+    display.clipboard().set_text(&text);
+    let unit = if lines == 1 { "LINE" } else { "LINES" };
+    toast(state, &format!("OUTPUT COPIED \u{00b7} {} {}", lines, unit), 2500);
 }
 
 fn action_voice(state: &Rc<RefCell<State>>) {
@@ -1674,6 +1824,13 @@ fn action_next_pane(state: &Rc<RefCell<State>>, step: i32) {
 fn active_term(state: &Rc<RefCell<State>>) -> Option<Rc<Term>> {
     let s = state.borrow();
     active_tab(&s).map(|t| t.panes.active())
+}
+
+fn bump_peek_gen(state: &Rc<RefCell<State>>) {
+    peek::trace("gen");
+    let g = state.borrow().peek_gen.clone();
+    let cur = g.get();
+    g.set(cur.wrapping_add(1));
 }
 
 enum AiMsg {
@@ -2417,6 +2574,30 @@ fn focus_focus_terminal(state: &Rc<RefCell<State>>) {
     }
 }
 
+/// Give the keyboard to the active terminal unless an entry or an open
+/// overlay (bar, star map, key list, find bar, ask bar, ssh picker) owns it.
+fn focus_terminal_if_free(state: &Rc<RefCell<State>>) {
+    let (win, open) = {
+        let s = state.borrow();
+        let open = s.keys_overlay.is_open()
+            || s.findbar.is_open()
+            || s.askbar.is_open()
+            || s.sshpick.is_open()
+            || s.omni.is_open()
+            || s.stars.view.is_open();
+        (s.window.clone(), open)
+    };
+    if open {
+        return;
+    }
+    if let Some(w) = gtk4::prelude::GtkWindowExt::focus(&win) {
+        if w.is::<gtk4::Entry>() || w.is::<gtk4::TextView>() {
+            return;
+        }
+    }
+    focus_focus_terminal(state);
+}
+
 fn focus_calm_on(state: &Rc<RefCell<State>>) {
     let cfg = state.borrow().cfg.clone();
     if !focus_cfg_bool(&cfg, "focus.calm", true) {
@@ -2716,6 +2897,12 @@ fn normalize_key(keyval: gdk::Key) -> String {
     if keyval == Key::Escape {
         return "esc".to_string();
     }
+    if keyval == Key::BackSpace {
+        return "backspace".to_string();
+    }
+    if keyval == Key::Delete {
+        return "delete".to_string();
+    }
     if let Some(c) = keyval.to_unicode() {
         return c.to_ascii_lowercase().to_string();
     }
@@ -2780,6 +2967,39 @@ fn ghost_key(state: &Rc<RefCell<State>>, name: &str) -> bool {
     }
 }
 
+/// macOS text keys (os::mac_text_key). True when the key was used. `key` is a name of
+/// `normalize_key`. Does nothing and returns false when not on macOS or when the config
+/// switch `mac_text_keys` is off.
+fn mac_text_key_action(
+    state: &Rc<RefCell<State>>,
+    key: &str,
+    ctrl: bool,
+    shift: bool,
+    alt: bool,
+    cmd: bool,
+) -> bool {
+    if !crate::os::is_mac() {
+        return false;
+    }
+    let text_keys = state.borrow().cfg.mac_text_keys;
+    if !text_keys {
+        return false;
+    }
+    if alt && !ctrl && !shift && !cmd && key == "right" {
+        if ghost_key(state, "CtrlRight") {
+            return true;
+        }
+    }
+    if let Some(seq) = crate::os::mac_text_key(key, ctrl, shift, alt, cmd) {
+        let term = active_term(state);
+        if let Some(t) = term {
+            t.feed_text(seq);
+        }
+        return true;
+    }
+    false
+}
+
 // ------------------------------------------------------------------ screenshot
 
 fn take_shot(overlay: &Overlay, win: &ApplicationWindow, path: &std::path::Path) {
@@ -2837,9 +3057,10 @@ fn print_state(state: &Rc<RefCell<State>>) {
         .unwrap_or_default();
     let panes = active_tab(&s).map(|t| t.panes.len()).unwrap_or(0);
     let zen = s.zen.get();
+    let mac_text_keys = s.cfg.mac_text_keys;
     println!(
-        "STATE tabs={} active={} theme={} titles={} font_scale={:.2} strip_visible={} cwd={} panes={} zen={}",
-        tabs, active, theme, titles_str, font_scale, strip_visible, cwd, panes, zen
+        "STATE tabs={} active={} theme={} titles={} font_scale={:.2} strip_visible={} cwd={} panes={} zen={} mac_text_keys={}",
+        tabs, active, theme, titles_str, font_scale, strip_visible, cwd, panes, zen, mac_text_keys
     );
 }
 
@@ -2871,6 +3092,51 @@ fn run_script_step(
             println!("SCRIPT bad step {}", step);
         } else {
             set_theme_by_name(state, name);
+        }
+    } else if let Some(rest) = step.strip_prefix("moment:") {
+        let sky = state.borrow().sky.clone();
+        let sky = match sky {
+            Some(s) => s,
+            None => {
+                println!("MOMENTS no sky");
+                return false;
+            }
+        };
+        if rest == "meteor" || rest.starts_with("meteor:") {
+            let strength = rest
+                .strip_prefix("meteor:")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            sky.meteor(strength);
+        } else if rest == "ember" || rest.starts_with("ember:") {
+            let strength = rest
+                .strip_prefix("ember:")
+                .and_then(|v| v.parse::<f32>().ok())
+                .unwrap_or(1.0);
+            sky.ember(strength);
+        } else if let Some(v) = rest.strip_prefix("moon:") {
+            if v == "off" {
+                sky.set_progress(None);
+            } else {
+                match v.parse::<f32>() {
+                    Ok(n) => sky.set_progress(Some(n)),
+                    Err(_) => println!("SCRIPT bad step {}", step),
+                }
+            }
+        } else if rest == "freeze" {
+            sky.freeze_moments(true);
+            println!("MOMENTS frozen=true");
+        } else if rest == "thaw" {
+            sky.freeze_moments(false);
+            println!("MOMENTS frozen=false");
+        } else {
+            println!("SCRIPT bad step {}", step);
+        }
+    } else if step == "moments?" {
+        let sky = state.borrow().sky.clone();
+        match sky {
+            Some(s) => println!("MOMENTS {}", s.moments_line()),
+            None => println!("MOMENTS no sky"),
         }
     } else if step == "zoom+" {
         action_zoom_in(state);
@@ -2987,6 +3253,39 @@ fn run_script_step(
             }
             let _ = consumed;
         }
+    } else if let Some(combo) = step.strip_prefix("textkey:") {
+        let mut ctrl = false;
+        let mut shift = false;
+        let mut alt = false;
+        let mut cmd = false;
+        let mut key: Option<&str> = None;
+        let mut bad = combo.is_empty();
+        if !bad {
+            let parts: Vec<&str> = combo.split('+').collect();
+            for (i, p) in parts.iter().enumerate() {
+                let last = i + 1 == parts.len();
+                if last {
+                    if p.is_empty() {
+                        bad = true;
+                    } else {
+                        key = Some(p);
+                    }
+                } else {
+                    match *p {
+                        "ctrl" => ctrl = true,
+                        "shift" => shift = true,
+                        "alt" => alt = true,
+                        "cmd" => cmd = true,
+                        _ => bad = true,
+                    }
+                }
+            }
+        }
+        let handled = match key {
+            Some(k) if !bad => mac_text_key_action(state, k, ctrl, shift, alt, cmd),
+            _ => false,
+        };
+        println!("TEXTKEY {} handled={}", combo, handled);
     } else if step == "risk?" {
         let (held, last) = {
             let s = state.borrow();
@@ -3125,6 +3424,218 @@ fn run_script_step(
         );
     } else if step == "state" {
         print_state(state);
+    } else if step == "flow?" {
+        println!("{}", flow::debug_line(state));
+    } else if step == "bar" {
+        views::toggle_bar(state);
+    } else if let Some(rest) = step.strip_prefix("bar:key:") {
+        let _ = views::bar_key(state, rest);
+    } else if let Some(text) = step.strip_prefix("bar:") {
+        views::bar_set_query(state, text);
+    } else if step == "bar?" {
+        println!("BAR {}", views::bar_state_line(state));
+    } else if step == "stars" {
+        views::toggle(state);
+    } else if step == "stars?" {
+        println!("STARS {}", views::state_line(state));
+    } else if let Some(rest) = step.strip_prefix("stars:key:") {
+        let _ = views::send_key(state, rest);
+    } else if let Some(text) = step.strip_prefix("stars:filter:") {
+        views::set_filter(state, text);
+    } else if let Some(dir_s) = step.strip_prefix("jump:") {
+        let dir = match dir_s.parse::<i32>() {
+            Ok(v) if v == -1 || v == 1 => v,
+            _ => {
+                println!("SCRIPT bad step {}", step);
+                return false;
+            }
+        };
+        let (ok, top) = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active();
+                    let ok = term.jump_command(dir);
+                    let top = term
+                        .widget()
+                        .vadjustment()
+                        .map(|a| a.value().floor() as i64)
+                        .unwrap_or(0);
+                    (ok, top)
+                }
+                None => (false, 0),
+            }
+        };
+        println!("JUMP ok={} top={}", ok, top);
+    } else if step == "badges?" {
+        let line = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => t.panes.active().badges_state_line(),
+                None => "BADGES total=0 shown=0 [] mark=none".to_string(),
+            }
+        };
+        println!("{}", line);
+    } else if step == "lastout?" {
+        let text = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => t.panes.active().last_output(),
+                None => None,
+            }
+        };
+        match text {
+            Some(t) => {
+                let lines: Vec<&str> = t.lines().collect();
+                println!("OUTPUT lines={}", lines.len());
+                for l in lines.iter().take(3) {
+                    println!("| {}", l);
+                }
+            }
+            None => println!("OUTPUT lines=0"),
+        }
+    } else if step == "menu?" {
+        let specs = appmenu::specs(&is_supported);
+        let dump = appmenu::dump(&specs);
+        println!("MENU {}", dump);
+    } else if let Some(rest) = step.strip_prefix("drop:") {
+        let paths: Vec<(String, bool)> = rest
+            .split('|')
+            .filter(|s| !s.is_empty())
+            .map(|s| (s.to_string(), std::path::Path::new(s).is_dir()))
+            .collect();
+        let text = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active();
+                    let g = term.ghost();
+                    let line = match g.typed() {
+                        Some(v) if !v.is_empty() => Some(v),
+                        _ => {
+                            if g.prompt_text().is_some() {
+                                Some(String::new())
+                            } else {
+                                None
+                            }
+                        }
+                    };
+                    dropin::text_for(&paths, line.as_deref())
+                }
+                None => String::new(),
+            }
+        };
+        println!("DROP {}", text);
+        if let Some(t) = active_term(state) {
+            views::drop_paths(state, &t, &paths);
+        }
+    } else if let Some(rest) = step.strip_prefix("hover:") {
+        let mut parts = rest.splitn(2, ',');
+        let xs = parts.next().unwrap_or("");
+        let ys = parts.next().unwrap_or("");
+        match (xs.parse::<f64>(), ys.parse::<f64>()) {
+            (Ok(x), Ok(y)) => {
+                let path = views::hover_at(state, x, y);
+                match path {
+                    Some(p) => println!("HOVER {}", p),
+                    None => println!("HOVER -"),
+                }
+            }
+            _ => println!("SCRIPT bad step {}", step),
+        }
+    } else if let Some(text) = step.strip_prefix("paste:") {
+        let text = text.replace("\\n", "\n");
+        let res = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => t.panes.active().paste_check(&text),
+                None => Err("no terminal".to_string()),
+            }
+        };
+        match res {
+            Ok(()) => println!("PASTE sent"),
+            Err(msg) => println!("PASTE held: {}", msg),
+        }
+    } else if step == "peek" {
+        bump_peek_gen(state);
+        views::peek_action(state);
+    } else if let Some(path) = step.strip_prefix("peek:") {
+        bump_peek_gen(state);
+        views::peek_path(state, path);
+    } else if step == "peek?" {
+        let line = {
+            let s = state.borrow();
+            s.peek_card.state_line()
+        };
+        println!("PEEK {}", line);
+    } else if step == "recap?" {
+        let line = {
+            let s = state.borrow();
+            s.recap_card.state_line()
+        };
+        println!("RECAP {}", line);
+    } else if step == "daysky?" {
+        let line = {
+            let s = state.borrow();
+            s.daysky.state_line()
+        };
+        println!("{}", line);
+    } else if step == "offer?" {
+        let s = state.borrow();
+        let offer = active_tab(&s).and_then(|t| t.panes.active().ghost().offer());
+        match offer {
+            Some(o) => println!(
+                "OFFER {} hint={} fix={}",
+                o.command, o.hint, o.fix
+            ),
+            None => println!("OFFER -"),
+        }
+    } else if step == "cmds?" {
+        let s = state.borrow();
+        if let Some(t) = active_tab(&s) {
+            let term = t.panes.active();
+            let lg = term.log();
+            let active = lg.active();
+            let n = lg.recs().len();
+            let running = lg
+                .running()
+                .map(|r| r.line.clone())
+                .unwrap_or_else(|| "-".to_string());
+            let last_rec = lg.last();
+            let last = last_rec
+                .map(|r| r.line.clone())
+                .unwrap_or_else(|| "-".to_string());
+            let exit = last_rec
+                .and_then(|r| r.exit)
+                .map(|e| e.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let ms = last_rec.map(|r| r.ms).unwrap_or(-1);
+            let rows = last_rec
+                .and_then(|r| match (r.prompt_row, r.end_row) {
+                    (Some(p), Some(e)) => Some(format!("{}..{}", p, e)),
+                    _ => None,
+                })
+                .unwrap_or_else(|| "-".to_string());
+            println!(
+                "CMDS active={} n={} running={} last={} exit={} ms={} rows={}",
+                active, n, running, last, exit, ms, rows
+            );
+            let recs = lg.recs();
+            let start = recs.len().saturating_sub(5);
+            for r in &recs[start..] {
+                let row = r
+                    .prompt_row
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let ex = r
+                    .exit
+                    .map(|e| e.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                println!("| {} exit={} row={} {}", r.n, ex, row, r.line);
+            }
+        } else {
+            println!("CMDS active=false n=0 running=- last=- exit=- ms=-1 rows=-");
+        }
     } else if step == "keys?" {
         let s = state.borrow();
         let ov = s.keys_overlay.clone();
@@ -3539,8 +4050,20 @@ fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'static str> 
     if old.ssh_command != new.ssh_command { out.push("ssh.command"); }
     if old.restore_session != new.restore_session { out.push("restore_session"); }
     if old.restore_scrollback != new.restore_scrollback { out.push("restore_scrollback"); }
+    if old.shell_integration != new.shell_integration { out.push("shell_integration"); }
+    if old.mac_text_keys != new.mac_text_keys { out.push("mac_text_keys"); }
     if old.restore_lines != new.restore_lines { out.push("restore_lines"); }
     if old.coach != new.coach { out.push("coach"); }
+    if old.sky_moments != new.sky_moments { out.push("sky_moments"); }
+    if old.day_stars != new.day_stars { out.push("day_stars"); }
+    if old.next_step != new.next_step { out.push("next_step"); }
+    if old.fix_it != new.fix_it { out.push("fix_it"); }
+    if old.one_bar != new.one_bar { out.push("one_bar"); }
+    if old.badges != new.badges { out.push("badges"); }
+    if old.paste_guard != new.paste_guard { out.push("paste_guard"); }
+    if old.peek != new.peek { out.push("peek"); }
+    if old.recap != new.recap { out.push("recap"); }
+    if old.sky_stars != new.sky_stars { out.push("sky_stars"); }
     out
 }
 
@@ -3610,6 +4133,10 @@ fn reload_config(state: &Rc<RefCell<State>>) {
     if changed.contains(&"confirm_close") {
         state.borrow_mut().confirm_close = new_rc.confirm_close;
     }
+    if changed.contains(&"sky_stars") {
+        let ds = state.borrow().daysky.clone();
+        ds.set_enabled(new_rc.sky_stars);
+    }
     if let Some(sky) = state.borrow().sky.clone() {
         if changed.contains(&"fps") { sky.set_fps(new_rc.fps); }
         if changed.contains(&"calm_fps") { sky.set_calm_fps(new_rc.calm_fps); }
@@ -3621,7 +4148,9 @@ fn reload_config(state: &Rc<RefCell<State>>) {
     let live = [
         "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
         "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
-        "confirm_close", "restore_scrollback", "restore_lines",
+        "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
+        "mac_text_keys", "sky_moments", "day_stars", "next_step", "fix_it",
+        "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
     ];
     let restart: Vec<&str> = changed
         .iter()
@@ -4183,6 +4712,35 @@ fn main() -> glib::ExitCode {
         }
         return glib::ExitCode::SUCCESS;
     }
+    if let Some(line) = opts.fix.clone() {
+        let output = if std::io::IsTerminal::is_terminal(&std::io::stdin()) {
+            String::new()
+        } else {
+            match read_stdin_limited(64 * 1024) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("vaanam-rs: {}", e);
+                    std::process::exit(1);
+                }
+            }
+        };
+        let cwd = std::env::current_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let mut eng = SuggestEngine::new(None, 4000, None, None);
+        eng.load();
+        let commands = eng.known_commands();
+        match flow::fix_for(&line, opts.fix_exit, &output, &cwd, &commands) {
+            Some(fix) => {
+                println!("{}\t{}", fix.command, fix.why);
+                return glib::ExitCode::SUCCESS;
+            }
+            None => {
+                println!("-");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(text) = opts.nl.clone() {
         let router = nl::Router::new();
         match router.resolve(&text) {
@@ -4221,6 +4779,7 @@ fn main() -> glib::ExitCode {
     let opts_for_activate = opts.clone();
 
     app.connect_activate(move |app| {
+        let _ = vteprops::install();
         let win = ApplicationWindow::builder()
             .application(app)
             .title(APP_TITLE)
@@ -4264,6 +4823,8 @@ fn main() -> glib::ExitCode {
         let plus_button = Button::with_label("+");
         plus_button.add_css_class("plus-button");
         plus_button.set_has_frame(false);
+        plus_button.set_focus_on_click(false);
+        plus_button.set_focusable(false);
         strip.append(&tabs_box);
         strip.append(&plus_button);
         let topbar = topbar::TopBar::new(theme);
@@ -4285,6 +4846,10 @@ fn main() -> glib::ExitCode {
                 && !opts_for_activate.no_hud
                 && !opts_for_activate.self_test,
         );
+
+        let daysky = daysky::DaySky::new();
+        daysky.set_enabled(cfg_for_activate.sky_stars);
+        overlay.add_overlay(daysky.widget());
 
         let main_row = GtkBox::new(Orientation::Horizontal, 0);
         main_row.set_hexpand(true);
@@ -4322,6 +4887,29 @@ fn main() -> glib::ExitCode {
 
         let focusbar = FocusBar::new(theme);
         overlay.add_overlay(&focusbar.widget());
+
+        let omni = omniview::OmniView::new();
+        omni.set_accent(theme.accent);
+        omni.widget().set_halign(gtk4::Align::Center);
+        omni.widget().set_valign(gtk4::Align::Center);
+        omni.widget().set_visible(false);
+        overlay.add_overlay(omni.widget());
+
+        let stars = views::Stars::new(theme);
+        stars.view.widget().set_halign(gtk4::Align::Fill);
+        stars.view.widget().set_valign(gtk4::Align::Fill);
+        stars.view.widget().set_visible(false);
+        overlay.add_overlay(stars.view.widget());
+        stars.set_fade_widgets(vec![
+            main_row.clone().upcast::<gtk4::Widget>(),
+            topbar.widget().clone().upcast::<gtk4::Widget>(),
+        ]);
+
+        let peek_card = peek::PeekCard::new();
+        overlay.add_overlay(peek_card.widget());
+
+        let recap_card = views::RecapCard::new();
+        overlay.add_overlay(recap_card.widget());
 
         let findbar = FindBar::new();
         overlay.add_overlay(&findbar.widget());
@@ -4460,7 +5048,42 @@ fn main() -> glib::ExitCode {
             session_restored: Cell::new(false),
             session_last_text: RefCell::new(String::new()),
             session_last_bytes: Cell::new(0),
+            cmds_seen: Cell::new(0),
+            flow: Rc::new(flow::Flow::new(
+                &focus_data_dir(),
+                cfg_for_activate.day_stars,
+            )),
+            stars: stars.clone(),
+            omni: omni.clone(),
+            peek_card: peek_card.clone(),
+            peek_gen: Rc::new(Cell::new(0)),
+            recap_card: recap_card.clone(),
+            daysky: daysky.clone(),
         }));
+
+        views::wire(&state);
+        views::wire_bar(&state);
+
+        {
+            let st = state.clone();
+            let ds = daysky.clone();
+            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+                let (items, now, off, home, accent) = {
+                    let s = st.borrow();
+                    let now = session_now_secs();
+                    let off = match glib::DateTime::now_local() {
+                        Ok(dt) => dt.utc_offset().as_seconds(),
+                        Err(_) => 0,
+                    };
+                    let home = std::env::var("HOME").unwrap_or_default();
+                    let accent = s.theme.accent.to_string();
+                    let today = views::work_day_start(now, off);
+                    let items = views::items_for_day(today, now, off);
+                    (items, now, off, home, accent)
+                };
+                ds.set(items, now, off, &home, &accent);
+            });
+        }
 
         {
             let st = state.clone();
@@ -4749,6 +5372,12 @@ fn main() -> glib::ExitCode {
                 if st.borrow().input_locked.get() {
                     return glib::Propagation::Stop;
                 }
+                {
+                    let card = st.borrow().recap_card.clone();
+                    if card.is_shown() {
+                        card.hide();
+                    }
+                }
                 if keyval != gdk::Key::Return && keyval != gdk::Key::KP_Enter {
                     if let Some(t) = active_term(&st) {
                         t.clear_risk();
@@ -4764,12 +5393,41 @@ fn main() -> glib::ExitCode {
                 let alt = mods.contains(gdk::ModifierType::ALT_MASK);
                 let cmd = mods.contains(gdk::ModifierType::SUPER_MASK)
                     || mods.contains(gdk::ModifierType::META_MASK);
+                let mac = crate::os::is_mac();
+                let text_keys = st.borrow().cfg.mac_text_keys;
 
                 // Voice cancel on Esc while listening or thinking.
                 if keyval == gdk::Key::Escape {
                     if voice_cancel_if_active(&st) {
                         return glib::Propagation::Stop;
                     }
+                }
+
+                // Star map open: send keys to it first; close on Esc.
+                if views::is_open(&st) {
+                    let key_name = normalize_key(keyval);
+                    let mut shift_eff = shift;
+                    if key_name == "+" || key_name == "-" {
+                        shift_eff = false;
+                    }
+                    if let Some(id) = keymap::action_for(
+                        ctrl,
+                        shift_eff,
+                        alt,
+                        cmd,
+                        &key_name,
+                        mac,
+                        &is_supported,
+                    ) {
+                        if id == "starmap" {
+                            views::close(&st);
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                    if let Some(name) = views::key_name(keyval) {
+                        let _ = views::send_key(&st, &name);
+                    }
+                    return glib::Propagation::Stop;
                 }
 
                 // Overlay open: Esc closes, everything else goes to the entry.
@@ -4811,6 +5469,14 @@ fn main() -> glib::ExitCode {
                 {
                     let sp = st.borrow().sshpick.clone();
                     if sp.is_open() {
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // One bar open: let its entry handle keys.
+                {
+                    let omni = st.borrow().omni.clone();
+                    if omni.is_open() {
                         return glib::Propagation::Proceed;
                     }
                 }
@@ -4899,8 +5565,16 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                // macOS text keys: Option/Cmd with arrows and Backspace (os::mac_text_key).
+                {
+                    let name = normalize_key(keyval);
+                    if mac_text_key_action(&st, &name, ctrl, shift, alt, cmd) {
+                        return glib::Propagation::Stop;
+                    }
+                }
+
                 // Alt+Arrow pane navigation.
-                if alt && !ctrl && !shift {
+                if crate::os::pane_nav_mods(mac, text_keys, ctrl, shift, alt, cmd) {
                     let dir = match keyval {
                         gdk::Key::Left => Some(Dir::Left),
                         gdk::Key::Right => Some(Dir::Right),
@@ -4931,7 +5605,6 @@ fn main() -> glib::ExitCode {
                 } else {
                     None
                 };
-                let mac = keymap::is_mac();
                 if let Some(id) =
                     keymap::action_for(ctrl, shift_eff, alt, cmd, &key_name, mac, &is_supported)
                 {
@@ -4971,8 +5644,13 @@ fn main() -> glib::ExitCode {
                 if let Some(s) = &sky {
                     s.set_active(active);
                 }
-                let s = st.borrow();
-                s.focus.borrow_mut().note_window(active);
+                {
+                    let s = st.borrow();
+                    s.focus.borrow_mut().note_window(active);
+                }
+                if active {
+                    focus_terminal_if_free(&st);
+                }
             });
         }
 
@@ -5161,8 +5839,35 @@ fn main() -> glib::ExitCode {
 
         win.present();
 
+        {
+            let st = state.clone();
+            glib::idle_add_local_once(move || {
+                focus_terminal_if_free(&st);
+            });
+        }
+        {
+            let st = state.clone();
+            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+                focus_terminal_if_free(&st);
+            });
+        }
+
         if let Some(s) = &sky {
             s.play_intro();
+        }
+
+        if crate::os::is_mac() {
+            let st = state.clone();
+            appmenu::install(
+                app,
+                &win,
+                &is_supported,
+                true,
+                move |id| {
+                    let _ = run_action(&st, id, None, coach::Via::Click);
+                },
+            );
+            win.set_show_menubar(false);
         }
 
         // Config file monitor.

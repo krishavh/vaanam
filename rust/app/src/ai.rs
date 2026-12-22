@@ -1029,4 +1029,290 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn k_quote_empty_and_unicode() {
+        assert_eq!(k_quote(""), "\"\"");
+        assert_eq!(k_quote("தமிழ்"), "\"தமிழ்\"");
+        assert_eq!(k_quote("😀"), "\"😀\"");
+        assert_eq!(k_quote("e\u{0301}"), "\"e\u{0301}\"");
+        assert_eq!(k_quote("a\rb"), "\"a\\rb\"");
+        assert_eq!(k_quote("a\\\"b"), "\"a\\\\\\\"b\"");
+    }
+
+    #[test]
+    fn clean_command_unicode_and_long_input() {
+        assert_eq!(clean_command("`தமிழ்`"), "தமிழ்");
+        assert_eq!(clean_command("`😀`"), "😀");
+        assert_eq!(clean_command("`e\u{0301}`"), "e\u{0301}");
+        assert_eq!(clean_command("echo தமிழ்"), "echo தமிழ்");
+        assert_eq!(clean_command("echo 😀"), "echo 😀");
+        assert_eq!(clean_command("echo e\u{0301}"), "echo e\u{0301}");
+        let long = "a".repeat(10000);
+        assert_eq!(clean_command(&long), long);
+        assert_eq!(clean_command("echo \\"), "echo");
+        assert_eq!(clean_command("echo \\\n"), "echo");
+        assert_eq!(clean_command("echo \\\n\\\n"), "echo");
+    }
+
+    #[test]
+    fn tail_chars_edges() {
+        assert_eq!(tail_chars("", 0), "");
+        assert_eq!(tail_chars("abc", 0), "");
+        assert_eq!(tail_chars("abc", 3), "abc");
+        assert_eq!(tail_chars("abc", 2), "bc");
+        assert_eq!(tail_chars("😀😀😀", 2), "😀😀");
+        assert_eq!(tail_chars("தமிழ்", 2), "ழ்");
+        assert_eq!(tail_chars("e\u{0301}x", 2), "\u{0301}x");
+        let long = "z".repeat(5000);
+        assert_eq!(tail_chars(&long, 3000), "z".repeat(3000));
+    }
+
+    #[test]
+    fn basename_and_shell_name_edges() {
+        assert_eq!(basename(""), "");
+        assert_eq!(basename("/bin/bash"), "bash");
+        assert_eq!(basename("a/b/"), "b");
+        assert_eq!(basename("/tmp/தமிழ்"), "தமிழ்");
+        assert_eq!(basename("/tmp/😀"), "😀");
+        let mut c = ctx();
+        c.shell = "   ".to_string();
+        assert_eq!(shell_name(&c), "bash");
+        c.shell = "/usr/bin/zsh".to_string();
+        assert_eq!(shell_name(&c), "zsh");
+        c.shell = "/bin/தமிழ்".to_string();
+        assert_eq!(shell_name(&c), "தமிழ்");
+    }
+
+    #[test]
+    fn os_label_both() {
+        let mut c = ctx();
+        c.mac = false;
+        assert_eq!(os_label(&c), "Linux");
+        c.mac = true;
+        assert_eq!(os_label(&c), "macOS");
+    }
+
+    #[test]
+    fn resolve_empty_and_whitespace() {
+        let none = |_k: &str| -> Option<String> { None };
+        let s = resolve(AiSettings::default(), &none);
+        assert_eq!(s.base_url, "");
+        assert_eq!(s.api_key, "");
+
+        let s2 = resolve(
+            AiSettings {
+                enabled: true,
+                base_url: "   ".to_string(),
+                model: "m".to_string(),
+                api_key: "   ".to_string(),
+            },
+            &none,
+        );
+        assert_eq!(s2.base_url, "");
+        assert_eq!(s2.api_key, "");
+
+        let env = |k: &str| -> Option<String> {
+            match k {
+                "VAANAM_AI_URL" => Some("   ".to_string()),
+                "OPENAI_BASE_URL" => Some("http://openai:2/v1///".to_string()),
+                "VAANAM_AI_KEY" => Some("   ".to_string()),
+                "OPENAI_API_KEY" => Some("k2".to_string()),
+                _ => None,
+            }
+        };
+        let s3 = resolve(AiSettings::default(), &env);
+        assert_eq!(s3.base_url, "http://openai:2/v1");
+        assert_eq!(s3.api_key, "k2");
+    }
+
+    #[test]
+    fn friendly_error_cases() {
+        assert_eq!(friendly_error(""), "AI request failed");
+        assert_eq!(friendly_error("   "), "AI request failed");
+        assert_eq!(
+            friendly_error("curl: (7) Failed to connect"),
+            "The AI cluster did not answer (connection refused)"
+        );
+        assert_eq!(
+            friendly_error("curl: (28) Operation timed out"),
+            "The AI cluster did not answer (timeout)"
+        );
+        assert_eq!(
+            friendly_error("curl: (6) Could not resolve host"),
+            "The AI cluster address could not be resolved"
+        );
+        assert_eq!(
+            friendly_error("curl: (22) The requested URL returned error: 401"),
+            "The AI cluster answered with an error"
+        );
+        assert_eq!(
+            friendly_error("HTTP error 500"),
+            "The AI cluster answered with an error"
+        );
+        assert_eq!(
+            friendly_error("boom\nsecond line"),
+            "AI request failed: boom"
+        );
+        assert_eq!(
+            friendly_error("தமிழ்"),
+            "AI request failed: தமிழ்"
+        );
+    }
+
+    #[test]
+    fn extract_delta_and_message_wrong_types() {
+        let good = serde_json::json!({"choices":[{"delta":{"content":"hi"}}]});
+        assert_eq!(extract_delta(&good), Some("hi".to_string()));
+        let good_msg = serde_json::json!({"choices":[{"message":{"content":"hello"}}]});
+        assert_eq!(extract_message(&good_msg), Some("hello".to_string()));
+
+        let cases = vec![
+            serde_json::json!({}),
+            serde_json::json!({"choices": null}),
+            serde_json::json!({"choices": "nope"}),
+            serde_json::json!({"choices": []}),
+            serde_json::json!({"choices": [null]}),
+            serde_json::json!({"choices": [{"delta": null}]}),
+            serde_json::json!({"choices": [{"delta": {"content": null}}]}),
+            serde_json::json!({"choices": [{"delta": {"content": 42}}]}),
+            serde_json::json!({"choices": [{"delta": {"content": ["x"]}}]}),
+        ];
+        for c in cases {
+            assert_eq!(extract_delta(&c), None, "delta case: {}", c);
+        }
+        let msg_cases = vec![
+            serde_json::json!({}),
+            serde_json::json!({"choices": null}),
+            serde_json::json!({"choices": "nope"}),
+            serde_json::json!({"choices": []}),
+            serde_json::json!({"choices": [null]}),
+            serde_json::json!({"choices": [{"message": null}]}),
+            serde_json::json!({"choices": [{"message": {"content": null}}]}),
+            serde_json::json!({"choices": [{"message": {"content": 42}}]}),
+            serde_json::json!({"choices": [{"message": {"content": ["x"]}}]}),
+        ];
+        for c in msg_cases {
+            assert_eq!(extract_message(&c), None, "message case: {}", c);
+        }
+    }
+
+    #[test]
+    fn scrub_cases() {
+        assert_eq!(scrub("hello", ""), "hello");
+        assert_eq!(scrub("hello", "x"), "hello");
+        assert_eq!(scrub("sk-secret-key-123", "sk-secret-key-123"), "***");
+        assert_eq!(scrub("a sk b sk", "sk"), "a *** b ***");
+        assert_eq!(scrub("தமிழ்", "தமிழ்"), "***");
+        assert_eq!(scrub("", "k"), "");
+    }
+
+    #[test]
+    fn build_k_configs_auth_and_paths() {
+        let path = Path::new("/tmp/vaanam body.json");
+        let no_key = build_chat_k_config("http://x/v1", "", path);
+        assert!(no_key.contains("url = \"http://x/v1/chat/completions\""));
+        assert!(no_key.contains("request = \"POST\""));
+        assert!(no_key.contains("header = \"Content-Type: application/json\""));
+        assert!(no_key.contains("header = \"Accept: text/event-stream\""));
+        assert!(!no_key.contains("Authorization"));
+        assert!(no_key.contains("data-binary = \"@/tmp/vaanam body.json\""));
+
+        let with_key = build_chat_k_config("http://x/v1", "sk-1", path);
+        assert!(with_key.contains("header = \"Authorization: Bearer sk-1\""));
+
+        let models_no_key = build_models_k_config("http://x/v1", "");
+        assert!(models_no_key.contains("url = \"http://x/v1/models\""));
+        assert!(models_no_key.contains("request = \"GET\""));
+        assert!(models_no_key.contains("header = \"Accept: application/json\""));
+        assert!(!models_no_key.contains("Authorization"));
+
+        let models_key = build_models_k_config("http://x/v1", "sk-2");
+        assert!(models_key.contains("header = \"Authorization: Bearer sk-2\""));
+    }
+
+    #[test]
+    fn write_body_file_creates_private_distinct_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let body = "{\"x\":\"தமிழ் 😀\"}";
+        let p1 = write_body_file(body).expect("first file");
+        let p2 = write_body_file(body).expect("second file");
+        assert_ne!(p1, p2);
+        assert_eq!(std::fs::read_to_string(&p1).expect("read p1"), body);
+        assert_eq!(std::fs::read_to_string(&p2).expect("read p2"), body);
+        let mode1 = std::fs::metadata(&p1).expect("meta p1").permissions().mode() & 0o777;
+        let mode2 = std::fs::metadata(&p2).expect("meta p2").permissions().mode() & 0o777;
+        assert_eq!(mode1, 0o600);
+        assert_eq!(mode2, 0o600);
+        let _ = std::fs::remove_file(&p1);
+        let _ = std::fs::remove_file(&p2);
+    }
+
+    #[test]
+    fn fetch_model_missing_program_returns_none() {
+        let missing = "/nonexistent/vaanam-no-such-curl";
+        assert_eq!(fetch_model(missing, "http://127.0.0.1:9/v1", "k"), None);
+    }
+
+    #[test]
+    fn client_enabled_and_request_cancel() {
+        let off = AiClient::new(AiSettings {
+            enabled: false,
+            base_url: "http://x/v1".to_string(),
+            model: "m".to_string(),
+            api_key: "k".to_string(),
+        });
+        assert!(!off.enabled());
+        let no_url = AiClient::new(AiSettings {
+            enabled: true,
+            base_url: "".to_string(),
+            model: "m".to_string(),
+            api_key: "k".to_string(),
+        });
+        assert!(!no_url.enabled());
+        let on = AiClient::new(settings("http://x/v1"));
+        assert!(on.enabled());
+
+        let req = AiRequest::new();
+        assert!(!req.cancelled());
+        req.cancel();
+        assert!(req.cancelled());
+        req.cancel();
+        assert!(req.cancelled());
+    }
+
+    #[test]
+    fn suggest_messages_structure_and_truncation() {
+        let mut c = ctx();
+        c.cwd = "".to_string();
+        c.recent = "a".repeat(4000);
+        let msgs = suggest_messages("list files", &c);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[1]["role"], "user");
+        let sys = msgs[0]["content"].as_str().expect("system content");
+        assert!(sys.contains("Linux"));
+        assert!(sys.contains("bash"));
+        let user = msgs[1]["content"].as_str().expect("user content");
+        assert!(user.contains("Working directory: (unknown)"));
+        assert!(user.contains("Request: list files"));
+        assert!(user.contains(&"a".repeat(3000)));
+        assert!(!user.contains(&"a".repeat(3001)));
+    }
+
+    #[test]
+    fn explain_messages_structure_and_truncation() {
+        let mut c = ctx();
+        c.cwd = "".to_string();
+        let text = "b".repeat(7000);
+        let msgs = explain_messages(&text, &c);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0]["role"], "system");
+        assert_eq!(msgs[1]["role"], "user");
+        let user = msgs[1]["content"].as_str().expect("user content");
+        assert!(user.contains("Working directory: (unknown)"));
+        assert!(user.contains("Shell: bash"));
+        assert!(user.contains(&"b".repeat(6000)));
+        assert!(!user.contains(&"b".repeat(6001)));
+    }
 }

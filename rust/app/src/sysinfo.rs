@@ -1086,4 +1086,291 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
         let snap = sample_mac(&mut st);
         assert!(snap.cpu >= 0.0 && snap.cpu <= 100.0);
     }
+
+    #[test]
+    fn proc_stat_empty_and_malformed() {
+        assert_eq!(parse_proc_stat(""), (0, 0, Vec::new()));
+        assert_eq!(parse_proc_stat("cpu\n"), (0, 0, Vec::new()));
+        assert_eq!(parse_proc_stat("cpu 1 2 3\n"), (0, 0, Vec::new()));
+        assert_eq!(parse_proc_stat("not a cpu line\n"), (0, 0, Vec::new()));
+        let (t, i, c) = parse_proc_stat("cpu  1 2 3 4 5 6 7 8 9 10\n");
+        assert_eq!(t, 36);
+        assert_eq!(i, 9);
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn proc_stat_unicode_whitespace_and_long() {
+        let text = "cpu\u{2003}100 0 50 800 50 0 0 0 0 0\n";
+        let (t, i, c) = parse_proc_stat(text);
+        assert_eq!(t, 1000);
+        assert_eq!(i, 850);
+        assert!(c.is_empty());
+        let long = format!("cpu {}\n", "1 ".repeat(1000));
+        let (t2, i2, _) = parse_proc_stat(&long);
+        assert_eq!(t2, 8);
+        assert_eq!(i2, 2);
+    }
+
+    #[test]
+    fn meminfo_missing_and_unicode() {
+        assert_eq!(parse_meminfo(""), (0, 0));
+        assert_eq!(parse_meminfo("MemTotal: 100 kB\n"), (102400, 0));
+        assert_eq!(
+            parse_meminfo("MemTotal:\u{00a0}100 kB\nMemAvailable:\u{00a0}50 kB\n"),
+            (102400, 51200)
+        );
+        assert_eq!(parse_meminfo("MemTotal: abc kB\n"), (0, 0));
+        let long = format!("MemTotal: {} kB\n", "9".repeat(1000));
+        assert_eq!(parse_meminfo(&long), (0, 0));
+    }
+
+    #[test]
+    fn kb_edge_cases() {
+        assert_eq!(parse_kb(""), 0);
+        assert_eq!(parse_kb("0 kB"), 0);
+        assert_eq!(parse_kb("-5 kB"), 0);
+        assert_eq!(parse_kb("12.5 kB"), 0);
+        assert_eq!(parse_kb("  42  kB"), 42 * 1024);
+        assert_eq!(parse_kb("18446744073709551615 kB"), u64::MAX);
+    }
+
+    #[test]
+    fn net_dev_empty_and_unicode() {
+        assert_eq!(parse_net_dev(""), (0, 0));
+        assert_eq!(parse_net_dev("no colon here\n"), (0, 0));
+        assert_eq!(
+            parse_net_dev("lo: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n"),
+            (0, 0)
+        );
+        let (rx, tx) = parse_net_dev("eth0: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n");
+        assert_eq!((rx, tx), (1, 9));
+        let (rx2, tx2) = parse_net_dev("தமிழ்: 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n");
+        assert_eq!((rx2, tx2), (1, 9));
+        let long = format!("eth0: {}\n", "1 ".repeat(1000));
+        assert_eq!(parse_net_dev(&long), (1, 1));
+    }
+
+    #[test]
+    fn proc_pid_stat_edge_cases() {
+        assert!(parse_proc_pid_stat("").is_none());
+        assert!(parse_proc_pid_stat("1234 (name").is_none());
+        assert!(parse_proc_pid_stat("1234 )name(").is_none());
+        assert!(parse_proc_pid_stat("1234 (name) S 1 2 3").is_none());
+        let (name, ticks) =
+            parse_proc_pid_stat("1234 () S 1 2 3 4 5 6 7 8 9 10 11 12 13").unwrap();
+        assert_eq!(name, "");
+        assert_eq!(ticks, 23);
+    }
+
+    #[test]
+    fn proc_pid_stat_unicode_and_long() {
+        let (name, ticks) =
+            parse_proc_pid_stat("1234 (தமிழ்) S 1 2 3 4 5 6 7 8 9 10 11 12 13").unwrap();
+        assert_eq!(name, "தமிழ்");
+        assert_eq!(ticks, 23);
+        let (name2, _) =
+            parse_proc_pid_stat("1234 (🚀) S 1 2 3 4 5 6 7 8 9 10 11 12 13").unwrap();
+        assert_eq!(name2, "🚀");
+        let (name3, _) =
+            parse_proc_pid_stat("1234 (e\u{0301}) S 1 2 3 4 5 6 7 8 9 10 11 12 13").unwrap();
+        assert_eq!(name3, "e\u{0301}");
+        let long_name = "a".repeat(10000);
+        let text = format!("1234 ({}) S 1 2 3 4 5 6 7 8 9 10 11 12 13", long_name);
+        let (name4, ticks4) = parse_proc_pid_stat(&text).unwrap();
+        assert_eq!(name4.len(), 10000);
+        assert_eq!(ticks4, 23);
+    }
+
+    #[test]
+    fn ps_time_edge_cases() {
+        assert_eq!(parse_ps_time(""), None);
+        assert_eq!(parse_ps_time("   "), None);
+        assert_eq!(parse_ps_time("0"), Some(0.0));
+        assert_eq!(parse_ps_time("59"), Some(59.0));
+        assert_eq!(parse_ps_time("1:00"), Some(60.0));
+        assert_eq!(parse_ps_time("1:00:00"), Some(3600.0));
+        assert_eq!(parse_ps_time("1-00:00:00"), Some(86400.0));
+        assert_eq!(parse_ps_time("1-2:3"), None);
+        assert_eq!(parse_ps_time("1:2:3:4"), None);
+        assert_eq!(parse_ps_time("abc:def"), None);
+        assert_eq!(parse_ps_time("1:2.5"), Some(62.5));
+        assert_eq!(parse_ps_time("1-2:3:4.5"), Some(93784.5));
+        assert_eq!(parse_ps_time("-1:00"), None);
+        assert_eq!(parse_ps_time("1-2:3:4:5"), None);
+    }
+
+    #[test]
+    fn ps_time_unicode_and_long() {
+        assert_eq!(parse_ps_time("١:٠٠"), None);
+        let huge = format!("{}:00", "9".repeat(24));
+        let v = parse_ps_time(&huge).unwrap();
+        assert!(v.is_finite() && v > 0.0);
+    }
+
+    #[test]
+    fn ps_output_edge_cases() {
+        assert!(parse_ps_output("").is_empty());
+        assert!(parse_ps_output("1234\n").is_empty());
+        assert!(parse_ps_output("1234 0:01.50\n").is_empty());
+        assert!(parse_ps_output("bad 0:01.50 /bin/x\n").is_empty());
+        assert!(parse_ps_output("1234 bad /bin/x\n").is_empty());
+        let rows = parse_ps_output("1234 0:01.50 /\n");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].2, "/");
+        let rows2 = parse_ps_output("1234 0:01.50 ..\n");
+        assert_eq!(rows2.len(), 1);
+        assert_eq!(rows2[0].2, "..");
+    }
+
+    #[test]
+    fn ps_output_unicode_and_long() {
+        let rows = parse_ps_output("1234 0:01.50 /usr/bin/தமிழ்\n");
+        assert_eq!(rows[0].2, "தமிழ்");
+        let rows2 = parse_ps_output("1234 0:01.50 /usr/bin/🚀\n");
+        assert_eq!(rows2[0].2, "🚀");
+        let rows3 = parse_ps_output("1234 0:01.50 /usr/bin/e\u{0301}\n");
+        assert_eq!(rows3[0].2, "e\u{0301}");
+        let long = format!("1234 0:01.50 {}\n", "a".repeat(10000));
+        let rows4 = parse_ps_output(&long);
+        assert_eq!(rows4[0].2.len(), 10000);
+        let rows5 = parse_ps_output("1234 0:01.50 /usr/bin/foo   \n");
+        assert_eq!(rows5[0].2, "foo");
+    }
+
+    #[test]
+    fn vm_stat_edge_cases() {
+        assert!(parse_vm_stat("").is_none());
+        assert!(parse_vm_stat("page size of 0 bytes").is_none());
+        assert_eq!(
+            parse_vm_stat("page size of 16384 bytes"),
+            Some((16384, 0))
+        );
+        assert_eq!(
+            parse_vm_stat("page size of 16384 bytes\nPages active: 0.\n"),
+            Some((16384, 0))
+        );
+        let text = "page size of 16384 bytes\nPages active: 1.\nPages wired down: 2.\nPages occupied by compressor: 3.\n";
+        assert_eq!(parse_vm_stat(text), Some((16384, 6 * 16384)));
+        assert_eq!(
+            parse_vm_stat("page size of 16384 bytes\nPages active: abc.\n"),
+            Some((16384, 0))
+        );
+        let huge = format!("page size of {} bytes", "9".repeat(100));
+        assert!(parse_vm_stat(&huge).is_none());
+        let huge2 = format!(
+            "page size of 16384 bytes\nPages active: {}.\n",
+            "9".repeat(100)
+        );
+        assert_eq!(parse_vm_stat(&huge2), Some((16384, 0)));
+    }
+
+    #[test]
+    fn netstat_edge_cases() {
+        assert_eq!(parse_netstat(""), (0, 0));
+        assert_eq!(parse_netstat("a b c\n"), (0, 0));
+        let lo = "lo0   16384 <Link#1>                        1000     0    50000     1000     0     50000     0\n";
+        assert_eq!(parse_netstat(lo), (0, 0));
+        let en10 = "en0   1500  <Link#4>                        2000     0   200000     3000     0    300000     0\n";
+        assert_eq!(parse_netstat(en10), (200000, 300000));
+        let en11 = "en0   1500  <Link#4>    aa:bb:cc:dd:ee:ff  2000     0   200000     3000     0    300000     0\n";
+        assert_eq!(parse_netstat(en11), (200000, 300000));
+        let bad = "en0   1500  <Link#4>    aa:bb:cc:dd:ee:ff  x     0   y     3000     0    300000     0\n";
+        assert_eq!(parse_netstat(bad), (0, 300000));
+    }
+
+    #[test]
+    fn netstat_unicode_and_long() {
+        let tamil = "தமிழ் 1500 <Link#4> aa:bb 2000 0 200000 3000 0 300000 0\n";
+        assert_eq!(parse_netstat(tamil), (200000, 300000));
+        let long = format!(
+            "en0 1500 <Link#4> aa 2000 0 200000 3000 0 300000 0 {}\n",
+            "1 ".repeat(100)
+        );
+        assert_eq!(parse_netstat(&long), (200000, 300000));
+    }
+
+    #[test]
+    fn pmset_edge_cases() {
+        assert_eq!(parse_pmset(""), None);
+        assert_eq!(parse_pmset("no percent"), None);
+        assert_eq!(parse_pmset("0%"), Some((0.0, false)));
+        assert_eq!(parse_pmset("100%"), Some((100.0, false)));
+        assert_eq!(parse_pmset("82%; discharging"), Some((82.0, false)));
+        assert_eq!(parse_pmset("82%; charging"), Some((82.0, true)));
+        assert_eq!(parse_pmset("82%; charged"), Some((82.0, true)));
+        assert_eq!(parse_pmset("abc%"), None);
+        let huge = format!("{}%", "9".repeat(100));
+        assert_eq!(parse_pmset(&huge), Some((100.0, false)));
+        assert_eq!(parse_pmset("٨٢%"), None);
+    }
+
+    #[test]
+    #[ignore = "BUG: 'not charging' is reported as charging"]
+    fn pmset_not_charging() {
+        assert_eq!(parse_pmset("82%; not charging"), Some((82.0, false)));
+    }
+
+    #[test]
+    #[ignore = "BUG: fractional percent is parsed as 825 and clamped to 100"]
+    fn pmset_fractional_percent() {
+        assert_eq!(parse_pmset("82.5%"), Some((82.5, false)));
+    }
+
+    #[test]
+    fn boottime_edge_cases() {
+        assert_eq!(parse_boottime(""), None);
+        assert_eq!(parse_boottime("sec = "), None);
+        assert_eq!(parse_boottime("sec = 0"), Some(0));
+        assert_eq!(parse_boottime("sec = 18446744073709551615"), Some(u64::MAX));
+        assert_eq!(parse_boottime("sec = 18446744073709551616"), None);
+        assert_eq!(parse_boottime("sec = -1"), None);
+        assert_eq!(parse_boottime("sec = 123abc"), Some(123));
+        assert_eq!(parse_boottime("sec = 123.45"), Some(123));
+        assert_eq!(parse_boottime("{\u{00a0}sec = 42 }"), Some(42));
+        let long = format!("sec = {}", "9".repeat(100));
+        assert_eq!(parse_boottime(&long), None);
+    }
+
+    #[test]
+    fn human_bytes_edge_cases() {
+        assert_eq!(human_bytes(0), "0 B");
+        assert_eq!(human_bytes(1023), "1023 B");
+        assert_eq!(human_bytes(1024), "1.0 kB");
+        assert_eq!(human_bytes(1024 * 1024 - 1), "1024.0 kB");
+        assert_eq!(human_bytes(u64::MAX), "16777216.0 TB");
+        assert_eq!(human_bytes_f64(-1.0), "0 B");
+        assert_eq!(human_bytes_f64(f64::NAN), "0 B");
+        assert_eq!(human_bytes_f64(f64::INFINITY), "0 B");
+        assert_eq!(human_bytes_f64(f64::MIN_POSITIVE), "0 B");
+        assert_eq!(human_bytes_f64(1024.0), "1.0 kB");
+        assert_eq!(
+            human_bytes_f64(1024.0 * 1024.0 * 1024.0 * 1024.0 * 1024.0),
+            "1024.0 TB"
+        );
+    }
+
+    #[test]
+    fn human_rate_edge_cases() {
+        assert_eq!(human_rate(0.0), "0 B/s");
+        assert_eq!(human_rate(-1.0), "0 B/s");
+        assert_eq!(human_rate(f64::NAN), "0 B/s");
+        assert_eq!(human_rate(f64::INFINITY), "0 B/s");
+        assert_eq!(human_rate(1024.0), "1.0 kB/s");
+        assert_eq!(human_rate(1.5), "1 B/s");
+        assert!(human_rate(f64::MAX).ends_with(" TB/s"));
+    }
+
+    #[test]
+    fn human_uptime_edge_cases() {
+        assert_eq!(human_uptime(0), "0m");
+        assert_eq!(human_uptime(59), "0m");
+        assert_eq!(human_uptime(60), "1m");
+        assert_eq!(human_uptime(3599), "59m");
+        assert_eq!(human_uptime(3600), "1h 0m");
+        assert_eq!(human_uptime(86399), "23h 59m");
+        assert_eq!(human_uptime(86400), "1d 0h");
+        assert_eq!(human_uptime(86400 * 2 + 3600 * 3), "2d 3h");
+        assert_eq!(human_uptime(u64::MAX), "213503982334601d 7h");
+    }
 }

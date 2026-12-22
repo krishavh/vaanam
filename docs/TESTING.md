@@ -39,8 +39,9 @@ All of them in one go (about 6 minutes): `bash tools/checkall.sh`
 ## Rust
 
 All scripted checks of the Rust window in one go (opens windows, locks the keyboard for them,
-works on a locked screen): `bash tools/rscheck.sh` → `RESULT rscheck: 113 passed, 0 failed`
+works on a locked screen): `bash tools/rscheck.sh` → `RESULT rscheck: 160 passed, 0 failed`
 (2 more with `VAANAM_AI_URL=http://host:port/v1` set: a real answer from the AI endpoint).
+The checks named mac-* run the macOS key and command paths on Linux through VAANAM_TEST_OS=macos.
 Add a `chk` line there for every new feature. A run that crashes or times out is a FAIL line of
 its own (`crash-or-timeout`), also when its output lines were right.
 
@@ -114,8 +115,35 @@ rust/router/target/release/vaanam-router --model router/out/final --bench router
 `router/human/human3.jsonl` is the clean exam (95.6 %). Do not tune code or data on it.
 Use `router/data/test.jsonl` for daily work. See `router/README.md` to retrain.
 
+## Without a real screen
+
+Run a headless compositor in its own session, then point the window at it:
+
+```
+dbus-run-session -- gnome-shell --headless --no-x11 --wayland-display=vaanam-test --virtual-monitor 1600x1000
+WAYLAND_DISPLAY=vaanam-test ./target/release/vaanam-rs --script "wait:1500;shot:/tmp/shot.png;quit"
+```
+
+Pictures come from the `shot:PATH` script step. `VAANAM_TEST_FLOW=1` lets a scripted run reach the
+flow features (stars, alerts), `VAANAM_TEST_STARS=1` fills the star map, and `VAANAM_TEST_OS=macos`
+makes the window act as on a Mac.
+
 ## Do not
 
 - Do not play sound in tests.
 - Do not run real `sudo`, install or kill commands in a test. Check the text of the command.
 - Do not write to the user's real config: set `XDG_DATA_HOME` / `VAANAM_CONFIG_DIR` to a temp folder.
+
+## Real keys and pointer
+
+Scripted steps call the functions behind the keys. They do not prove that a key or the pointer
+reaches them. For that, start the private headless GNOME session (see above) and send real input
+to it over its own D-Bus session (address in `/proc/<pid of gnome-shell --headless>/environ`):
+
+- `org.gnome.Mutter.RemoteDesktop`: `CreateSession`, `Start`, `NotifyKeyboardKeysym(keysym, pressed)`.
+- Pointer: also `org.gnome.Mutter.ScreenCast` `CreateSession({'remote-desktop-session-id': id})`,
+  `RecordMonitor('Meta-0', {})`, then `NotifyPointerMotionAbsolute(stream, x, y)` with screen pixels.
+- Press Esc twice before you start the window: GNOME starts in its overview, and the search field
+  there takes the keys.
+- `VAANAM_TRACE_PEEK=1` prints every event of the hover card.
+- Cmd+Left, Cmd+Right and Cmd alone belong to GNOME there: test them on a Mac.

@@ -162,6 +162,9 @@ uniform vec3  u_accent;
 uniform vec3  u_cursor;
 uniform vec2  u_parallax;
 uniform vec4  u_ripples[4];
+uniform vec4  u_meteors[3];
+uniform vec2  u_ember;
+uniform vec2  u_moon;
 uniform vec4  u_glass_rect[6];
 uniform vec4  u_glass_par[6];
 out vec4 fragColor;
@@ -254,6 +257,14 @@ pub struct Sky {
     cursor_vis_set: Cell<f32>,
     cursor_vis: Cell<f32>,
     ripples: RefCell<[[f32; 4]; 4]>,
+    meteors: RefCell<[[f32; 4]; 3]>,
+    ember: Cell<[f32; 2]>,
+    moon_set: Cell<Option<f32>>,
+    moon: Cell<f32>,
+    moon_alpha: Cell<f32>,
+    moon_done: Cell<bool>,
+    moon_last_change: Cell<Option<Instant>>,
+    moments_frozen: Cell<bool>,
     intro: Cell<f32>,
     dim_override: Cell<Option<f32>>,
     daytime_override: Cell<Option<f32>>,
@@ -353,6 +364,14 @@ impl Sky {
             cursor_vis_set: Cell::new(0.0),
             cursor_vis: Cell::new(0.0),
             ripples: RefCell::new([[0.0, 0.0, -1.0, 0.0]; 4]),
+            meteors: RefCell::new([[0.0, 0.0, -1.0, 0.0]; 3]),
+            ember: Cell::new([-1.0, 0.0]),
+            moon_set: Cell::new(None),
+            moon: Cell::new(0.0),
+            moon_alpha: Cell::new(0.0),
+            moon_done: Cell::new(false),
+            moon_last_change: Cell::new(None),
+            moments_frozen: Cell::new(false),
             intro: Cell::new(1.0),
             dim_override: Cell::new(None),
             daytime_override: Cell::new(None),
@@ -518,6 +537,86 @@ impl Sky {
         }
         let idx = slot.unwrap_or(oldest_idx);
         ripples[idx] = [x, y, 0.0, strength];
+    }
+
+    pub fn meteor(&self, strength: f32) {
+        if !self.reactive.get() {
+            return;
+        }
+        self.note_activity();
+        let s = strength.clamp(0.3, 1.0);
+        let x = 0.08 + rand_f32() * (0.62 - 0.08);
+        let y = 0.72 + rand_f32() * (0.95 - 0.72);
+        let mut meteors = match self.meteors.try_borrow_mut() {
+            Ok(m) => m,
+            Err(_) => return,
+        };
+        let idx = meteor_slot([meteors[0][2], meteors[1][2], meteors[2][2]]);
+        meteors[idx] = [x, y, 0.0, s];
+    }
+
+    pub fn ember(&self, strength: f32) {
+        if !self.reactive.get() {
+            return;
+        }
+        self.note_activity();
+        let s = strength.clamp(0.3, 1.0);
+        let cur = self.ember.get();
+        if ember_restart(cur[0]) {
+            self.ember.set([0.0, s]);
+        }
+    }
+
+    pub fn set_progress(&self, p: Option<f32>) {
+        if !self.reactive.get() {
+            return;
+        }
+        self.note_activity();
+        match p {
+            Some(v) => {
+                let v = v.clamp(0.0, 1.0);
+                let prev = self.moon_set.get();
+                if prev.map(|x| (x - v).abs() > 1e-6).unwrap_or(true) {
+                    self.moon_last_change.set(Some(Instant::now()));
+                }
+                self.moon_set.set(Some(v));
+                if v >= 0.999 {
+                    if !self.moon_done.get() {
+                        self.moon_done.set(true);
+                        self.ripple(0.74, 0.30, 0.8);
+                    }
+                } else {
+                    self.moon_done.set(false);
+                }
+            }
+            None => {
+                self.moon_set.set(None);
+            }
+        }
+    }
+
+    /// While on, the ages of meteors, the ember and the moon fade stay put so a
+    /// screenshot taken a moment later still shows them. Everything else advances.
+    pub fn freeze_moments(&self, on: bool) {
+        self.moments_frozen.set(on);
+    }
+
+    pub fn moments_line(&self) -> String {
+        let meteors = self
+            .meteors
+            .try_borrow()
+            .ok()
+            .map(|m| m.iter().filter(|r| r[2] >= 0.0).count())
+            .unwrap_or(0);
+        let e = self.ember.get();
+        let ember_val = if e[0] >= 0.0 { e[1] } else { 0.0 };
+        format!(
+            "meteors={} ember={:.2} moon={:.2} moon_alpha={:.2}",
+            meteors,
+            ember_val,
+            self.moon.get(),
+            self.moon_alpha.get()
+        )
     }
 
     pub fn set_cursor(&self, x: f32, y: f32, visible: bool) {
@@ -921,10 +1020,34 @@ impl Sky {
 
     // ------------------------------------------------------------------ timer
 
+    fn moments_active(&self) -> bool {
+        if let Ok(meteors) = self.meteors.try_borrow() {
+            if meteors.iter().any(|m| m[2] >= 0.0) {
+                return true;
+            }
+        }
+        let e = self.ember.get();
+        if e[0] >= 0.0 {
+            return true;
+        }
+        if self.moon_alpha.get() > 0.0 {
+            if let Some(t) = self.moon_last_change.get() {
+                if t.elapsed().as_secs_f64() < 5.0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn current_target_fps(&self) -> f64 {
-        let secs_since = match self.last_activity.get() {
-            Some(t) => t.elapsed().as_secs_f64(),
-            None => 0.0,
+        let secs_since = if self.moments_active() {
+            0.0
+        } else {
+            match self.last_activity.get() {
+                Some(t) => t.elapsed().as_secs_f64(),
+                None => 0.0,
+            }
         };
         target_fps(
             self.paused.get(),
@@ -1140,6 +1263,38 @@ impl Sky {
                     }
                 }
             }
+        }
+
+        if !self.moments_frozen.get() {
+            if let Ok(mut meteors) = self.meteors.try_borrow_mut() {
+                for m in meteors.iter_mut() {
+                    if m[2] >= 0.0 {
+                        m[2] += dt;
+                        if m[2] > 1.5 {
+                            m[2] = -1.0;
+                        }
+                    }
+                }
+            }
+
+            let e = self.ember.get();
+            if e[0] >= 0.0 {
+                let age = e[0] + dt;
+                if age > 3.2 {
+                    self.ember.set([-1.0, 0.0]);
+                } else {
+                    self.ember.set([age, e[1]]);
+                }
+            }
+
+            let target = self.moon_set.get();
+            let done = self.moon_done.get();
+            let on = target.is_some() && !done;
+            let target_val = target.unwrap_or(self.moon.get());
+            let shown = self.moon.get();
+            self.moon.set(moon_step(shown, target_val, dt));
+            let alpha = self.moon_alpha.get();
+            self.moon_alpha.set(alpha_step(alpha, on, dt));
         }
 
         match self.fade_phase.get() {
@@ -1431,6 +1586,29 @@ impl Sky {
                     );
                     set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0], par[1]);
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_ripples", &rvals);
+                    let mut mvals = Vec::with_capacity(12);
+                    if let Ok(meteors) = self.meteors.try_borrow() {
+                        for m in meteors.iter() {
+                            if m[2] >= 0.0 && m[2] <= 1.5 {
+                                mvals.extend_from_slice(&[m[0], m[1], m[2], m[3]]);
+                            } else {
+                                mvals.extend_from_slice(&[0.0, 0.0, -1.0, 0.0]);
+                            }
+                        }
+                    }
+                    set_uniform_4fv(&st.gl, &mut st.locs, post, "u_meteors", &mvals);
+                    let e = self.ember.get();
+                    let ember_age = if e[0] >= 0.0 && e[0] <= 3.2 { e[0] } else { -1.0 };
+                    let ember_str = if ember_age >= 0.0 { e[1] } else { 0.0 };
+                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_ember", ember_age, ember_str);
+                    set_uniform_2f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_moon",
+                        self.moon.get(),
+                        self.moon_alpha.get(),
+                    );
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_rect", &grects);
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_par", &gpars);
                     st.gl.bind_vertex_array(Some(vao));
@@ -1503,6 +1681,52 @@ fn pacing_kind(target: f64, full_fps: u32) -> &'static str {
     } else {
         "timer"
     }
+}
+
+fn meteor_slot(ages: [f32; 3]) -> usize {
+    for (i, &a) in ages.iter().enumerate() {
+        if a < 0.0 {
+            return i;
+        }
+    }
+    let mut oldest = 0;
+    let mut max_age = ages[0];
+    for i in 1..3 {
+        if ages[i] > max_age {
+            max_age = ages[i];
+            oldest = i;
+        }
+    }
+    oldest
+}
+
+fn ember_restart(age: f32) -> bool {
+    age < 0.0 || age > 1.0
+}
+
+fn moon_step(shown: f32, target: f32, dt: f32) -> f32 {
+    if dt <= 0.0 {
+        return target;
+    }
+    if target < shown - 0.2 {
+        return target;
+    }
+    let k = 1.0 - (-dt / 0.6).exp();
+    let mut next = shown + (target - shown) * k;
+    if next < shown - 0.02 {
+        next = shown - 0.02;
+    }
+    next.clamp(0.0, 1.0)
+}
+
+fn alpha_step(alpha: f32, on: bool, dt: f32) -> f32 {
+    if dt <= 0.0 {
+        return if on { 1.0 } else { 0.0 };
+    }
+    let target = if on { 1.0 } else { 0.0 };
+    let tau = if on { 0.8 } else { 1.2 };
+    let k = 1.0 - (-dt / tau).exp();
+    (alpha + (target - alpha) * k).clamp(0.0, 1.0)
 }
 
 fn trace_sky() -> bool {
@@ -1943,6 +2167,68 @@ mod tests {
         assert_eq!(pacing_kind(12.0, 30), "timer");
         assert_eq!(pacing_kind(15.0, 30), "timer");
         assert_eq!(pacing_kind(60.0, 30), "clock");
+    }
+
+    #[test]
+    fn meteor_slot_free() {
+        assert_eq!(meteor_slot([-1.0, 0.5, 0.2]), 0);
+        assert_eq!(meteor_slot([0.5, -1.0, 0.2]), 1);
+        assert_eq!(meteor_slot([0.5, 0.2, -1.0]), 2);
+    }
+
+    #[test]
+    fn meteor_slot_oldest() {
+        assert_eq!(meteor_slot([0.5, 1.2, 0.2]), 1);
+        assert_eq!(meteor_slot([1.2, 0.5, 0.2]), 0);
+        assert_eq!(meteor_slot([0.2, 0.5, 1.2]), 2);
+    }
+
+    #[test]
+    fn ember_restart_rules() {
+        assert!(ember_restart(-1.0));
+        assert!(ember_restart(1.1));
+        assert!(!ember_restart(0.0));
+        assert!(!ember_restart(0.5));
+        assert!(!ember_restart(1.0));
+    }
+
+    #[test]
+    fn moon_step_follows() {
+        let next = moon_step(0.0, 1.0, 0.1);
+        assert!(next > 0.0 && next < 1.0);
+        let next2 = moon_step(next, 1.0, 0.1);
+        assert!(next2 > next);
+    }
+
+    #[test]
+    fn moon_step_no_small_backwards() {
+        let next = moon_step(0.5, 0.45, 0.1);
+        assert!(next >= 0.48);
+        assert!(next <= 0.5);
+    }
+
+    #[test]
+    fn moon_step_jump_on_new_phase() {
+        let next = moon_step(0.8, 0.2, 0.1);
+        assert!((next - 0.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn alpha_step_rises_and_falls() {
+        let a = alpha_step(0.0, true, 0.1);
+        assert!(a > 0.0 && a < 1.0);
+        let b = alpha_step(a, true, 0.1);
+        assert!(b > a);
+        let c = alpha_step(1.0, false, 0.1);
+        assert!(c < 1.0 && c > 0.0);
+        let d = alpha_step(c, false, 0.1);
+        assert!(d < c);
+    }
+
+    #[test]
+    fn alpha_step_zero_dt() {
+        assert_eq!(alpha_step(0.3, true, 0.0), 1.0);
+        assert_eq!(alpha_step(0.3, false, 0.0), 0.0);
     }
 
     #[test]

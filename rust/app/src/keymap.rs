@@ -79,6 +79,7 @@ const MAC_MOD: &[(&str, &str)] = &[
 ];
 const MAC_KEY: &[(&str, &str)] = &[
     ("Esc", "esc"),
+    ("Backspace", "\u{232b}"),
     ("Tab", "\u{21e5}"),
     ("Right", "\u{2192}"),
     ("Left", "\u{2190}"),
@@ -484,9 +485,73 @@ mod tests {
 
     #[test]
     fn mac_alt_right_no_action() {
+        let text_ids = [
+            "ghost-word",
+            "word-move",
+            "line-move",
+            "word-delete",
+            "line-delete",
+        ];
+        let supported = |id: &str| !text_ids.contains(&id);
         assert_eq!(
-            action_for(false, false, true, false, "right", true, &|_| true),
+            action_for(false, false, true, false, "right", true, &supported),
             None
+        );
+        let any = action_for(false, false, true, false, "right", true, &|_| true);
+        assert_ne!(any, Some("next-pane"));
+        assert_ne!(any, Some("prev-pane"));
+    }
+
+    #[test]
+    fn mac_text_rows_exist() {
+        let rows = [
+            ("word-move", "Alt+Left or Alt+Right"),
+            ("line-move", "Cmd+Left or Cmd+Right"),
+            ("word-delete", "Alt+Backspace"),
+            ("line-delete", "Cmd+Backspace"),
+        ];
+        for (id, mac_keys) in rows {
+            let sc = get(id).unwrap_or_else(|| panic!("missing row: {}", id));
+            assert!(sc.keys.is_empty(), "linux keys for {}", id);
+            assert_eq!(sc.mac_keys.as_str(), mac_keys, "mac keys for {}", id);
+        }
+    }
+
+    #[test]
+    fn mac_text_rows_parse() {
+        let rows = [
+            "Alt+Left or Alt+Right",
+            "Cmd+Left or Cmd+Right",
+            "Alt+Backspace",
+            "Cmd+Backspace",
+        ];
+        for keys in rows {
+            for part in keys.split(" or ") {
+                assert!(parse_combo(part).is_some(), "does not parse: {}", part);
+            }
+        }
+    }
+
+    #[test]
+    fn mac_backspace_pretty() {
+        assert_eq!(pretty("Alt+Backspace", true), "\u{2325}\u{232b}");
+        assert_eq!(pretty("Cmd+Backspace", true), "\u{2318}\u{232b}");
+    }
+
+    #[test]
+    fn linux_backspace_pretty() {
+        assert_eq!(pretty("Alt+Backspace", false), "Alt+Backspace");
+    }
+
+    #[test]
+    fn mac_backspace_caps() {
+        assert_eq!(
+            caps("Alt+Backspace", true),
+            vec![vec!["\u{2325}".to_string(), "\u{232b}".to_string()]]
+        );
+        assert_eq!(
+            caps("Cmd+Backspace", true),
+            vec![vec!["\u{2318}".to_string(), "\u{232b}".to_string()]]
         );
     }
 

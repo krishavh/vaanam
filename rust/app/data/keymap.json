@@ -114,6 +114,22 @@
    "note": ""
   },
   {
+   "id": "cmd-prev",
+   "group": "Tabs and panes",
+   "label": "Jump to the command before",
+   "keys": "Ctrl+Shift+Up",
+   "mac_keys": "Cmd+Up",
+   "note": ""
+  },
+  {
+   "id": "cmd-next",
+   "group": "Tabs and panes",
+   "label": "Jump to the next command",
+   "keys": "Ctrl+Shift+Down",
+   "mac_keys": "Cmd+Down",
+   "note": ""
+  },
+  {
    "id": "new-window",
    "group": "Tabs and panes",
    "label": "New window",
@@ -134,7 +150,7 @@
    "group": "Type-ahead and plain English",
    "label": "Accept one word",
    "keys": "Ctrl+Right",
-   "mac_keys": "",
+   "mac_keys": "Alt+Right or Ctrl+Right",
    "note": ""
   },
   {
@@ -144,6 +160,38 @@
    "keys": "Esc",
    "mac_keys": "",
    "note": ""
+  },
+  {
+   "id": "word-move",
+   "group": "Type-ahead and plain English",
+   "label": "Move one word left or right",
+   "keys": "",
+   "mac_keys": "Alt+Left or Alt+Right",
+   "note": ""
+  },
+  {
+   "id": "line-move",
+   "group": "Type-ahead and plain English",
+   "label": "Go to the start or end of the line",
+   "keys": "",
+   "mac_keys": "Cmd+Left or Cmd+Right",
+   "note": ""
+  },
+  {
+   "id": "word-delete",
+   "group": "Type-ahead and plain English",
+   "label": "Delete the word before the cursor",
+   "keys": "",
+   "mac_keys": "Alt+Backspace",
+   "note": ""
+  },
+  {
+   "id": "line-delete",
+   "group": "Type-ahead and plain English",
+   "label": "Delete to the start of the line",
+   "keys": "",
+   "mac_keys": "Cmd+Backspace",
+   "note": "Switch these keys off with \"mac_text_keys\": false."
   },
   {
    "id": "plain-english",
@@ -167,6 +215,22 @@
    "label": "Copy",
    "keys": "Ctrl+Shift+C",
    "mac_keys": "Cmd+C or Ctrl+Shift+C",
+   "note": ""
+  },
+  {
+   "id": "copy-output",
+   "group": "Copy, find, zoom",
+   "label": "Copy the last output",
+   "keys": "Ctrl+Shift+O",
+   "mac_keys": "Cmd+Shift+C",
+   "note": ""
+  },
+  {
+   "id": "peek",
+   "group": "Copy, find, zoom",
+   "label": "Peek at the last path",
+   "keys": "Ctrl+Shift+I",
+   "mac_keys": "Cmd+Y",
    "note": ""
   },
   {
@@ -231,6 +295,14 @@
    "label": "Next sky",
    "keys": "Ctrl+Shift+Y",
    "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "starmap",
+   "group": "Look",
+   "label": "Star map: the day in commands",
+   "keys": "Ctrl+Shift+L",
+   "mac_keys": "Cmd+Shift+S",
    "note": ""
   },
   {
