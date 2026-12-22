@@ -901,7 +901,18 @@ impl Ghost {
         }
         self.apply_font();
         let ms = (col * cw) as i32;
-        let mt = (y_row * ch) as i32;
+        // Same baseline as the terminal: VTE puts the letters in the middle of the cell (cell height
+        // scale 1.12); a sign from another font (the Enter sign) makes the line of the label higher.
+        let up = {
+            let line = self.label.layout();
+            let own = line.baseline() as f64 / pango::SCALE as f64;
+            let plain = self.label.create_pango_layout(Some("x"));
+            plain.set_attributes(self.label.attributes().as_ref());
+            let base = plain.baseline() as f64 / pango::SCALE as f64;
+            let h = plain.pixel_size().1 as f64;
+            (ch as f64 - h) / 2.0 + base - own
+        };
+        let mt = ((y_row * ch) as f64 + up).round().max(0.0) as i32;
         if self.last_ms.get() != ms {
             self.label.set_margin_start(ms);
             self.last_ms.set(ms);

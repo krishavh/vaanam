@@ -298,6 +298,14 @@
    "note": ""
   },
   {
+   "id": "kolam",
+   "group": "Look",
+   "label": "Kolam mode: living kolams",
+   "keys": "Ctrl+Alt+K",
+   "mac_keys": "Cmd+Shift+K",
+   "note": "Press again to go back to your sky."
+  },
+  {
    "id": "starmap",
    "group": "Look",
    "label": "Star map: the day in commands",

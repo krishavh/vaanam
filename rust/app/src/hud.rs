@@ -20,6 +20,7 @@ const CONTENT_W: i32 = PANEL_W - 2 * MARGIN;
 const CORES_W: i32 = CONTENT_W - 64 - 12;
 const TOP_ROW_H: i32 = 22;
 
+
 const UI_FONT: &str = "\"Ubuntu\", \"SF Pro Text\", \"Helvetica Neue\", sans-serif";
 const MONO_FONT: &str = "\"Ubuntu Mono\", \"Menlo\", monospace";
 
@@ -96,6 +97,25 @@ fn rounded_rect(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r: f64) {
     cr.arc(x + r, y + h - r, r, pi / 2.0, pi);
     cr.arc(x + r, y + r, r, pi, 3.0 * pi / 2.0);
     cr.close_path();
+}
+
+/// Glass plate rectangle around the HUD panel, in logical pixels from the top left of the
+/// window: starts 14 px left of the panel, 10 px from the top, ends 10 px from the right and
+/// bottom edges of the window. Returns (x, y, width, height).
+fn plate(panel_x: f64, win_w: f64, win_h: f64) -> Option<[f32; 4]> {
+    if win_w <= 0.0 || win_h <= 0.0 {
+        return None;
+    }
+    let x0 = panel_x - 14.0;
+    let y0 = 10.0;
+    let x1 = win_w - 10.0;
+    let y1 = win_h - 10.0;
+    let w = x1 - x0;
+    let h = y1 - y0;
+    if w <= 0.0 || h <= 0.0 {
+        return None;
+    }
+    Some([x0 as f32, y0 as f32, w as f32, h as f32])
 }
 
 fn set_text_if_changed(label: &gtk4::Label, text: &str) {
@@ -275,7 +295,9 @@ fn draw_bar(cr: &cairo::Context, w: i32, h: i32, frac: f32, accent: [f32; 3], fg
 fn build_css(theme: &Theme) -> String {
     let fg = hex_rgba(theme.fg, 1.0);
     let fg70 = hex_rgba(theme.fg, 0.70);
+    let fg65 = hex_rgba(theme.fg, 0.65);
     let fg55 = hex_rgba(theme.fg, 0.55);
+    let fg50 = hex_rgba(theme.fg, 0.50);
     let accent = hex_rgba(theme.accent, 1.0);
     let accent75 = hex_rgba(theme.accent, 0.75);
     format!(
@@ -293,12 +315,22 @@ fn build_css(theme: &Theme) -> String {
 .vhud-top-name {{ font-family: {ui}; font-size: 9.5pt; color: {fg70}; }}\n\
 .vhud-top-pct {{ font-family: {mono}; font-size: 9.5pt; color: {fg70}; }}\n\
 .vhud-foot {{ font-family: {ui}; font-size: 9pt; color: {fg70}; }}\n\
-.vhud-foot-right {{ font-family: {ui}; font-size: 9pt; color: {fg70}; }}\n",
+.vhud-foot-right {{ font-family: {ui}; font-size: 9pt; color: {fg70}; }}\n\
+.vhud-here-branch {{ font-family: {mono}; font-size: 14px; color: {fg}; }}\n\
+.vhud-here-up {{ font-family: {mono}; font-size: 10px; color: {accent}; }}\n\
+.vhud-here-down {{ font-family: {mono}; font-size: 10px; color: #ffd08a; }}\n\
+.vhud-here-words {{ font-family: {ui}; font-size: 12px; color: {fg65}; }}\n\
+.vhud-here-words-red {{ font-family: {ui}; font-size: 12px; color: #ff6b7f; }}\n\
+.vhud-here-last {{ font-family: {ui}; font-size: 12px; color: {fg50}; }}\n\
+.vhud-scroll scrollbar {{ opacity: 0; min-width: 0; min-height: 0; }}\n\
+.vhud-scroll scrollbar slider {{ min-width: 0; min-height: 0; }}\n",
         ui = UI_FONT,
         mono = MONO_FONT,
         fg = fg,
         fg70 = fg70,
+        fg65 = fg65,
         fg55 = fg55,
+        fg50 = fg50,
         accent = accent,
         accent75 = accent75,
     )
@@ -317,6 +349,7 @@ struct TopRow {
 // -- Hud -------------------------------------------------------------------
 
 pub struct Hud {
+    outer: gtk4::ScrolledWindow,
     root: gtk4::Box,
     provider: gtk4::CssProvider,
     theme: Cell<&'static Theme>,
@@ -393,6 +426,7 @@ impl Hud {
         root.set_margin_start(MARGIN);
         root.set_margin_end(MARGIN);
         root.set_vexpand(true);
+        root.set_valign(gtk4::Align::Fill);
         root.add_css_class("vhud-root");
 
         // clock row
@@ -616,7 +650,18 @@ impl Hud {
         foot_row.append(&foot_right);
         root.append(&foot_row);
 
+        let outer = gtk4::ScrolledWindow::new();
+        outer.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        outer.set_child(Some(&root));
+        outer.add_css_class("vhud-scroll");
+        outer.set_hexpand(false);
+        outer.set_halign(gtk4::Align::End);
+        outer.set_vexpand(true);
+        outer.set_valign(gtk4::Align::Fill);
+        outer.set_visible(false); // set_shown(true) shows it
+
         let hud = Rc::new_cyclic(|weak| Hud {
+            outer,
             root,
             provider,
             theme: Cell::new(theme),
@@ -666,7 +711,7 @@ impl Hud {
     }
 
     pub fn widget(&self) -> gtk4::Widget {
-        self.root.clone().upcast()
+        self.outer.clone().upcast()
     }
 
     fn render_into(
@@ -792,11 +837,29 @@ impl Hud {
         set_text_if_changed(&self.foot_left, &format!("\u{25b8} {}", short));
     }
 
+    pub fn set_top_room(&self, px: i32) {
+        let px = px.max(0);
+        self.root.set_margin_top(28 + px);
+    }
+
+    pub fn panel_rect(&self, target: &impl IsA<gtk4::Widget>) -> Option<[f32; 4]> {
+        if !self.shown.get() {
+            return None;
+        }
+        let target = target.as_ref();
+        let bounds = self.root.compute_bounds(target)?;
+        let panel_x = bounds.x() as f64;
+        let win_w = target.width() as f64;
+        let win_h = target.height() as f64;
+        plate(panel_x, win_w, win_h)
+    }
+
     pub fn set_shown(&self, shown: bool) {
         if shown == self.shown.get() {
             return;
         }
         self.shown.set(shown);
+        self.outer.set_visible(shown);
         if shown {
             {
                 let mut s = self.sampler.borrow_mut();
@@ -1216,6 +1279,23 @@ mod tests {
         assert!(!cr.has_current_point().unwrap());
         rounded_rect(&cr, 0.0, 0.0, 10.0, 10.0, -5.0);
         assert!(cr.has_current_point().unwrap());
+    }
+
+    #[test]
+    fn plate_rect_from_panel() {
+        let r = plate(1000.0, 1280.0, 800.0).expect("plate");
+        assert!((r[0] - 986.0).abs() < 1e-4);
+        assert!((r[1] - 10.0).abs() < 1e-4);
+        assert!((r[2] - (1270.0 - 986.0)).abs() < 1e-4);
+        assert!((r[3] - 780.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn plate_rect_degenerate() {
+        assert!(plate(1000.0, 0.0, 800.0).is_none());
+        assert!(plate(1000.0, 1280.0, 0.0).is_none());
+        assert!(plate(2000.0, 1280.0, 800.0).is_none());
+        assert!(plate(1000.0, 1280.0, 15.0).is_none());
     }
 
     #[test]

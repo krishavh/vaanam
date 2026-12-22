@@ -95,8 +95,9 @@ pub fn kind_of(shell_path: &str) -> Option<Kind> {
 /// `argv` is the command the window would start without integration.
 /// `dir` is an absolute folder for the script files.
 /// `zdotdir` is the user's own ZDOTDIR if set.
+/// `prompt` is the configured prompt mode ("own" or "vaanam").
 #[allow(dead_code)] // called by the window before it spawns a shell
-pub fn prepare(argv: &[String], dir: &str, zdotdir: Option<&str>) -> Option<Plan> {
+pub fn prepare(argv: &[String], dir: &str, zdotdir: Option<&str>, prompt: &str) -> Option<Plan> {
     if argv.is_empty() {
         return None;
     }
@@ -111,12 +112,16 @@ pub fn prepare(argv: &[String], dir: &str, zdotdir: Option<&str>) -> Option<Plan
     let login = shell.starts_with('-')
         || argv[1..].iter().any(|a| a == "-l" || a == "--login");
     let shell_name = shell.strip_prefix('-').unwrap_or(shell.as_str()).to_string();
+    let prompt_mode = if prompt == "vaanam" { "vaanam" } else { "own" };
     match kind {
         Kind::Bash => {
             let new_argv = vec![shell_name, "--rcfile".to_string(), format!("{}/vaanam.bash", dir)];
             let mut env = Vec::new();
             if login {
                 env.push(("VAANAM_LOGIN".to_string(), "1".to_string()));
+            }
+            if prompt_mode == "vaanam" {
+                env.push(("VAANAM_PROMPT".to_string(), "vaanam".to_string()));
             }
             let files = vec![(format!("{}/vaanam.bash", dir), BASH_SCRIPT.to_string())];
             Some(Plan {
@@ -131,6 +136,9 @@ pub fn prepare(argv: &[String], dir: &str, zdotdir: Option<&str>) -> Option<Plan
                 if !z.is_empty() {
                     env.push(("VAANAM_ZDOTDIR".to_string(), z.to_string()));
                 }
+            }
+            if prompt_mode == "vaanam" {
+                env.push(("VAANAM_PROMPT".to_string(), "vaanam".to_string()));
             }
             let files = vec![
                 (format!("{}/zsh/.zshenv", dir), ZSHENV_SCRIPT.to_string()),
@@ -267,9 +275,12 @@ if [ "${VAANAM_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${_vaanam_loaded:-}" ]; 
                 fi
             fi
         fi
+        if [ "${VAANAM_PROMPT:-}" = "vaanam" ]; then
+            _vaanam_update_prompt "$e"
+        fi
         _vaanam_k=$((_vaanam_k + 1))
         printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}"
-        _vaanam_h=$_vaanam_num
+        _vaanam_h=${_vaanam_num:-0}
         return $e
     }
 
@@ -294,6 +305,149 @@ if [ "${VAANAM_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${_vaanam_loaded:-}" ]; 
         *) PROMPT_COMMAND="_vaanam_post${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
     esac
     unset _vaanam_pc
+
+    if [ "${VAANAM_PROMPT:-}" = "vaanam" ]; then
+        VIRTUAL_ENV_DISABLE_PROMPT=1
+        _vaanam_folder=
+        _vaanam_branch=
+        _vaanam_dirty=
+        _vaanam_sign=
+        _vaanam_host=
+        _vaanam_venv=
+        _vaanam_git_slow=0
+
+        _vaanam_esc_prompt() {
+            local s=$1
+            _vaanam_ep=$s
+        }
+
+        _vaanam_update_prompt() {
+            local e=$1
+            _vaanam_venv=
+            if [ -n "${VIRTUAL_ENV:-}" ]; then
+                local v=${VIRTUAL_ENV##*/}
+                _vaanam_esc_prompt "$v"
+                _vaanam_venv="(${_vaanam_ep}) "
+            fi
+            _vaanam_host=
+            if [ -n "${SSH_CONNECTION:-}" ]; then
+                _vaanam_host="${USER:-$(id -un)}@${HOSTNAME:-$(hostname)} "
+            fi
+            local p=$PWD
+            if [ "$p" = "$HOME" ]; then
+                p="~"
+            else
+                case $p in
+                    "$HOME"/*) p="~/${p#"$HOME"/}" ;;
+                esac
+            fi
+            local IFS=/
+            local -a parts
+            read -r -a parts <<< "$p"
+            local n=${#parts[@]}
+            local start=0
+            if [ "$n" -gt 3 ]; then
+                start=$((n - 3))
+            fi
+            local out=
+            local i=$start
+            while [ "$i" -lt "$n" ]; do
+                if [ -z "$out" ]; then
+                    out=${parts[$i]}
+                else
+                    out="$out/${parts[$i]}"
+                fi
+                i=$((i + 1))
+            done
+            if [ "$start" -gt 0 ]; then
+                out=".../$out"
+            fi
+            _vaanam_esc_prompt "$out"
+            _vaanam_folder=$_vaanam_ep
+
+            _vaanam_branch=
+            _vaanam_dirty=
+            local d=$PWD
+            local gitdir=
+            while [ -n "$d" ]; do
+                if [ -e "$d/.git" ]; then
+                    if [ -d "$d/.git" ]; then
+                        gitdir="$d/.git"
+                    else
+                        local line=
+                        read -r line < "$d/.git" 2>/dev/null
+                        case $line in
+                            "gitdir: "*) gitdir="${line#gitdir: }" ;;
+                        esac
+                        case $gitdir in
+                            /*) ;;
+                            *) gitdir="$d/$gitdir" ;;
+                        esac
+                    fi
+                    break
+                fi
+                [ "$d" = "/" ] && break
+                d=${d%/*}
+                [ -z "$d" ] && d="/"
+            done
+            if [ -n "$gitdir" ] && [ -r "$gitdir/HEAD" ]; then
+                local head=
+                read -r head < "$gitdir/HEAD" 2>/dev/null
+                case $head in
+                    "ref: refs/heads/"*) _vaanam_branch=${head#ref: refs/heads/} ;;
+                    *) _vaanam_branch= ;;
+                esac
+                if [ -n "$_vaanam_branch" ]; then
+                    _vaanam_esc_prompt "$_vaanam_branch"
+                    _vaanam_branch=" $_vaanam_ep"
+                    if [ "${_vaanam_git_slow:-0}" != "1" ]; then
+                        local t0 t1 ms rc
+                        if [ -n "${EPOCHREALTIME:-}" ]; then
+                            t0=${EPOCHREALTIME/[.,]/}
+                            GIT_OPTIONAL_LOCKS=0 git diff --quiet --ignore-submodules HEAD 2>/dev/null
+                            rc=$?
+                            t1=${EPOCHREALTIME/[.,]/}
+                            ms=$(( (t1 - t0) / 1000 ))
+                        else
+                            t0=$(date +%s%N 2>/dev/null)
+                            GIT_OPTIONAL_LOCKS=0 git diff --quiet --ignore-submodules HEAD 2>/dev/null
+                            rc=$?
+                            t1=$(date +%s%N 2>/dev/null)
+                            if [ -n "$t0" ] && [ -n "$t1" ]; then
+                                ms=$(( (t1 - t0) / 1000000 ))
+                            else
+                                ms=0
+                            fi
+                        fi
+                        if [ "$ms" -gt 80 ]; then
+                            _vaanam_git_slow=1
+                        fi
+                        if [ "$rc" -eq 1 ]; then
+                            _vaanam_dirty='*'
+                        fi
+                    fi
+                fi
+            fi
+            if [ "$(id -u)" = "0" ]; then
+                _vaanam_sign='#'
+            else
+                _vaanam_sign='❯'
+            fi
+            # A colour code inside a variable would be printed as text: two fixed places, one filled.
+            _vaanam_ok=
+            _vaanam_bad=
+            if [ "$e" -eq 0 ] && [ "$_vaanam_sign" != '#' ]; then _vaanam_ok=" $_vaanam_sign"; else _vaanam_bad=" $_vaanam_sign"; fi
+        }
+
+        _vaanam_ps1=''
+        _vaanam_ps1="${_vaanam_ps1}\[\033[38;5;8m\]\${_vaanam_venv}\[\033[0m\]"
+        _vaanam_ps1="${_vaanam_ps1}\[\033[38;5;11m\]\${_vaanam_host}\[\033[0m\]"
+        _vaanam_ps1="${_vaanam_ps1}\[\033[1;38;5;12m\]\${_vaanam_folder}\[\033[0m\]"
+        _vaanam_ps1="${_vaanam_ps1}\[\033[38;5;13m\]\${_vaanam_branch}\[\033[0m\]"
+        _vaanam_ps1="${_vaanam_ps1}\[\033[38;5;11m\]\${_vaanam_dirty}\[\033[0m\]"
+        _vaanam_ps1="${_vaanam_ps1}\[\033[38;5;10m\]\${_vaanam_ok}\[\033[38;5;9m\]\${_vaanam_bad}\[\033[0m\] "
+        PS1="$_vaanam_ps1"
+    fi
 fi
 "#;
 
@@ -367,6 +521,9 @@ _vaanam_precmd() {
         printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.post" "${_vaanam_n}|${e}|${ms}|${_vaanam_e}"
         _vaanam_on=
     fi
+    if [[ "${VAANAM_PROMPT:-}" == "vaanam" ]]; then
+        _vaanam_update_prompt "$e"
+    fi
     _vaanam_k=$(( _vaanam_k + 1 ))
     printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}"
     return $e
@@ -375,6 +532,146 @@ _vaanam_precmd() {
 typeset -ga precmd_functions preexec_functions
 precmd_functions=(_vaanam_precmd ${precmd_functions})
 preexec_functions=(${preexec_functions} _vaanam_preexec)
+
+if [[ "${VAANAM_PROMPT:-}" == "vaanam" ]]; then
+    VIRTUAL_ENV_DISABLE_PROMPT=1
+    typeset -g _vaanam_folder= _vaanam_branch= _vaanam_dirty= _vaanam_sign= _vaanam_host= _vaanam_venv=
+    typeset -gi _vaanam_git_slow=0
+
+    _vaanam_esc_prompt() {
+        emulate -L zsh
+        local s=$1
+        s=${s//\\/\\\\}
+        s=${s//\%/%%}
+        _vaanam_ep=$s
+    }
+
+    _vaanam_update_prompt() {
+        local e=$1
+        _vaanam_venv=
+        if [[ -n "${VIRTUAL_ENV:-}" ]]; then
+            local v=${VIRTUAL_ENV##*/}
+            _vaanam_esc_prompt "$v"
+            _vaanam_venv="(${_vaanam_ep}) "
+        fi
+        _vaanam_host=
+        if [[ -n "${SSH_CONNECTION:-}" ]]; then
+            _vaanam_host="${USER:-$(id -un)}@${HOSTNAME:-$(hostname)} "
+        fi
+        local p=$PWD
+        if [[ "$p" == "$HOME" ]]; then
+            p="~"
+        elif [[ "$p" == "$HOME"/* ]]; then
+            p="~/${p#"$HOME"/}"
+        fi
+        local -a parts
+        parts=(${(s:/:)p})
+        local n=${#parts[@]}
+        local start=0
+        if (( n > 3 )); then
+            start=$((n - 3))
+        fi
+        local out=
+        local i=$start
+        while (( i < n )); do
+            if [[ -z "$out" ]]; then
+                out=${parts[$i]}
+            else
+                out="$out/${parts[$i]}"
+            fi
+            i=$((i + 1))
+        done
+        if (( start > 0 )); then
+            out=".../$out"
+        fi
+        _vaanam_esc_prompt "$out"
+        _vaanam_folder=$_vaanam_ep
+
+        _vaanam_branch=
+        _vaanam_dirty=
+        local d=$PWD
+        local gitdir=
+        while [[ -n "$d" ]]; do
+            if [[ -e "$d/.git" ]]; then
+                if [[ -d "$d/.git" ]]; then
+                    gitdir="$d/.git"
+                else
+                    local line=
+                    read -r line < "$d/.git" 2>/dev/null
+                    if [[ "$line" == "gitdir: "* ]]; then
+                        gitdir="${line#gitdir: }"
+                    fi
+                    if [[ "$gitdir" != /* ]]; then
+                        gitdir="$d/$gitdir"
+                    fi
+                fi
+                break
+            fi
+            [[ "$d" == "/" ]] && break
+            d=${d%/*}
+            [[ -z "$d" ]] && d="/"
+        done
+        if [[ -n "$gitdir" && -r "$gitdir/HEAD" ]]; then
+            local head=
+            read -r head < "$gitdir/HEAD" 2>/dev/null
+            if [[ "$head" == "ref: refs/heads/"* ]]; then
+                _vaanam_branch=${head#ref: refs/heads/}
+            else
+                _vaanam_branch=
+            fi
+            if [[ -n "$_vaanam_branch" ]]; then
+                _vaanam_esc_prompt "$_vaanam_branch"
+                _vaanam_branch=$_vaanam_ep
+                if (( _vaanam_git_slow == 0 )); then
+                    local t0 t1 ms rc
+                    if [[ -n "${EPOCHREALTIME:-}" ]]; then
+                        t0=${EPOCHREALTIME/[.,]/}
+                        GIT_OPTIONAL_LOCKS=0 git diff --quiet --ignore-submodules HEAD 2>/dev/null
+                        rc=$?
+                        t1=${EPOCHREALTIME/[.,]/}
+                        ms=$(( (t1 - t0) / 1000 ))
+                    else
+                        t0=$(date +%s%N 2>/dev/null)
+                        GIT_OPTIONAL_LOCKS=0 git diff --quiet --ignore-submodules HEAD 2>/dev/null
+                        rc=$?
+                        t1=$(date +%s%N 2>/dev/null)
+                        if [[ -n "$t0" && -n "$t1" ]]; then
+                            ms=$(( (t1 - t0) / 1000000 ))
+                        else
+                            ms=0
+                        fi
+                    fi
+                    if (( ms > 80 )); then
+                        _vaanam_git_slow=1
+                    fi
+                    if (( rc == 1 )); then
+                        _vaanam_dirty='*'
+                    fi
+                fi
+            fi
+        fi
+        if [[ "$(id -u)" == "0" ]]; then
+            _vaanam_sign='#'
+            _vaanam_sign_color='%F{9}'
+        else
+            _vaanam_sign='❯'
+            if (( e == 0 )); then
+                _vaanam_sign_color='%F{10}'
+            else
+                _vaanam_sign_color='%F{9}'
+            fi
+        fi
+    }
+
+    _vaanam_ps1=''
+    _vaanam_ps1="${_vaanam_ps1}%F{8}\${_vaanam_venv}%f"
+    _vaanam_ps1="${_vaanam_ps1}%F{11}\${_vaanam_host}%f"
+    _vaanam_ps1="${_vaanam_ps1}%B%F{12}\${_vaanam_folder}%f%b"
+    _vaanam_ps1="${_vaanam_ps1}%F{13}\${_vaanam_branch}%f"
+    _vaanam_ps1="${_vaanam_ps1}%F{11}\${_vaanam_dirty}%f"
+    _vaanam_ps1="${_vaanam_ps1}\${_vaanam_sign_color}\${_vaanam_sign}%f "
+    PROMPT="$_vaanam_ps1"
+fi
 "#;
 
 // ---------------------------------------------------------------------------
@@ -452,7 +749,7 @@ mod tests {
     #[test]
     fn prepare_bash_login() {
         let argv = vec!["/bin/bash".to_string(), "-l".to_string()];
-        let plan = prepare(&argv, "/tmp/vaanam", None).unwrap();
+        let plan = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
         assert_eq!(plan.argv[0], "/bin/bash");
         assert_eq!(plan.argv[1], "--rcfile");
         assert!(plan.argv[2].ends_with("/vaanam.bash"));
@@ -463,7 +760,7 @@ mod tests {
     #[test]
     fn prepare_bash_dash_argv0_is_login() {
         let argv = vec!["-bash".to_string()];
-        let plan = prepare(&argv, "/tmp/vaanam", None).unwrap();
+        let plan = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
         assert_eq!(plan.argv[0], "bash");
         assert_eq!(plan.argv[1], "--rcfile");
         assert!(plan.env.iter().any(|(k, v)| k == "VAANAM_LOGIN" && v == "1"));
@@ -472,21 +769,21 @@ mod tests {
     #[test]
     fn prepare_zsh_dash_argv0_is_login() {
         let argv = vec!["-zsh".to_string()];
-        let plan = prepare(&argv, "/tmp/vaanam", None).unwrap();
+        let plan = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
         assert_eq!(plan.argv[0], "zsh");
-        assert!(plan.env.iter().any(|(k, v)| k == "ZDOTDIR"));
+        assert!(plan.env.iter().any(|(k, _)| k == "ZDOTDIR"));
     }
 
     #[test]
     fn prepare_bash_extra_arg_none() {
         let argv = vec!["/bin/bash".to_string(), "-c".to_string(), "echo".to_string()];
-        assert!(prepare(&argv, "/tmp/vaanam", None).is_none());
+        assert!(prepare(&argv, "/tmp/vaanam", None, "own").is_none());
     }
 
     #[test]
     fn prepare_zsh_with_zdotdir() {
         let argv = vec!["/bin/zsh".to_string(), "-l".to_string()];
-        let plan = prepare(&argv, "/tmp/vaanam", Some("/home/user/.config/zsh")).unwrap();
+        let plan = prepare(&argv, "/tmp/vaanam", Some("/home/user/.config/zsh"), "own").unwrap();
         assert_eq!(plan.argv, argv);
         assert!(plan.env.iter().any(|(k, v)| k == "ZDOTDIR" && v == "/tmp/vaanam/zsh"));
         assert!(plan.env.iter().any(|(k, v)| k == "VAANAM_ZDOTDIR" && v == "/home/user/.config/zsh"));
@@ -496,8 +793,17 @@ mod tests {
     #[test]
     fn prepare_dir_with_space() {
         let argv = vec!["/bin/bash".to_string()];
-        let plan = prepare(&argv, "/tmp/Application Support/vaanam", None).unwrap();
+        let plan = prepare(&argv, "/tmp/Application Support/vaanam", None, "own").unwrap();
         assert!(plan.argv[2].contains("Application Support"));
+    }
+
+    #[test]
+    fn prepare_prompt_vaanam_sets_env() {
+        let argv = vec!["/bin/bash".to_string()];
+        let plan = prepare(&argv, "/tmp/vaanam", None, "vaanam").unwrap();
+        assert!(plan.env.iter().any(|(k, v)| k == "VAANAM_PROMPT" && v == "vaanam"));
+        let plan2 = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
+        assert!(!plan2.env.iter().any(|(k, _)| k == "VAANAM_PROMPT"));
     }
 
     #[test]
@@ -505,7 +811,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("vaanam_test_{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let argv = vec!["/bin/bash".to_string()];
-        let plan = prepare(&argv, dir.to_str().unwrap(), None).unwrap();
+        let plan = prepare(&argv, dir.to_str().unwrap(), None, "own").unwrap();
         install(&plan).unwrap();
         let path = &plan.files[0].0;
         let meta = fs::metadata(path).unwrap();
@@ -639,5 +945,212 @@ mod tests {
         let rest = &ZSH_SCRIPT[start + marker.len()..];
         let first = rest.lines().next().unwrap_or("");
         assert_eq!(first.trim(), "local e=$?", "first line was {:?}", first);
+    }
+
+    #[test]
+    fn real_bash_prompt_vaanam() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vaanam_prompt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let proj = home.join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let rc = dir.join("vaanam.bash");
+        fs::write(&rc, BASH_SCRIPT).unwrap();
+        fs::write(home.join(".bashrc"), "PS1='P> '\n").unwrap();
+        let hist = home.join(".bash_history");
+        fs::write(&hist, "").unwrap();
+        let mut child = Command::new("/bin/bash")
+            .arg("--rcfile")
+            .arg(&rc)
+            .arg("-i")
+            .env("HOME", &home)
+            .env("HISTFILE", &hist)
+            .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("VAANAM_PROMPT", "vaanam")
+            .current_dir(&proj)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"echo one\nexit\n").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("~/proj"), "prompt folder missing: {}", stdout);
+        assert!(stdout.contains("vte.ext.vaanam.post=1|0|"), "missing post: {}", stdout);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_bash_prompt_branch_safe() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vaanam_branch_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let repo = home.join("repo");
+        fs::create_dir_all(repo.join(".git")).unwrap();
+        fs::write(repo.join(".git/HEAD"), "ref: refs/heads/a$(touch pwned)b\n").unwrap();
+        let rc = dir.join("vaanam.bash");
+        fs::write(&rc, BASH_SCRIPT).unwrap();
+        fs::write(home.join(".bashrc"), "PS1='P> '\n").unwrap();
+        let hist = home.join(".bash_history");
+        fs::write(&hist, "").unwrap();
+        let mut child = Command::new("/bin/bash")
+            .arg("--rcfile")
+            .arg(&rc)
+            .arg("-i")
+            .env("HOME", &home)
+            .env("HISTFILE", &hist)
+            .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("VAANAM_PROMPT", "vaanam")
+            .current_dir(&repo)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"exit\n").unwrap();
+        }
+        let _out = child.wait_with_output().unwrap();
+        assert!(!repo.join("pwned").exists(), "branch name executed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_bash_prompt_exit_colour() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vaanam_exit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let rc = dir.join("vaanam.bash");
+        fs::write(&rc, BASH_SCRIPT).unwrap();
+        fs::write(home.join(".bashrc"), "PS1='P> '\n").unwrap();
+        let hist = home.join(".bash_history");
+        fs::write(&hist, "").unwrap();
+        let mut child = Command::new("/bin/bash")
+            .arg("--rcfile")
+            .arg(&rc)
+            .arg("-i")
+            .env("HOME", &home)
+            .env("HISTFILE", &hist)
+            .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("VAANAM_PROMPT", "vaanam")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"false\nexit\n").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        // a shell without a terminal prints its prompt on stderr
+        let shown = String::from_utf8_lossy(&out.stderr);
+        assert!(shown.contains("\u{1b}[38;5;10m \u{276f}"), "sign after success: {}", shown);
+        assert!(shown.contains("\u{1b}[38;5;9m \u{276f}"), "sign after a failure: {}", shown);
+        assert!(!shown.contains("\\["), "raw colour code: {}", shown);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_bash_prompt_old_path() {
+        if !Path::new("/bin/bash").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vaanam_prompt_old_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let rc = dir.join("vaanam.bash");
+        fs::write(&rc, BASH_SCRIPT).unwrap();
+        fs::write(home.join(".bashrc"), "PS1='P> '\n").unwrap();
+        let hist = home.join(".bash_history");
+        fs::write(&hist, "").unwrap();
+        let mut child = Command::new("/bin/bash")
+            .arg("--rcfile")
+            .arg(&rc)
+            .arg("-i")
+            .env("HOME", &home)
+            .env("HISTFILE", &hist)
+            .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("VAANAM_PROMPT", "vaanam")
+            .env("_vaanam_force_old", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"echo one\nexit\n").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("vte.ext.vaanam.post=1|0|"), "missing post: {}", stdout);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn real_zsh_prompt_vaanam() {
+        if !Path::new("/bin/zsh").exists() {
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("vaanam_zsh_prompt_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let home = dir.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let proj = home.join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let zdot = dir.join("zsh");
+        fs::create_dir_all(&zdot).unwrap();
+        fs::write(zdot.join(".zshenv"), ZSHENV_SCRIPT).unwrap();
+        fs::write(zdot.join("vaanam.zsh"), ZSH_SCRIPT).unwrap();
+        let mut child = Command::new("/bin/zsh")
+            .arg("-i")
+            .env("HOME", &home)
+            .env("ZDOTDIR", &zdot)
+            .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("VAANAM_PROMPT", "vaanam")
+            .current_dir(&proj)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            let stdin = child.stdin.as_mut().unwrap();
+            stdin.write_all(b"echo one\nexit\n").unwrap();
+        }
+        let out = child.wait_with_output().unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("~/proj"), "zsh prompt folder missing: {}", stdout);
+        assert!(stdout.contains("vte.ext.vaanam.post=1|0|"), "zsh missing post: {}", stdout);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

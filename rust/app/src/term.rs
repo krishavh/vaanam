@@ -74,6 +74,7 @@ pub struct Term {
     log: Rc<RefCell<cmdlog::Log>>,
     shell_cbs: Rc<RefCell<Vec<Box<dyn Fn(&ShellEv)>>>>,
     shell_integration: bool,
+    prompt: String,
     typed_at_enter: Rc<RefCell<Option<String>>>,
     badges: Rc<Badges>,
     badges_enabled: Cell<bool>,
@@ -1131,6 +1132,7 @@ impl Term {
             log,
             shell_cbs,
             shell_integration: cfg.shell_integration,
+            prompt: cfg.prompt.clone(),
             typed_at_enter,
             badges,
             badges_enabled: Cell::new(cfg.badges),
@@ -1326,7 +1328,8 @@ impl Term {
         {
             let dir = shell_dir();
             let zdotdir = std::env::var("ZDOTDIR").ok();
-            if let Some(mut plan) = shellint::prepare(&argv, &dir, zdotdir.as_deref()) {
+            let prompt_mode = self.prompt.as_str();
+            if let Some(mut plan) = shellint::prepare(&argv, &dir, zdotdir.as_deref(), prompt_mode) {
                 if std::env::var("VAANAM_TEST_BAD_HOOKS").ok().as_deref() == Some("1") {
                     let bad = format!("{}/vaanam_bad_hook.sh", dir);
                     plan.files.push((bad.clone(), "exit 3\n".to_string()));

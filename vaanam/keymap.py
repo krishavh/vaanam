@@ -98,6 +98,8 @@ SHORTCUTS = (
              "Ctrl+0", "Cmd+0 or Ctrl+0", ""),
     Shortcut("next-sky", "Look", "Next sky",
              "Ctrl+Shift+Y", "", ""),
+    Shortcut("kolam", "Look", "Kolam mode: living kolams",
+             "Ctrl+Alt+K", "Cmd+Shift+K", "Press again to go back to your sky."),
     Shortcut("starmap", "Look", "Star map: the day in commands",
              "Ctrl+Shift+L", "Cmd+Shift+S", ""),
     Shortcut("toggle-hud", "Look", "Show or hide the side panel",

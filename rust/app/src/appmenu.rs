@@ -53,6 +53,7 @@ const MENUS: &[(&str, &[&str])] = &[
             "cmd-prev",
             "cmd-next",
             "starmap",
+            "kolam",
         ],
     ),
     ("AI", &["ask-ai", "explain", "voice", "", "broadcast"]),
@@ -382,7 +383,8 @@ mod tests {
                 "",
                 "cmd-prev",
                 "cmd-next",
-                "starmap"
+                "starmap",
+                "kolam"
             ]
         );
     }
@@ -428,6 +430,6 @@ mod tests {
         let edit = menu.item_link(1, "submenu").unwrap();
         assert_eq!(edit.n_items(), 5);
         let go = menu.item_link(3, "submenu").unwrap();
-        assert_eq!(go.n_items(), 9);
+        assert_eq!(go.n_items(), 10);
     }
 }

@@ -13,7 +13,7 @@ p=0; f=0
 chk(){ if echo "$2" | grep -q -- "$3"; then p=$((p+1)); else f=$((f+1)); echo "FAIL $1: wanted '$3'; last lines: $(echo "$2" | tail -2 | cut -c1-220)"; fi; }
 # nochk NAME OUTPUT PATTERN: passes when the pattern is NOT in the output.
 nochk(){ if echo "$2" | grep -q -- "$3"; then f=$((f+1)); echo "FAIL $1: not wanted '$3': $(echo "$2" | grep -m1 -- "$3" | cut -c1-220)"; else p=$((p+1)); fi; }
-o=$(R "$B" --self-test); chk selftest "$o" "SELFTEST 9/9"; chk keys-table "$o" "KEYS table OK"; chk nl-table "$o" "NL OK"
+o=$(R "$B" --self-test); chk selftest "$o" "SELFTEST \([0-9][0-9]*\)/\1$"; chk keys-table "$o" "KEYS table OK"; chk nl-table "$o" "NL OK"
 o=$(R "$B" --theme aurora --script "wait:1500;ghost;keys:echo vaa;wait:400;ghost;press:Tab;wait:400;ghost;quit")
 chk ghost "$o" "typed=echo vaa suffix=nam-ghost-ok why=ok cap=ok"; chk ghost-tab "$o" "typed=echo vaanam-ghost-ok"
 o=$(R "$B" --theme aurora --exec "sleep 1.5; exec bash" --script "wait:300;keys:ec;wait:2500;ghost;keys:ho vaa;wait:500;ghost;quit")
@@ -85,7 +85,7 @@ o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;pa
 chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> ghost-word"
 # top bar, risk gate, command-line doors (2026-12-20)
 o=$(R "$B" --theme aurora --script "wait:1200;topbar?;act:next-sky;wait:300;topbar?;act:zen;wait:300;topbar?;act:zen;wait:300;topbar?;state;quit")
-chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=ssh,voice,palette,starmap,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
+chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=kolam,ssh,voice,palette,starmap,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
 # `git reset --hard` outside a repository is harmless if the gate ever fails. The `touch` after `||` shows whether the line ran (no `;` in a script step).
 o=$(R "$B" --theme aurora --script "wait:1500;keys:git reset --hard || touch risk-ran.txt;wait:500;press:Enter;wait:600;risk?;toast?;quit")
 chk risk-hold "$o" "RISK held=1 last=git-destroy"; chk risk-toast "$o" "ENTER AGAIN TO RUN"

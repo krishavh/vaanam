@@ -11,7 +11,7 @@ from . import platform as _platform
 WHISPER_MODEL = os.path.expanduser("~/.local/share/vaanam/models/ggml-base.en.bin")
 
 DEFAULTS = {
-    "theme": "sky",
+    "theme": "ursid",
     "font": "Ubuntu Mono 13",
     "font_scale": 1.0,
     "fps": 30,

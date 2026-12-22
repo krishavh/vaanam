@@ -898,6 +898,7 @@ mod tests {
 
     fn themes() -> Vec<String> {
         vec![
+            "ursid".to_string(),
             "aurora".to_string(),
             "nebula".to_string(),
             "horizon".to_string(),
@@ -905,6 +906,9 @@ mod tests {
             "ember".to_string(),
             "void".to_string(),
             "mecha".to_string(),
+            "singularity".to_string(),
+            "monsoon".to_string(),
+            "kolam".to_string(),
         ]
     }
 

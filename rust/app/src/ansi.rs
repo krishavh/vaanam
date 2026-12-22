@@ -84,6 +84,8 @@ pub fn strip(text: &str) -> String {
                     if chars.peek() == Some(&'\\') {
                         chars.next();
                         state = State::Normal;
+                    } else {
+                        state = State::Escape;
                     }
                 }
                 _ => {}
@@ -595,6 +597,11 @@ mod tests {
     #[test]
     fn test_strip_osc_st() {
         assert_eq!(strip("\x1b]0;title\x1b\\text"), "text");
+    }
+
+    #[test]
+    fn test_strip_osc_esc_starts_new_sequence() {
+        assert_eq!(strip("\x1b]0;title\x1b[0mhello"), "hello");
     }
 
     #[test]

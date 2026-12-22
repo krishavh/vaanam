@@ -58,6 +58,25 @@ void main() {
     vec2 suv = (uv - 0.5) * 0.972 + 0.5 + u_parallax;
     vec3 sceneCol = texture(u_scene, clamp(suv + uvOffset, vec2(0.0), vec2(1.0))).rgb;
 
+    // Reading light: press down the bright parts of the scene behind text.
+    if (u_veil.x > 0.0) {
+        vec4 vr = u_veil_rect;
+        vec2 d = max(vec2(vr.x - uv.x, vr.y - uv.y), vec2(uv.x - vr.z, uv.y - vr.w));
+        float outside = max(d.x, d.y);
+        float soft = max(u_veil.y, 1e-4);
+        float cov = 1.0 - smoothstep(0.0, soft, outside);
+        float veil = cov * u_veil.x;
+        if (veil > 0.0) {
+            vec3 c = sceneCol;
+            float lum = dot(c, vec3(0.299, 0.587, 0.114));
+            float target = lum / (1.0 + 4.5 * veil * lum);
+            c *= target / max(lum, 1e-4);
+            c *= 1.0 - 0.20 * veil;
+            c = mix(c, vec3(dot(c, vec3(0.333))), 0.0 * veil);
+            sceneCol = c;
+        }
+    }
+
     // Meteors.
     for (int i = 0; i < 3; i++) {
         vec4 m = u_meteors[i];
@@ -142,6 +161,52 @@ void main() {
         }
     }
 
+    // Fireball (big meteor).
+    if (u_fireball.x >= 0.0 && u_fireball.y > 0.0) {
+        float age = u_fireball.x;
+        float strength = u_fireball.y;
+        float seed = u_fireball.z;
+        float T = u_fireball.w;
+        float t = clamp(age / T, 0.0, 1.0);
+        float ang = mix(-24.0, -46.0, seed) * 3.14159265 / 180.0;
+        vec2 dir = vec2(cos(ang), sin(ang));
+        vec2 start = vec2(0.30 + 0.25 * seed, 0.90);
+        vec2 A = start + dir * 0.09;
+        float way = 0.55;
+        vec2 H = A + dir * way * (t * (0.75 + 0.25 * t));
+        float tailLen = min(way * t, 0.40);
+        vec2 tail = H - dir * tailLen;
+        vec2 pa = pA - tail;
+        vec2 ba = H - tail;
+        float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        float d = length(pa - ba * h);
+        float core = exp(-pow(d / 0.0016, 2.0));
+        float mantle = exp(-d / 0.0045) * 0.9;
+        float rise = pow(h, 1.6);
+        vec3 fcol = vec3(0.80, 0.95, 1.0) * core + vec3(0.10, 0.45, 1.0) * mantle;
+        fcol *= rise * strength;
+        float r = length(pA - H);
+        float hcore = exp(-pow(r / 0.0045, 2.0)) * 1.6;
+        float hglow = exp(-r / 0.022) * 0.9;
+        fcol += vec3(0.80, 0.95, 1.0) * hcore * strength;
+        fcol += vec3(0.25, 0.85, 1.0) * hglow * strength;
+        float F = smoothstep(0.55 * T, T, age) * exp(-max(age - T, 0.0) * 1.7) * strength;
+        if (age < 0.25 * T) F = 0.25 * t * strength;
+        if (age >= T && age <= T + 0.25) {
+            float ray = exp(-abs(pA.x - H.x) / 0.002) * exp(-abs(pA.y - H.y) / 0.085);
+            ray += exp(-abs(pA.y - H.y) / 0.002) * exp(-abs(pA.x - H.x) / 0.05);
+            fcol += vec3(0.80, 0.95, 1.0) * ray * F * 0.8;
+        }
+        fcol += vec3(0.10, 0.45, 1.0) * (0.30 * F * exp(-r / 0.18));
+        if (age > T) {
+            float train = 0.30 * exp(-(age - T) * 0.6);
+            float td = length(pa - ba * h);
+            fcol += vec3(0.10, 0.85, 0.80) * exp(-td / 0.008) * train * h;
+        }
+        fcol = mix(fcol, fcol * u_accent * 1.5, 0.25);
+        sceneCol += fcol;
+    }
+
     // Frosted glass rectangles.
     float maxCov = 0.0;
     float bestDark = 0.0;
@@ -210,6 +275,35 @@ void main() {
         float intensity = 0.10 * u_cursor.z * (0.85 + 0.15 * u_energy);
         float glassAtten = mix(1.0, 0.6, maxCov);
         col += u_accent * (intensity * glow * glassAtten);
+    }
+
+    // Cursor trail: a short streak from the old place to the new one.
+    if (u_trail_s.x >= 0.0 && u_trail_s.y > 0.0) {
+        float age = u_trail_s.x;
+        float strength = u_trail_s.y;
+        float life = 0.34;
+        if (age <= life) {
+            float t = clamp(age / 0.26, 0.0, 1.0);
+            float e = 1.0 - pow(1.0 - t, 3.0);
+            vec2 from = vec2(u_trail.x * aspect, u_trail.y);
+            vec2 to = vec2(u_trail.z * aspect, u_trail.w);
+            vec2 tail = mix(from, to, e);
+            vec2 head = to;
+            vec2 pa = pA - tail;
+            vec2 ba = head - tail;
+            float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+            float dist = length(pa - ba * h);
+            float halfW = mix(0.0025, 0.0085, h);
+            float line = 1.0 - smoothstep(halfW * 0.35, halfW, dist);
+            float t2 = clamp(age / life, 0.0, 1.0);
+            float fade = (1.0 - t2) * (1.0 - t2);
+            vec3 tcol = mix(u_accent, vec3(1.0), 0.35);
+            float bright = mix(0.0, 0.55, h) * strength * fade;
+            col += tcol * (line * bright);
+            vec2 hd = pA - head;
+            float glow = exp(-dot(hd, hd) / (0.02 * 0.02));
+            col += tcol * (glow * 0.18 * strength * fade);
+        }
     }
 
     // Energy lift.

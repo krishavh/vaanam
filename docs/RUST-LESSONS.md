@@ -114,3 +114,4 @@ window. Give this file as context to a model that writes the code
 42. **`gtk4::Entry` handles Return itself.** A key controller in the bubble phase on the entry never
     sees it. Use `PropagationPhase::Capture` on the entry, plus `connect_activate`. The one bar, the
     ssh picker and the key list had this bug; every scripted check of them passed.
+43. `main.rs` is split: `script.rs` (script steps), `reload.rs` (config_diff, reload_config), `sessionglue.rs`, `focusglue.rs`, `voiceglue.rs`, `cli.rs`, `window_tests.rs`. They start with `use super::*;` and their functions are `pub(crate)`. New window code goes into its own file in the same way, not into main.rs.

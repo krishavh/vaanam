@@ -305,7 +305,18 @@ EOF
 
 do_rust() {
     local dry="${1:-0}"
-    check_requirements
+    # The Rust window needs GTK 4 and VTE only, not Python or GTK 3.
+    if [ -x "$RUST_BIN_SRC" ]; then
+        local lost
+        lost="$(ldd "$RUST_BIN_SRC" 2>/dev/null | awk '/not found/ {print $1}' | sort -u | tr '\n' ' ')"
+        if [ -n "$lost" ]; then
+            echo "missing libraries: $lost" >&2
+            echo "  Debian/Ubuntu: sudo apt install libgtk-4-1 libvte-2.91-gtk4-0" >&2
+            echo "  Fedora:        sudo dnf install gtk4 vte291-gtk4" >&2
+            echo "  Arch:          sudo pacman -S gtk4 vte4" >&2
+            exit 1
+        fi
+    fi
     install_rust "$dry"
 }
 

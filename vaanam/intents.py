@@ -398,7 +398,8 @@ def parse(text, clusters, hosts, themes):
 if __name__ == "__main__":
     _clusters = ["nova1", "nova2", "tinypi"]
     _hosts = ["nas", "router"]
-    _themes = ["aurora", "nebula", "horizon", "abyss", "ember", "void", "mecha"]
+    _themes = ["ursid", "aurora", "nebula", "horizon", "abyss", "ember", "void",
+               "mecha", "singularity", "monsoon", "kolam"]
     _cases = [
         "Connect to Nova Two.",
         "ping nova one",

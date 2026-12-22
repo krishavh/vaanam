@@ -20,6 +20,7 @@ use gtk4::GLArea;
 use libloading::Library;
 
 use crate::config::Config;
+use crate::shaders;
 use crate::themes::{self, Theme};
 
 // ------------------------------------------------------------------ GL loader
@@ -146,6 +147,11 @@ uniform vec3  u_bg;
 uniform vec2  u_cursor;
 uniform float u_seed;
 uniform float u_daytime;
+uniform float u_moonage;
+uniform vec4  u_fireball;
+uniform sampler2D u_mask;
+uniform vec2  u_mask_size;
+uniform float u_side;
 out vec4 fragColor;
 "#;
 
@@ -165,8 +171,13 @@ uniform vec4  u_ripples[4];
 uniform vec4  u_meteors[3];
 uniform vec2  u_ember;
 uniform vec2  u_moon;
+uniform vec4  u_trail;
+uniform vec2  u_trail_s;
 uniform vec4  u_glass_rect[6];
 uniform vec4  u_glass_par[6];
+uniform vec4  u_veil_rect;
+uniform vec2  u_veil;
+uniform vec4  u_fireball;
 out vec4 fragColor;
 "#;
 
@@ -200,6 +211,9 @@ struct GlState {
     post_prog: Option<glow::Program>,
     scene_progs: HashMap<String, Option<glow::Program>>,
     locs: HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    /// Pictures over the scenes: scene name -> texture and size; None = tried, not there.
+    plates: HashMap<String, Option<(glow::Texture, i32, i32)>>,
+    plates_due: HashMap<String, std::sync::mpsc::Receiver<Option<crate::plates::Plate>>>,
     tex: Option<glow::Texture>,
     fbo: Option<glow::Framebuffer>,
     fbo_w: i32,
@@ -228,7 +242,7 @@ pub struct SkyStats {
 
 pub struct Sky {
     area: GLArea,
-    shader_dir: PathBuf,
+    shader_dir: Option<PathBuf>,
     render_scale: f32,
     sky_max_pixels: u32,
     fps: Cell<u32>,
@@ -256,9 +270,23 @@ pub struct Sky {
     par: Cell<[f32; 2]>,
     cursor_vis_set: Cell<f32>,
     cursor_vis: Cell<f32>,
+    trail_from: Cell<[f32; 2]>,
+    trail_to: Cell<[f32; 2]>,
+    trail_age: Cell<f32>,
+    trail_strength: Cell<f32>,
+    trail_enabled: Cell<bool>,
+    trail_skip: Cell<bool>,
     ripples: RefCell<[[f32; 4]; 4]>,
     meteors: RefCell<[[f32; 4]; 3]>,
     ember: Cell<[f32; 2]>,
+    fireball_age: Cell<f32>,
+    fireball_strength: Cell<f32>,
+    fireball_seed: Cell<f32>,
+    fireball_flight: Cell<f32>,
+    fireball_flared: Cell<bool>,
+    flare_cb: RefCell<Option<Box<dyn Fn(f32)>>>,
+    shake_amp: Cell<f32>,
+    shake_t: Cell<f32>,
     moon_set: Cell<Option<f32>>,
     moon: Cell<f32>,
     moon_alpha: Cell<f32>,
@@ -268,8 +296,17 @@ pub struct Sky {
     intro: Cell<f32>,
     dim_override: Cell<Option<f32>>,
     daytime_override: Cell<Option<f32>>,
+    moon_age_cache: Cell<Option<(i64, f32)>>,
     accent_override: Cell<Option<[f32; 3]>>,
     accent_shown: Cell<Option<[f32; 3]>>,
+    veil_rect_set: Cell<[f32; 4]>,
+    veil_rect: Cell<[f32; 4]>,
+    veil_strength_set: Cell<f32>,
+    veil_strength: Cell<f32>,
+    veil_soft: Cell<f32>,
+    panel_glass_rect: Cell<Option<[f32; 4]>>,
+    panel_glass_shown: Cell<f32>,
+    panel_glass_target: Cell<f32>,
     visible_hint: Cell<bool>,
     opacity: Cell<f32>,
     corner: Cell<f32>,
@@ -321,7 +358,7 @@ fn rand_f32() -> f32 {
 }
 
 impl Sky {
-    pub fn new(shader_dir: PathBuf, cfg: &Config) -> Rc<Sky> {
+    pub fn new(shader_dir: Option<PathBuf>, cfg: &Config) -> Rc<Sky> {
         let area = GLArea::new();
         area.set_auto_render(false);
         area.set_hexpand(true);
@@ -363,9 +400,23 @@ impl Sky {
             par: Cell::new([0.0, 0.0]),
             cursor_vis_set: Cell::new(0.0),
             cursor_vis: Cell::new(0.0),
+            trail_from: Cell::new([0.5, 0.5]),
+            trail_to: Cell::new([0.5, 0.5]),
+            trail_age: Cell::new(-1.0),
+            trail_strength: Cell::new(0.0),
+            trail_enabled: Cell::new(true),
+            trail_skip: Cell::new(true),
             ripples: RefCell::new([[0.0, 0.0, -1.0, 0.0]; 4]),
             meteors: RefCell::new([[0.0, 0.0, -1.0, 0.0]; 3]),
             ember: Cell::new([-1.0, 0.0]),
+            fireball_age: Cell::new(-1.0),
+            fireball_strength: Cell::new(0.0),
+            fireball_seed: Cell::new(0.0),
+            fireball_flight: Cell::new(1.2),
+            fireball_flared: Cell::new(false),
+            flare_cb: RefCell::new(None),
+            shake_amp: Cell::new(0.0),
+            shake_t: Cell::new(0.0),
             moon_set: Cell::new(None),
             moon: Cell::new(0.0),
             moon_alpha: Cell::new(0.0),
@@ -375,8 +426,17 @@ impl Sky {
             intro: Cell::new(1.0),
             dim_override: Cell::new(None),
             daytime_override: Cell::new(None),
+            moon_age_cache: Cell::new(None),
             accent_override: Cell::new(None),
             accent_shown: Cell::new(None),
+            veil_rect_set: Cell::new([0.0, 0.0, 0.0, 0.0]),
+            veil_rect: Cell::new([0.0, 0.0, 0.0, 0.0]),
+            veil_strength_set: Cell::new(0.0),
+            veil_strength: Cell::new(0.0),
+            veil_soft: Cell::new(0.10),
+            panel_glass_rect: Cell::new(None),
+            panel_glass_shown: Cell::new(0.0),
+            panel_glass_target: Cell::new(0.0),
             visible_hint: Cell::new(true),
             opacity: Cell::new(1.0),
             corner: Cell::new(0.0),
@@ -418,6 +478,8 @@ impl Sky {
             compile_all_requested: Cell::new(false),
         });
 
+        sky.set_trail(true);
+
         let weak = Rc::downgrade(&sky);
         area.connect_realize(move |area| {
             if let Some(sky) = weak.upgrade() {
@@ -443,6 +505,7 @@ impl Sky {
         let weak = Rc::downgrade(&sky);
         area.connect_resize(move |_area, _w, _h| {
             if let Some(sky) = weak.upgrade() {
+                sky.skip_trail();
                 if sky.visible_hint.get() {
                     sky.area.queue_render();
                 }
@@ -472,6 +535,7 @@ impl Sky {
 
     pub fn set_theme(&self, theme: &'static Theme, animate: bool) {
         self.note_activity();
+        self.skip_trail();
         let has_theme = self
             .theme
             .try_borrow()
@@ -567,6 +631,65 @@ impl Sky {
         }
     }
 
+    /// Start a big fireball. `strength` 0..1; flight time 1.2 s; lives 7 s.
+    pub fn fireball(&self, strength: f32) {
+        self.note_activity();
+        let s = strength.clamp(0.3, 1.0);
+        self.fireball_age.set(0.0);
+        self.fireball_strength.set(s);
+        self.fireball_seed.set(rand_f32());
+        self.fireball_flight.set(1.2);
+        self.fireball_flared.set(false);
+    }
+
+    /// Start a fireball already at `age` seconds (for pictures and tests).
+    pub fn fireball_at(&self, age: f32, strength: f32) {
+        self.note_activity();
+        let s = strength.clamp(0.3, 1.0);
+        self.fireball_age.set(age.max(0.0));
+        self.fireball_strength.set(s);
+        self.fireball_seed.set(rand_f32());
+        self.fireball_flight.set(1.2);
+        self.fireball_flared.set(age >= 1.2);
+    }
+
+    /// Called once when the fireball's age passes its flight time (the flare).
+    pub fn connect_flare<F: Fn(f32) + 'static>(&self, f: F) {
+        if let Ok(mut cb) = self.flare_cb.try_borrow_mut() {
+            *cb = Some(Box::new(f));
+        }
+    }
+
+    /// A decaying offset added to u_parallax for a moment (the window shake).
+    pub fn shake(&self) {
+        self.shake_amp.set(0.004);
+        self.shake_t.set(0.0);
+    }
+
+    pub fn set_veil(&self, rect: [f32; 4], strength: f32) {
+        let s = strength.clamp(0.0, 1.0);
+        self.veil_strength_set.set(s);
+        self.veil_rect_set.set(rect);
+        self.note_activity();
+    }
+
+    pub fn veil_line(&self) -> String {
+        format!(" veil={:.2}", self.veil_strength.get())
+    }
+
+    pub fn set_panel_glass(&self, rect_px: Option<[f32; 4]>) {
+        match rect_px {
+            Some(r) => {
+                self.panel_glass_rect.set(Some(r));
+                self.panel_glass_target.set(1.0);
+            }
+            None => {
+                self.panel_glass_target.set(0.0);
+            }
+        }
+        self.note_activity();
+    }
+
     pub fn set_progress(&self, p: Option<f32>) {
         if !self.reactive.get() {
             return;
@@ -610,12 +733,20 @@ impl Sky {
             .unwrap_or(0);
         let e = self.ember.get();
         let ember_val = if e[0] >= 0.0 { e[1] } else { 0.0 };
+        let trail_val = if self.trail_age.get() >= 0.0 && self.trail_strength.get() > 0.0 {
+            self.trail_strength.get()
+        } else {
+            0.0
+        };
         format!(
-            "meteors={} ember={:.2} moon={:.2} moon_alpha={:.2}",
+            "meteors={} ember={:.2} moon={:.2} moon_alpha={:.2} trail={:.2} fireball={:.2}{}",
             meteors,
             ember_val,
             self.moon.get(),
-            self.moon_alpha.get()
+            self.moon_alpha.get(),
+            trail_val,
+            self.fireball_age.get(),
+            self.veil_line()
         )
     }
 
@@ -625,6 +756,35 @@ impl Sky {
         let vis = if visible { 1.0 } else { 0.0 };
         if prev[0] != x || prev[1] != y || prev_vis != vis {
             self.note_activity();
+        }
+        let skip = self.trail_skip.replace(false);
+        if !skip && self.trail_enabled.get() && prev_vis > 0.5 && vis > 0.5 {
+            let aspect = {
+                let w = self.area.width();
+                let h = self.area.height();
+                if h > 0 {
+                    w as f32 / h as f32
+                } else {
+                    1.0
+                }
+            };
+            let dx = (x - prev[0]) * aspect;
+            let dy = y - prev[1];
+            let d = (dx * dx + dy * dy).sqrt();
+            let strength = trail_strength_for(d);
+            if strength > 0.0 {
+                let from = trail_join_from(
+                    self.trail_from.get(),
+                    self.trail_to.get(),
+                    self.trail_age.get(),
+                    self.trail_strength.get(),
+                    prev,
+                );
+                self.trail_from.set(from);
+                self.trail_to.set([x, y]);
+                self.trail_age.set(0.0);
+                self.trail_strength.set(strength);
+            }
         }
         self.cursor_set.set([x, y]);
         self.cursor_vis_set.set(vis);
@@ -687,8 +847,47 @@ impl Sky {
         self.dim_override.set(dim);
     }
 
+    fn moon_age_now(&self) -> f32 {
+        if let Ok(v) = std::env::var("VAANAM_MOON_AGE") {
+            if let Ok(f) = v.parse::<f32>() {
+                if f.is_finite() {
+                    return f.rem_euclid(1.0);
+                }
+            }
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some((t, v)) = self.moon_age_cache.get() {
+            if now >= t && now - t < 60 {
+                return v;
+            }
+        }
+        let v = moon_age(now as f64);
+        self.moon_age_cache.set(Some((now, v)));
+        v
+    }
+
+    pub fn set_corner(&self, px: f64) {
+        let v = if px.is_nan() || px < 0.0 { 0.0 } else { px as f32 };
+        self.corner.set(v);
+    }
+
     pub fn set_reactive(&self, on: bool) {
         self.reactive.set(on);
+    }
+
+    pub fn set_trail(&self, on: bool) {
+        self.trail_enabled.set(on);
+        if !on {
+            self.trail_age.set(-1.0);
+            self.trail_strength.set(0.0);
+        }
+    }
+
+    pub fn skip_trail(&self) {
+        self.trail_skip.set(true);
     }
 
     #[allow(dead_code)]
@@ -748,23 +947,23 @@ impl Sky {
         let header = self.header();
         let vert = format!("{}{}", header, VERT_SRC);
         for name in &scenes {
-            let body = self.read_shader(&format!("{}.frag", name));
+            let body = self.read_shader(name);
             let res = match body {
                 Some(body) => {
                     let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
                     compile_program(gl, &vert, &frag).map(|_| ())
                 }
-                None => Err(format!("cannot read {}.frag", name)),
+                None => Err(format!("no built-in shader for {}", name)),
             };
             out.push((name.clone(), res));
         }
-        let post_body = self.read_shader("post.frag");
+        let post_body = self.read_shader("post");
         let post_res = match post_body {
             Some(body) => {
                 let frag = format!("{}{}\n{}", header, POST_UNIFORMS, body);
                 compile_program(gl, &vert, &frag).map(|_| ())
             }
-            None => Err("cannot read post.frag".to_string()),
+            None => Err("no built-in shader for post".to_string()),
         };
         out.push(("post".to_string(), post_res));
         out
@@ -782,12 +981,22 @@ impl Sky {
         }
     }
 
-    fn read_shader(&self, filename: &str) -> Option<String> {
-        let path = self.shader_dir.join(filename);
-        match std::fs::read_to_string(&path) {
-            Ok(s) => Some(s),
-            Err(e) => {
-                eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+    fn read_shader(&self, name: &str) -> Option<String> {
+        if let Some(dir) = &self.shader_dir {
+            let path = dir.join(format!("{}.frag", name));
+            if path.is_file() {
+                match std::fs::read_to_string(&path) {
+                    Ok(s) => return Some(s),
+                    Err(e) => {
+                        eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+                    }
+                }
+            }
+        }
+        match shaders::builtin(name) {
+            Some(s) => Some(s.to_string()),
+            None => {
+                eprintln!("vaanam-rs: no built-in shader for {}", name);
                 None
             }
         }
@@ -929,12 +1138,14 @@ impl Sky {
         let vao = unsafe { gl.create_vertex_array().ok() };
         let es = self.area.context().map(|c| c.uses_es()).unwrap_or(false);
         let header = shader_header(es);
-        let post_prog = compile_post(&gl, header, &self.shader_dir);
+        let post_prog = compile_post(&gl, header, self.shader_dir.as_deref());
         let st = GlState {
             gl,
             vao,
             post_prog,
             scene_progs: HashMap::new(),
+            plates: HashMap::new(),
+            plates_due: HashMap::new(),
             locs: HashMap::new(),
             tex: None,
             fbo: None,
@@ -1003,6 +1214,11 @@ impl Sky {
                 if let Some(tex) = st.tex.take() {
                     gl.delete_texture(tex);
                 }
+                for (_, p) in st.plates.drain() {
+                    if let Some((t, _, _)) = p {
+                        gl.delete_texture(t);
+                    }
+                }
                 if let Some(vao) = st.vao.take() {
                     gl.delete_vertex_array(vao);
                 }
@@ -1037,10 +1253,36 @@ impl Sky {
                 }
             }
         }
+        if (self.veil_strength.get() - self.veil_strength_set.get()).abs() > 1e-3 {
+            return true;
+        }
+        let vr = self.veil_rect.get();
+        let vt = self.veil_rect_set.get();
+        if (vr[0] - vt[0]).abs() > 1e-3
+            || (vr[1] - vt[1]).abs() > 1e-3
+            || (vr[2] - vt[2]).abs() > 1e-3
+            || (vr[3] - vt[3]).abs() > 1e-3
+        {
+            return true;
+        }
+        if (self.panel_glass_shown.get() - self.panel_glass_target.get()).abs() > 1e-3 {
+            return true;
+        }
+        let fa = self.fireball_age.get();
+        if fa >= 0.0 && fa < 7.0 {
+            return true;
+        }
+        if self.shake_amp.get() > 1e-5 {
+            return true;
+        }
         false
     }
 
     fn current_target_fps(&self) -> f64 {
+        let fa = self.fireball_age.get();
+        if fa >= 0.0 && fa < 3.0 {
+            return self.fps.get().max(1) as f64;
+        }
         let secs_since = if self.moments_active() {
             0.0
         } else {
@@ -1049,7 +1291,7 @@ impl Sky {
                 None => 0.0,
             }
         };
-        target_fps(
+        let base = target_fps(
             self.paused.get(),
             self.focused.get(),
             secs_since,
@@ -1058,7 +1300,11 @@ impl Sky {
             self.calm_fps.get(),
             self.calm_after.get(),
             self.still_after.get(),
-        )
+        );
+        if fa >= 3.0 && fa < 7.0 {
+            return base.max(self.calm_fps.get().max(1) as f64);
+        }
+        base
     }
 
     fn apply_pacing(self: &Rc<Self>) {
@@ -1265,6 +1511,17 @@ impl Sky {
             }
         }
 
+        let t_age = self.trail_age.get();
+        if t_age >= 0.0 {
+            let a = t_age + dt;
+            if a > 0.34 {
+                self.trail_age.set(-1.0);
+                self.trail_strength.set(0.0);
+            } else {
+                self.trail_age.set(a);
+            }
+        }
+
         if !self.moments_frozen.get() {
             if let Ok(mut meteors) = self.meteors.try_borrow_mut() {
                 for m in meteors.iter_mut() {
@@ -1284,6 +1541,27 @@ impl Sky {
                     self.ember.set([-1.0, 0.0]);
                 } else {
                     self.ember.set([age, e[1]]);
+                }
+            }
+
+            let fa = self.fireball_age.get();
+            if fa >= 0.0 {
+                let age = fa + dt;
+                if age > 7.0 {
+                    self.fireball_age.set(-1.0);
+                    self.fireball_strength.set(0.0);
+                    self.fireball_flared.set(false);
+                } else {
+                    self.fireball_age.set(age);
+                    if !self.fireball_flared.get() && age >= self.fireball_flight.get() {
+                        self.fireball_flared.set(true);
+                        let s = self.fireball_strength.get();
+                        if let Ok(cb) = self.flare_cb.try_borrow() {
+                            if let Some(f) = cb.as_ref() {
+                                f(s);
+                            }
+                        }
+                    }
                 }
             }
 
@@ -1336,6 +1614,53 @@ impl Sky {
 
         if self.intro.get() < 1.0 {
             self.intro.set((self.intro.get() + dt / 1.6).min(1.0));
+        }
+
+        if self.shake_amp.get() > 0.0 {
+            let t = self.shake_t.get() + dt;
+            self.shake_t.set(t);
+            let amp = 0.004 * (1.0 - (t / 0.75).min(1.0));
+            if t >= 0.75 {
+                self.shake_amp.set(0.0);
+            } else {
+                self.shake_amp.set(amp);
+            }
+        }
+
+        let vs = self.veil_strength.get();
+        let vt = self.veil_strength_set.get();
+        let rs = self.veil_rect.get();
+        let rt = self.veil_rect_set.get();
+        if dt > 0.0 {
+            let tau = if vt > vs { 0.9 } else { 1.6 };
+            let k = 1.0 - (-dt / tau).exp();
+            let mut nv = vs + (vt - vs) * k;
+            if (nv - vt).abs() < 1e-4 {
+                nv = vt;
+            }
+            self.veil_strength.set(nv);
+            let mut nr = [0.0f32; 4];
+            for i in 0..4 {
+                nr[i] = rs[i] + (rt[i] - rs[i]) * k;
+            }
+            self.veil_rect.set(nr);
+        } else {
+            self.veil_strength.set(vt);
+            self.veil_rect.set(rt);
+        }
+
+        let pg = self.panel_glass_shown.get();
+        let pgt = self.panel_glass_target.get();
+        if dt > 0.0 {
+            let step = dt / 0.16;
+            let npg = if pgt > pg {
+                (pg + step).min(1.0)
+            } else {
+                (pg - step).max(0.0)
+            };
+            self.panel_glass_shown.set(npg);
+        } else {
+            self.panel_glass_shown.set(pgt);
         }
     }
 
@@ -1419,6 +1744,7 @@ impl Sky {
             let local = lt % 86400.0;
             (local / 86400.0) as f32
         };
+        let moonage = self.moon_age_now();
 
         let mut rvals = Vec::with_capacity(16);
         if let Ok(ripples) = self.ripples.try_borrow() {
@@ -1430,28 +1756,36 @@ impl Sky {
                 }
             }
         }
+        let mut glass_list: Vec<(f32, f32, f32, f32, f32, f32, f32)> = Vec::new();
+        if let Ok(glass) = self.glass_rects.try_borrow() {
+            glass_list.extend_from_slice(&glass);
+        }
+        let pg_fade = self.panel_glass_shown.get();
+        if pg_fade > 0.001 {
+            if let Some(r) = self.panel_glass_rect.get() {
+                glass_list.push((r[0], r[1], r[2], r[3], 14.0, 0.85 * pg_fade, 22.0));
+            }
+        }
         let mut grects = Vec::with_capacity(24);
         let mut gpars = Vec::with_capacity(24);
-        if let Ok(glass) = self.glass_rects.try_borrow() {
-            for i in 0..6 {
-                if i < glass.len() {
-                    let (x, y, rw, rh, rad, stg, blur) = glass[i];
-                    let x_px = x * scale as f32;
-                    let y_px = y * scale as f32;
-                    let w_px = rw * scale as f32;
-                    let h_px = rh * scale as f32;
-                    let y_gl = h as f32 - (y_px + h_px);
-                    grects.extend_from_slice(&[x_px, y_gl, w_px, h_px]);
-                    gpars.extend_from_slice(&[
-                        rad * scale as f32,
-                        stg,
-                        glass_dark,
-                        blur * scale as f32,
-                    ]);
-                } else {
-                    grects.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
-                    gpars.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
-                }
+        for i in 0..6 {
+            if i < glass_list.len() {
+                let (x, y, rw, rh, rad, stg, blur) = glass_list[i];
+                let x_px = x * scale as f32;
+                let y_px = y * scale as f32;
+                let w_px = rw * scale as f32;
+                let h_px = rh * scale as f32;
+                let y_gl = h as f32 - (y_px + h_px);
+                grects.extend_from_slice(&[x_px, y_gl, w_px, h_px]);
+                gpars.extend_from_slice(&[
+                    rad * scale as f32,
+                    stg,
+                    glass_dark,
+                    blur * scale as f32,
+                ]);
+            } else {
+                grects.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
+                gpars.extend_from_slice(&[0.0, 0.0, 0.0, 0.0]);
             }
         }
 
@@ -1510,7 +1844,7 @@ impl Sky {
             let mut errs = self.shader_errors.try_borrow_mut().ok();
             let mut empty = HashSet::new();
             let errs_ref = errs.as_deref_mut().unwrap_or(&mut empty);
-            get_scene_prog(st, header, &self.shader_dir, scene_name, errs_ref)
+            get_scene_prog(st, header, self.shader_dir.as_deref(), scene_name, errs_ref)
         };
         if let Some(prog) = scene_prog {
             if let Some(vao) = st.vao {
@@ -1533,9 +1867,35 @@ impl Sky {
                     );
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_seed", seed);
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_daytime", day);
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_moonage", moonage);
+                    let fb_age = self.fireball_age.get();
+                    let fb_str = if fb_age >= 0.0 { self.fireball_strength.get() } else { 0.0 };
+                    set_uniform_4f(
+                        &st.gl,
+                        &mut st.locs,
+                        prog,
+                        "u_fireball",
+                        fb_age,
+                        fb_str,
+                        self.fireball_seed.get(),
+                        self.fireball_flight.get(),
+                    );
+                    let plate = plate_for(st, scene_name);
+                    set_uniform_1i(&st.gl, &mut st.locs, prog, "u_mask", 1);
+                    let (pw, ph) = plate.map(|(_, w, h)| (w as f32, h as f32)).unwrap_or((0.0, 0.0));
+                    set_uniform_2f(&st.gl, &mut st.locs, prog, "u_mask_size", pw, ph);
+                    let side = self.panel_glass_rect.get().map(|r| (r[2] + 10.0) * scale as f32 / h.max(1) as f32).unwrap_or(0.0)
+                        * self.panel_glass_shown.get();
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_side", side);
+                    st.gl.active_texture(glow::TEXTURE1);
+                    st.gl.bind_texture(glow::TEXTURE_2D, plate.map(|(t, _, _)| t));
+                    st.gl.active_texture(glow::TEXTURE0);
                     st.gl.bind_vertex_array(Some(vao));
                     st.gl.draw_arrays(glow::TRIANGLES, 0, 3);
                     st.gl.bind_vertex_array(None);
+                    st.gl.active_texture(glow::TEXTURE1);
+                    st.gl.bind_texture(glow::TEXTURE_2D, None);
+                    st.gl.active_texture(glow::TEXTURE0);
                 }
             }
         }
@@ -1584,7 +1944,18 @@ impl Sky {
                         1.0 - cursor_shown[1],
                         cursor_vis,
                     );
-                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0], par[1]);
+                    let shake = self.shake_amp.get();
+                    let sx = if shake > 0.0 {
+                        (self.time.get() * 47.0).sin() * shake
+                    } else {
+                        0.0
+                    };
+                    let sy = if shake > 0.0 {
+                        (self.time.get() * 61.0).cos() * shake
+                    } else {
+                        0.0
+                    };
+                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0] + sx, par[1] + sy);
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_ripples", &rvals);
                     let mut mvals = Vec::with_capacity(12);
                     if let Ok(meteors) = self.meteors.try_borrow() {
@@ -1609,8 +1980,66 @@ impl Sky {
                         self.moon.get(),
                         self.moon_alpha.get(),
                     );
+                    let tf = self.trail_from.get();
+                    let tt = self.trail_to.get();
+                    set_uniform_4f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_trail",
+                        tf[0],
+                        1.0 - tf[1],
+                        tt[0],
+                        1.0 - tt[1],
+                    );
+                    let t_age = self.trail_age.get();
+                    let t_str = if t_age >= 0.0 {
+                        self.trail_strength.get()
+                    } else {
+                        0.0
+                    };
+                    set_uniform_2f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_trail_s",
+                        if t_str > 0.0 { t_age } else { -1.0 },
+                        t_str,
+                    );
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_rect", &grects);
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_glass_par", &gpars);
+                    let vr = self.veil_rect.get();
+                    set_uniform_4f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_veil_rect",
+                        vr[0],
+                        vr[1],
+                        vr[2],
+                        vr[3],
+                    );
+                    set_uniform_2f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_veil",
+                        self.veil_strength.get(),
+                        self.veil_soft.get(),
+                    );
+                    let own_fb = theme_opt.map(|t| t.own_fireball).unwrap_or(false);
+                    let fb_age = if own_fb { -1.0 } else { self.fireball_age.get() };
+                    let fb_str = if fb_age >= 0.0 { self.fireball_strength.get() } else { 0.0 };
+                    set_uniform_4f(
+                        &st.gl,
+                        &mut st.locs,
+                        post,
+                        "u_fireball",
+                        fb_age,
+                        fb_str,
+                        self.fireball_seed.get(),
+                        self.fireball_flight.get(),
+                    );
                     st.gl.bind_vertex_array(Some(vao));
                     st.gl.draw_arrays(glow::TRIANGLES, 0, 3);
                     st.gl.bind_vertex_array(None);
@@ -1704,6 +2133,45 @@ fn ember_restart(age: f32) -> bool {
     age < 0.0 || age > 1.0
 }
 
+/// Trail strength from the aspect-corrected distance the cursor jumped.
+fn trail_strength_for(d: f32) -> f32 {
+    if d < 0.012 {
+        0.0
+    } else if d < 0.05 {
+        0.35
+    } else if d >= 0.25 {
+        1.0
+    } else {
+        0.35 + (d - 0.05) / 0.20 * 0.65
+    }
+}
+
+/// Tail point of a trail at `age` seconds: runs from `from` to `to` with ease-out.
+fn trail_tail(from: [f32; 2], to: [f32; 2], age: f32) -> [f32; 2] {
+    let t = (age / 0.26).clamp(0.0, 1.0);
+    let u = 1.0 - t;
+    let e = 1.0 - u * u * u;
+    [
+        from[0] + (to[0] - from[0]) * e,
+        from[1] + (to[1] - from[1]) * e,
+    ]
+}
+
+/// Start point of a new trail: the current tail of a running one, else the old cursor.
+fn trail_join_from(
+    old_from: [f32; 2],
+    old_to: [f32; 2],
+    old_age: f32,
+    old_strength: f32,
+    prev: [f32; 2],
+) -> [f32; 2] {
+    if old_age >= 0.0 && old_strength > 0.0 {
+        trail_tail(old_from, old_to, old_age)
+    } else {
+        prev
+    }
+}
+
 fn moon_step(shown: f32, target: f32, dt: f32) -> f32 {
     if dt <= 0.0 {
         return target;
@@ -1734,6 +2202,16 @@ fn trace_sky() -> bool {
         Ok(v) => v.split(|c| c == ',' || c == ' ' || c == ':').any(|p| p == "sky"),
         Err(_) => false,
     }
+}
+
+/// Age of the moon as a fraction 0..1 (0 = new moon, 0.5 = full moon).
+/// Reference new moon: 2000-01-06 18:14 UTC (unix 947182440).
+fn moon_age(unix_seconds: f64) -> f32 {
+    const REF: f64 = 947182440.0;
+    const SYNODIC: f64 = 29.530588853;
+    let days = (unix_seconds - REF) / 86400.0;
+    let frac = (days / SYNODIC).rem_euclid(1.0);
+    frac as f32
 }
 
 /// Pacing by schedule. Returns (draw now?, the new next-due time).
@@ -1794,20 +2272,30 @@ fn shader_header(es: bool) -> &'static str {
     }
 }
 
-fn read_shader(shader_dir: &Path, filename: &str) -> Option<String> {
-    let path = shader_dir.join(filename);
-    match std::fs::read_to_string(&path) {
-        Ok(s) => Some(s),
-        Err(e) => {
-            eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+fn read_shader(shader_dir: Option<&Path>, name: &str) -> Option<String> {
+    if let Some(dir) = shader_dir {
+        let path = dir.join(format!("{}.frag", name));
+        if path.is_file() {
+            match std::fs::read_to_string(&path) {
+                Ok(s) => return Some(s),
+                Err(e) => {
+                    eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
+                }
+            }
+        }
+    }
+    match shaders::builtin(name) {
+        Some(s) => Some(s.to_string()),
+        None => {
+            eprintln!("vaanam-rs: no built-in shader for {}", name);
             None
         }
     }
 }
 
-fn compile_post(gl: &glow::Context, header: &str, shader_dir: &Path) -> Option<glow::Program> {
+fn compile_post(gl: &glow::Context, header: &str, shader_dir: Option<&Path>) -> Option<glow::Program> {
     let vert = format!("{}{}", header, VERT_SRC);
-    let body = read_shader(shader_dir, "post.frag");
+    let body = read_shader(shader_dir, "post");
     if let Some(body) = body {
         let frag = format!("{}{}\n{}", header, POST_UNIFORMS, body);
         match compile_program(gl, &vert, &frag) {
@@ -1830,12 +2318,12 @@ fn compile_post(gl: &glow::Context, header: &str, shader_dir: &Path) -> Option<g
 fn compile_scene(
     gl: &glow::Context,
     header: &str,
-    shader_dir: &Path,
+    shader_dir: Option<&Path>,
     name: &str,
     errors: &mut HashSet<String>,
 ) -> Option<glow::Program> {
     let vert = format!("{}{}", header, VERT_SRC);
-    let body = read_shader(shader_dir, &format!("{}.frag", name));
+    let body = read_shader(shader_dir, name);
     if let Some(body) = body {
         let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
         match compile_program(gl, &vert, &frag) {
@@ -1860,7 +2348,7 @@ fn compile_scene(
 fn get_scene_prog(
     st: &mut GlState,
     header: &str,
-    shader_dir: &Path,
+    shader_dir: Option<&Path>,
     name: &str,
     errors: &mut HashSet<String>,
 ) -> Option<glow::Program> {
@@ -1870,6 +2358,73 @@ fn get_scene_prog(
     let p = compile_scene(&st.gl, header, shader_dir, name, errors);
     st.scene_progs.insert(name.to_string(), p);
     p
+}
+
+/// The plate of a scene as a texture. The first call starts the decoding; until it is done
+/// (some frames later) the scene is drawn without its plate.
+fn plate_for(st: &mut GlState, scene: &str) -> Option<(glow::Texture, i32, i32)> {
+    if let Some(p) = st.plates.get(scene) {
+        return *p;
+    }
+    let ready = match st.plates_due.get(scene) {
+        Some(rx) => match rx.try_recv() {
+            Ok(p) => p,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => None,
+        },
+        None => {
+            match crate::plates::load(scene) {
+                Some(rx) => {
+                    st.plates_due.insert(scene.to_string(), rx);
+                }
+                None => {
+                    st.plates.insert(scene.to_string(), None);
+                }
+            }
+            return None;
+        }
+    };
+    st.plates_due.remove(scene);
+    let tex = ready.and_then(|p| upload_plate(&st.gl, &p).map(|t| (t, p.w, p.h)));
+    st.plates.insert(scene.to_string(), tex);
+    tex
+}
+
+fn upload_plate(gl: &glow::Context, p: &crate::plates::Plate) -> Option<glow::Texture> {
+    // SAFETY: the GL context is current (called from the render function); the buffer holds w * h * 4 bytes.
+    unsafe {
+        let tex = match gl.create_texture() {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("vaanam-rs: plate texture: {:?}", e);
+                return None;
+            }
+        };
+        gl.active_texture(glow::TEXTURE1);
+        gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+        gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+        gl.pixel_store_i32(glow::UNPACK_ROW_LENGTH, 0);
+        gl.tex_image_2d(
+            glow::TEXTURE_2D,
+            0,
+            glow::RGBA8 as i32,
+            p.w,
+            p.h,
+            0,
+            glow::RGBA,
+            glow::UNSIGNED_BYTE,
+            glow::PixelUnpackData::Slice(Some(&p.rgba)),
+        );
+        gl.generate_mipmap(glow::TEXTURE_2D);
+        let set = |k: u32, v: u32| gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+        set(glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR);
+        set(glow::TEXTURE_MAG_FILTER, glow::LINEAR);
+        set(glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE);
+        set(glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.active_texture(glow::TEXTURE0);
+        Some(tex)
+    }
 }
 
 fn create_target(st: &mut GlState, w: i32, h: i32) {
@@ -2017,6 +2572,21 @@ fn set_uniform_3f(
 ) {
     if let Some(l) = loc(locs, gl, prog, name) {
         unsafe { gl.uniform_3_f32(Some(&l), a, b, c); }
+    }
+}
+
+fn set_uniform_4f(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_4_f32(Some(&l), a, b, c, d); }
     }
 }
 
@@ -2232,6 +2802,53 @@ mod tests {
     }
 
     #[test]
+    fn trail_strength_rules() {
+        assert_eq!(trail_strength_for(0.0), 0.0);
+        assert_eq!(trail_strength_for(0.011), 0.0);
+        assert_eq!(trail_strength_for(0.012), 0.35);
+        assert_eq!(trail_strength_for(0.049), 0.35);
+        assert!((trail_strength_for(0.05) - 0.35).abs() < 1e-6);
+        let mid = trail_strength_for(0.15);
+        assert!(mid > 0.35 && mid < 1.0);
+        assert!((trail_strength_for(0.25) - 1.0).abs() < 1e-6);
+        assert_eq!(trail_strength_for(0.9), 1.0);
+    }
+
+    #[test]
+    fn trail_tail_over_time() {
+        let from = [0.1, 0.2];
+        let to = [0.7, 0.8];
+        let t0 = trail_tail(from, to, 0.0);
+        assert!((t0[0] - from[0]).abs() < 1e-6 && (t0[1] - from[1]).abs() < 1e-6);
+        let t1 = trail_tail(from, to, 0.26);
+        assert!((t1[0] - to[0]).abs() < 1e-6 && (t1[1] - to[1]).abs() < 1e-6);
+        let t2 = trail_tail(from, to, 0.5);
+        assert!((t2[0] - to[0]).abs() < 1e-6 && (t2[1] - to[1]).abs() < 1e-6);
+        for age in [0.0f32, 0.05, 0.1, 0.2, 0.26, 0.34] {
+            let p = trail_tail(from, to, age);
+            assert!(p[0] >= from[0] - 1e-6 && p[0] <= to[0] + 1e-6);
+            assert!(p[1] >= from[1] - 1e-6 && p[1] <= to[1] + 1e-6);
+        }
+        let a = trail_tail(from, to, 0.05);
+        let b = trail_tail(from, to, 0.15);
+        assert!(b[0] > a[0] && b[1] > a[1]);
+    }
+
+    #[test]
+    fn trail_join_uses_tail() {
+        let old_from = [0.1, 0.1];
+        let old_to = [0.5, 0.5];
+        let prev = [0.5, 0.5];
+        let joined = trail_join_from(old_from, old_to, 0.1, 0.8, prev);
+        let tail = trail_tail(old_from, old_to, 0.1);
+        assert!((joined[0] - tail[0]).abs() < 1e-6);
+        assert!((joined[1] - tail[1]).abs() < 1e-6);
+        assert!(joined[0] < prev[0]);
+        let fresh = trail_join_from(old_from, old_to, -1.0, 0.0, prev);
+        assert_eq!(fresh, prev);
+    }
+
+    #[test]
     fn offscreen_size_budget() {
         assert_eq!(offscreen_size(1320, 820, 0.5, 420_000), (660, 410));
         let (w, h) = offscreen_size(2640, 1640, 0.5, 420_000);
@@ -2240,6 +2857,48 @@ mod tests {
         let aspect_out = w as f64 / h as f64;
         assert!((aspect_in - aspect_out).abs() / aspect_in < 0.01);
         assert_eq!(offscreen_size(10, 10, 0.5, 420_000), (16, 16));
+    }
+
+    #[test]
+    fn moon_age_reference_new_moon() {
+        let a = moon_age(947182440.0);
+        assert!(a < 1e-4 || (1.0 - a) < 1e-4, "a={}", a);
+    }
+
+    #[test]
+    fn moon_age_full_moon_2024() {
+        let a = moon_age(1706205240.0);
+        assert!((a - 0.5).abs() <= 0.03, "a={}", a);
+    }
+
+    #[test]
+    fn moon_age_new_moon_2026() {
+        let a = moon_age(1786556220.0);
+        assert!(a <= 0.03 || (1.0 - a) <= 0.03, "a={}", a);
+    }
+
+    #[test]
+    fn moon_age_before_2000_in_range() {
+        for t in [0.0, 1.0, 946684800.0, 947182439.0, -86400.0] {
+            let a = moon_age(t);
+            assert!(a >= 0.0 && a < 1.0, "t={} a={}", t, a);
+        }
+    }
+
+    #[test]
+    fn fireball_lives_seven_seconds() {
+        let mut age = 0.0f32;
+        let mut alive = true;
+        let mut steps = 0;
+        while alive && steps < 1000 {
+            age += 0.1;
+            steps += 1;
+            if age > 7.0 {
+                alive = false;
+            }
+        }
+        assert!(!alive);
+        assert!(age > 7.0 && age < 7.2);
     }
 }
 

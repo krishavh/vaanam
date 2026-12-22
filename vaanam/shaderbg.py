@@ -35,6 +35,11 @@ uniform vec3  u_bg;        // deep background color
 uniform vec2  u_cursor;    // text cursor, normalized, origin BOTTOM-left (GL convention)
 uniform float u_seed;      // random per program start
 uniform float u_daytime;   // local time of day as a fraction 0..1 (0 = midnight, 0.5 = noon)
+uniform float u_moonage;   // age of the moon 0..1 (0 = new moon, 0.5 = full moon)
+uniform sampler2D u_mask;   // picture over the scene (Rust window only)
+uniform vec2 u_mask_size;    // its size, 0,0 = none
+uniform float u_side;        // width of the side panel in picture heights (Rust window only)
+uniform vec4  u_fireball;  // x = age s (negative = none), y = strength, z = seed, w = flight time
 out vec4 fragColor;
 """
 
@@ -55,8 +60,13 @@ uniform vec4  u_ripples[4];// xy normalized origin BOTTOM-left, z = age seconds 
 uniform vec4  u_meteors[3];  // xy start (bottom-left origin), z = age s (negative = unused), w = strength
 uniform vec2  u_ember;       // x = age s (negative = unused), y = strength
 uniform vec2  u_moon;        // x = progress 0..1, y = alpha 0..1
+uniform vec4  u_trail;       // xy = old cursor, zw = new cursor, normalized, origin BOTTOM-left
+uniform vec2  u_trail_s;     // x = age seconds (negative = none), y = strength 0..1
 uniform vec4  u_glass_rect[6];   // x, y, w, h in px, origin BOTTOM-left (y = bottom edge)
 uniform vec4  u_glass_par[6];    // x = corner radius px, y = strength 0..1 (0 = unused), z = glass darkness 0..1, w = blur radius px
+uniform vec4  u_veil_rect;       // x0, y0, x1, y1 normalized, origin BOTTOM-left
+uniform vec2  u_veil;            // x = strength 0..1, y = edge softness (normalized height units)
+uniform vec4  u_fireball;        // x = age s (negative = none), y = strength, z = seed, w = flight time
 out vec4 fragColor;
 """
 
@@ -85,6 +95,25 @@ _NEUTRAL = {
     "dim": 0.45,
     "glass": 0.55,
 }
+
+_MOON_REF = 947182440.0
+_MOON_SYNODIC = 29.530588853
+
+
+def moon_age(unix_seconds=None):
+    """Age of the moon as a fraction 0..1 (0 = new moon, 0.5 = full moon)."""
+    env = os.environ.get("VAANAM_MOON_AGE")
+    if env:
+        try:
+            v = float(env)
+            if math.isfinite(v):
+                return v % 1.0
+        except (TypeError, ValueError):
+            pass
+    if unix_seconds is None:
+        unix_seconds = time.time()
+    days = (float(unix_seconds) - _MOON_REF) / 86400.0
+    return (days / _MOON_SYNODIC) % 1.0
 
 
 class ShaderBackground(Gtk.GLArea):
@@ -124,6 +153,7 @@ class ShaderBackground(Gtk.GLArea):
         self._intro = 1.0
         self._dim_override = None
         self._daytime_override = None
+        self._moon_age_cache = (0.0, 0.0)
         self._accent_override = None
         self._accent_shown = None
         self._visible_hint = True
@@ -285,6 +315,23 @@ class ShaderBackground(Gtk.GLArea):
             self._daytime_override = float(frac) % 1.0
         except (TypeError, ValueError):
             self._daytime_override = None
+
+    def _moon_age_now(self):
+        env = os.environ.get("VAANAM_MOON_AGE")
+        if env:
+            try:
+                v = float(env)
+                if math.isfinite(v):
+                    return v % 1.0
+            except (TypeError, ValueError):
+                pass
+        now = time.time()
+        last_t, last_v = self._moon_age_cache
+        if now >= last_t and now - last_t < 60.0:
+            return last_v
+        v = moon_age(now)
+        self._moon_age_cache = (now, v)
+        return v
 
     def set_accent_override(self, rgb) -> None:
         """Override the accent color used for cursor glow and ripples; None restores the theme accent."""
@@ -852,6 +899,9 @@ class ShaderBackground(Gtk.GLArea):
                     lt = time.localtime()
                     day_frac = (lt.tm_hour * 3600 + lt.tm_min * 60 + lt.tm_sec) / 86400.0
                 gl.glUniform1f(loc, day_frac)
+            loc = self._loc(scene_prog, "u_moonage")
+            if loc != -1:
+                gl.glUniform1f(loc, self._moon_age_now())
             gl.glBindVertexArray(self._vao)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
             gl.glBindVertexArray(0)
@@ -908,6 +958,12 @@ class ShaderBackground(Gtk.GLArea):
             loc = self._loc(post, "u_parallax")
             if loc != -1:
                 gl.glUniform2f(loc, self._par[0], self._par[1])
+            loc = self._loc(post, "u_trail")
+            if loc != -1:
+                gl.glUniform4fv(loc, 1, [0.0, 0.0, 0.0, 0.0])
+            loc = self._loc(post, "u_trail_s")
+            if loc != -1:
+                gl.glUniform2f(loc, -1.0, 0.0)
             loc = self._loc(post, "u_ripples")
             if loc != -1:
                 vals = []
@@ -942,6 +998,25 @@ class ShaderBackground(Gtk.GLArea):
                     else:
                         vals.extend([0.0, 0.0, 0.0, 0.0])
                 gl.glUniform4fv(loc, 6, vals)
+            loc = self._loc(post, "u_veil_rect")
+            if loc != -1:
+                gl.glUniform4f(loc, 0.0, 0.0, 0.0, 0.0)
+            loc = self._loc(post, "u_veil")
+            if loc != -1:
+                gl.glUniform2f(loc, 0.0, 0.10)
+            loc = self._loc(post, "u_fireball")
+            if loc != -1:
+                fb_age = -1.0
+                env = os.environ.get("VAANAM_FIREBALL")
+                if env:
+                    try:
+                        fb_age = float(env)
+                    except (TypeError, ValueError):
+                        fb_age = -1.0
+                if fb_age >= 0.0:
+                    gl.glUniform4f(loc, fb_age, 1.0, 0.45, 1.2)
+                else:
+                    gl.glUniform4f(loc, -1.0, 0.0, 0.0, 1.2)
             gl.glBindVertexArray(self._vao)
             gl.glDrawArrays(gl.GL_TRIANGLES, 0, 3)
             gl.glBindVertexArray(0)

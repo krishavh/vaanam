@@ -426,6 +426,11 @@ impl AskBar {
 
     pub fn set_error(&self, text: &str) {
         *self.busy.borrow_mut() = false;
+        if *self.mode.borrow() == "ask" {
+            *self.command.borrow_mut() = None;
+            *self.answer_text.borrow_mut() = String::new();
+            self.answer_label.set_text("");
+        }
         *self.error.borrow_mut() = text.to_string();
         self.update_hint();
     }
@@ -573,5 +578,22 @@ mod tests {
     fn note_rule() {
         assert!(is_note("# missing package"));
         assert!(!is_note("ls -la"));
+    }
+
+    #[test]
+    fn set_error_clears_command_and_answer() {
+        if gtk4::init().is_err() {
+            return;
+        }
+        let bar = AskBar::new();
+        bar.open_ask();
+        bar.set_command("ls -l");
+        assert!(bar.command.borrow().is_some());
+        assert!(!bar.answer_text.borrow().is_empty());
+        bar.set_error("boom");
+        assert!(bar.command.borrow().is_none());
+        assert!(bar.answer_text.borrow().is_empty());
+        assert_eq!(bar.error.borrow().as_str(), "boom");
+        assert_eq!(bar.answer_label.text().as_str(), "");
     }
 }

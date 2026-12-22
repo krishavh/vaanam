@@ -1,0 +1,1309 @@
+// Settings as data: the table the settings window shows and edits.
+// Pure: no GTK, no window, only config and JSON.
+
+use std::sync::OnceLock;
+
+use serde_json::{Map, Value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Page {
+    Look,
+    Text,
+    Helpers,
+    Window,
+    Privacy,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kind {
+    Switch,
+    Slider {
+        min: f64,
+        max: f64,
+        step: f64,
+        unit: &'static str,
+        percent: bool,
+    },
+    Choice(&'static [(&'static str, &'static str)]),
+    Sky,
+    Font,
+    Text { hint: &'static str },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub key: &'static str,
+    pub page: Page,
+    pub group: &'static str,
+    pub label: &'static str,
+    pub help: &'static str,
+    pub kind: Kind,
+    pub restart: bool,
+}
+
+static CURSOR_CHOICES: &[(&str, &str)] = &[
+    ("block", "Block"),
+    ("ibeam", "I-beam"),
+    ("underline", "Underline"),
+];
+
+static ITEMS: &[Item] = &[
+    // Look
+    Item {
+        key: "theme",
+        page: Page::Look,
+        group: "Sky",
+        label: "Sky",
+        help: "The sky behind your terminal.",
+        kind: Kind::Sky,
+        restart: false,
+    },
+    Item {
+        key: "dim",
+        page: Page::Look,
+        group: "Sky",
+        label: "Darker sky",
+        help: "How much the sky is darkened under the glass.",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 1.0,
+            step: 0.05,
+            unit: "%",
+            percent: true,
+        },
+        restart: false,
+    },
+    Item {
+        key: "sky_stars",
+        page: Page::Look,
+        group: "Sky",
+        label: "Stars of your day",
+        help: "Show the stars of your day in the sky.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "sky_moments",
+        page: Page::Look,
+        group: "Sky",
+        label: "Shooting stars and embers",
+        help: "Shooting stars and embers when a command ends.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "reactive",
+        page: Page::Look,
+        group: "Sky",
+        label: "Sky reacts to typing",
+        help: "The sky answers your typing and output.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "meteor_every",
+        page: Page::Look,
+        group: "Sky",
+        label: "A big meteor about every",
+        help: "Minutes between big meteors; 0 means never.",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 30.0,
+            step: 1.0,
+            unit: " min",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "meteor_shake",
+        page: Page::Look,
+        group: "Sky",
+        label: "The window trembles when it bursts",
+        help: "Shake the window for a moment when a big meteor flares.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "still_after",
+        page: Page::Look,
+        group: "Motion",
+        label: "Sky stands still after",
+        help: "Seconds without input before the sky stops moving.",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 1800.0,
+            step: 30.0,
+            unit: " s",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "fps",
+        page: Page::Look,
+        group: "Motion",
+        label: "Frames per second",
+        help: "Frames per second for the sky.",
+        kind: Kind::Slider {
+            min: 10.0,
+            max: 60.0,
+            step: 5.0,
+            unit: "",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "hud",
+        page: Page::Look,
+        group: "Layout",
+        label: "Side panel",
+        help: "Show the side panel with machine and cluster status.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "opacity",
+        page: Page::Look,
+        group: "Layout",
+        label: "Window opacity",
+        help: "How solid the window is.",
+        kind: Kind::Slider {
+            min: 0.5,
+            max: 1.0,
+            step: 0.05,
+            unit: "%",
+            percent: true,
+        },
+        restart: false,
+    },
+    // Text
+    Item {
+        key: "font",
+        page: Page::Text,
+        group: "Text",
+        label: "Font",
+        help: "Font for the terminal text.",
+        kind: Kind::Font,
+        restart: false,
+    },
+    Item {
+        key: "font_scale",
+        page: Page::Text,
+        group: "Text",
+        label: "Text size",
+        help: "Size of the terminal text.",
+        kind: Kind::Slider {
+            min: 0.5,
+            max: 3.0,
+            step: 0.05,
+            unit: " x",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "cursor_shape",
+        page: Page::Text,
+        group: "Text",
+        label: "Cursor shape",
+        help: "Shape of the terminal cursor.",
+        kind: Kind::Choice(CURSOR_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "cursor_blink",
+        page: Page::Text,
+        group: "Text",
+        label: "Blinking cursor",
+        help: "Let the cursor blink.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "scrollback",
+        page: Page::Text,
+        group: "Text",
+        label: "Scrollback",
+        help: "Lines kept in the scrollback buffer.",
+        kind: Kind::Slider {
+            min: 1000.0,
+            max: 200000.0,
+            step: 1000.0,
+            unit: " lines",
+            percent: false,
+        },
+        restart: false,
+    },
+    // Helpers
+    Item {
+        key: "fix_it",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Fix a failed command",
+        help: "Offer a repaired command after a failure.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "next_step",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Next step",
+        help: "Suggest the likely next command.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "one_bar",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "One bar",
+        help: "One bar to search actions, commands, hosts and folders.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "badges",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Exit and time badges",
+        help: "Show exit code and long time signs at the right edge.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "peek",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "File peek",
+        help: "Show a card with file details under the pointer.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "coach",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Key coach",
+        help: "Show tips for keys you have not used yet.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "recap",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Recap",
+        help: "Show where you were and a summary of the day.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "restore_session",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Restore session",
+        help: "Reopen your tabs and folders after a restart.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "restore_scrollback",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Restore scrollback",
+        help: "Bring back the last lines of each tab after a restart.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "ai.enabled",
+        page: Page::Helpers,
+        group: "Assistant",
+        label: "Assistant",
+        help: "Let the assistant suggest and explain commands.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "ai.base_url",
+        page: Page::Helpers,
+        group: "Assistant",
+        label: "Server address",
+        help: "Address of your AI server; put the API key into local.json by hand.",
+        kind: Kind::Text {
+            hint: "http://127.0.0.1:8000/v1",
+        },
+        restart: false,
+    },
+    Item {
+        key: "ai.model",
+        page: Page::Helpers,
+        group: "Assistant",
+        label: "Model",
+        help: "Model name; empty uses the first model the server lists.",
+        kind: Kind::Text { hint: "" },
+        restart: false,
+    },
+    // Window
+    Item {
+        key: "confirm_close",
+        page: Page::Window,
+        group: "Window",
+        label: "Confirm close",
+        help: "Ask before closing a window with running commands.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "window.width",
+        page: Page::Window,
+        group: "Window",
+        label: "Width",
+        help: "Window width in pixels.",
+        kind: Kind::Slider {
+            min: 640.0,
+            max: 3840.0,
+            step: 20.0,
+            unit: "",
+            percent: false,
+        },
+        restart: true,
+    },
+    Item {
+        key: "window.height",
+        page: Page::Window,
+        group: "Window",
+        label: "Height",
+        help: "Window height in pixels.",
+        kind: Kind::Slider {
+            min: 400.0,
+            max: 2160.0,
+            step: 20.0,
+            unit: "",
+            percent: false,
+        },
+        restart: true,
+    },
+    Item {
+        key: "mac_text_keys",
+        page: Page::Window,
+        group: "Window",
+        label: "Mac text keys",
+        help: "Use macOS text keys on a Mac.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "ssh.command",
+        page: Page::Window,
+        group: "Window",
+        label: "SSH command",
+        help: "Command used to start an SSH connection.",
+        kind: Kind::Text { hint: "ssh" },
+        restart: false,
+    },
+    // Privacy
+    Item {
+        key: "shell_integration",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Shell integration",
+        help: "Let Vaanam see command start and end for badges and alerts.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "day_stars",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Day stars",
+        help: "Keep a star for each command you run today.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "paste_guard",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Paste guard",
+        help: "Hold a dangerous paste until you confirm it.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "confirm_risky",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Confirm risky commands",
+        help: "Ask before running a risky command.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+];
+
+pub fn pages() -> &'static [(Page, &'static str, &'static str)] {
+    &[
+        (Page::Look, "Look", "L"),
+        (Page::Text, "Text", "T"),
+        (Page::Helpers, "Helpers", "H"),
+        (Page::Window, "Window", "W"),
+        (Page::Privacy, "Privacy", "P"),
+    ]
+}
+
+pub fn items() -> &'static [Item] {
+    ITEMS
+}
+
+fn default_root() -> &'static Value {
+    static ROOT: OnceLock<Value> = OnceLock::new();
+    ROOT.get_or_init(|| {
+        let c = crate::config::Config::default();
+        let dim = match c.dim {
+            Some(v) => serde_json::json!(v),
+            None => Value::Null,
+        };
+        let shell = match c.shell {
+            Some(ref s) => serde_json::json!(s),
+            None => Value::Null,
+        };
+        let sky_time = match c.sky_time {
+            Some(v) => serde_json::json!(v),
+            None => Value::Null,
+        };
+        let voice = serde_json::json!({
+            "enabled": c.voice.enabled,
+            "stt_url": c.voice.stt_url,
+            "tts_url": c.voice.tts_url,
+            "speak": c.voice.speak,
+            "language": c.voice.language,
+            "max_seconds": c.voice.max_seconds,
+            "record_command": c.voice.record_command,
+            "whisper_model": c.voice.whisper_model,
+        });
+        let mut m = Map::new();
+        m.insert("theme".to_string(), serde_json::json!(c.theme));
+        m.insert("font".to_string(), serde_json::json!(c.font));
+        m.insert("font_scale".to_string(), serde_json::json!(c.font_scale));
+        m.insert("fps".to_string(), serde_json::json!(c.fps));
+        m.insert("idle_fps".to_string(), serde_json::json!(c.idle_fps));
+        m.insert("calm_fps".to_string(), serde_json::json!(c.calm_fps));
+        m.insert("calm_after".to_string(), serde_json::json!(c.calm_after));
+        m.insert("still_after".to_string(), serde_json::json!(c.still_after));
+        m.insert("render_scale".to_string(), serde_json::json!(c.render_scale));
+        m.insert(
+            "sky_max_pixels".to_string(),
+            serde_json::json!(c.sky_max_pixels),
+        );
+        m.insert("dim".to_string(), dim);
+        m.insert("opacity".to_string(), serde_json::json!(c.opacity));
+        m.insert("reactive".to_string(), serde_json::json!(c.reactive));
+        m.insert("hud".to_string(), serde_json::json!(c.hud));
+        m.insert(
+            "confirm_close".to_string(),
+            serde_json::json!(c.confirm_close),
+        );
+        m.insert(
+            "confirm_risky".to_string(),
+            serde_json::json!(c.confirm_risky),
+        );
+        m.insert("scrollback".to_string(), serde_json::json!(c.scrollback));
+        m.insert("shell".to_string(), shell);
+        m.insert(
+            "cursor_shape".to_string(),
+            serde_json::json!(c.cursor_shape),
+        );
+        m.insert(
+            "cursor_blink".to_string(),
+            serde_json::json!(c.cursor_blink),
+        );
+        m.insert(
+            "window".to_string(),
+            serde_json::json!({ "width": c.width, "height": c.height }),
+        );
+        m.insert("sky_time".to_string(), sky_time);
+        m.insert("focus".to_string(), serde_json::json!({}));
+        m.insert(
+            "ai".to_string(),
+            serde_json::json!({
+                "enabled": c.ai.enabled,
+                "base_url": c.ai.base_url,
+                "model": c.ai.model,
+                "api_key": c.ai.api_key,
+            }),
+        );
+        m.insert(
+            "ssh".to_string(),
+            serde_json::json!({ "command": c.ssh_command }),
+        );
+        m.insert(
+            "restore_session".to_string(),
+            serde_json::json!(c.restore_session),
+        );
+        m.insert(
+            "restore_scrollback".to_string(),
+            serde_json::json!(c.restore_scrollback),
+        );
+        m.insert(
+            "shell_integration".to_string(),
+            serde_json::json!(c.shell_integration),
+        );
+        m.insert(
+            "mac_text_keys".to_string(),
+            serde_json::json!(c.mac_text_keys),
+        );
+        m.insert(
+            "restore_lines".to_string(),
+            serde_json::json!(c.restore_lines),
+        );
+        m.insert("coach".to_string(), serde_json::json!(c.coach));
+        m.insert("voice".to_string(), voice);
+        m.insert(
+            "sky_moments".to_string(),
+            serde_json::json!(c.sky_moments),
+        );
+        m.insert("day_stars".to_string(), serde_json::json!(c.day_stars));
+        m.insert("next_step".to_string(), serde_json::json!(c.next_step));
+        m.insert("fix_it".to_string(), serde_json::json!(c.fix_it));
+        m.insert("one_bar".to_string(), serde_json::json!(c.one_bar));
+        m.insert("badges".to_string(), serde_json::json!(c.badges));
+        m.insert(
+            "paste_guard".to_string(),
+            serde_json::json!(c.paste_guard),
+        );
+        m.insert("peek".to_string(), serde_json::json!(c.peek));
+        m.insert("recap".to_string(), serde_json::json!(c.recap));
+        m.insert("sky_stars".to_string(), serde_json::json!(c.sky_stars));
+        m.insert("titlebar".to_string(), serde_json::json!(c.titlebar));
+        m.insert("meteor_every".to_string(), serde_json::json!(c.meteor_every));
+        m.insert("meteor_shake".to_string(), serde_json::json!(c.meteor_shake));
+        Value::Object(m)
+    })
+}
+
+pub fn get<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
+    let mut cur = root;
+    for part in key.split('.') {
+        let obj = cur.as_object()?;
+        cur = obj.get(part)?;
+    }
+    Some(cur)
+}
+
+pub fn default_of(key: &str) -> Option<Value> {
+    get(default_root(), key).cloned()
+}
+
+pub fn shown(root: &Value, key: &str) -> Value {
+    let item = match items().iter().find(|i| i.key == key) {
+        Some(i) => i,
+        None => return default_of(key).unwrap_or(Value::Null),
+    };
+    let def = default_of(key).unwrap_or(Value::Null);
+    let raw = get(root, key).cloned().unwrap_or_else(|| def.clone());
+    match &item.kind {
+        Kind::Switch => {
+            if raw.is_boolean() {
+                raw
+            } else {
+                def
+            }
+        }
+        Kind::Slider { min, max, .. } => {
+            if item.key == "dim" && raw.is_null() {
+                return Value::Null;
+            }
+            if let Some(n) = raw.as_f64() {
+                let v = n.max(*min).min(*max);
+                if def.is_i64() || def.is_u64() {
+                    serde_json::json!(v.round() as i64)
+                } else {
+                    serde_json::json!(v)
+                }
+            } else {
+                def
+            }
+        }
+        Kind::Choice(choices) => {
+            if let Some(s) = raw.as_str() {
+                if choices.iter().any(|(v, _)| *v == s) {
+                    raw
+                } else {
+                    def
+                }
+            } else {
+                def
+            }
+        }
+        Kind::Sky | Kind::Font | Kind::Text { .. } => {
+            if raw.is_string() {
+                raw
+            } else {
+                def
+            }
+        }
+    }
+}
+
+fn normalize_value(item: &Item, value: Value, def: &Value) -> Result<Value, String> {
+    match &item.kind {
+        Kind::Switch => {
+            if value.is_boolean() {
+                Ok(value)
+            } else {
+                Err("expected a boolean".to_string())
+            }
+        }
+        Kind::Slider { min, max, .. } => {
+            if item.key == "dim" && value.is_null() {
+                return Ok(Value::Null);
+            }
+            if let Some(n) = value.as_f64() {
+                let v = n.max(*min).min(*max);
+                if def.is_i64() || def.is_u64() {
+                    Ok(serde_json::json!(v.round() as i64))
+                } else {
+                    Ok(serde_json::json!(v))
+                }
+            } else {
+                Err("expected a number".to_string())
+            }
+        }
+        Kind::Choice(choices) => {
+            if let Some(s) = value.as_str() {
+                if choices.iter().any(|(v, _)| *v == s) {
+                    Ok(value)
+                } else {
+                    Err("invalid choice".to_string())
+                }
+            } else {
+                Err("expected a string".to_string())
+            }
+        }
+        Kind::Sky | Kind::Font | Kind::Text { .. } => {
+            if value.is_string() {
+                Ok(value)
+            } else {
+                Err("expected a string".to_string())
+            }
+        }
+    }
+}
+
+fn set_key(root: &mut Value, key: &str, value: Value) {
+    let parts: Vec<&str> = key.split('.').collect();
+    let mut cur = root;
+    for part in &parts[..parts.len() - 1] {
+        if !cur.is_object() {
+            *cur = serde_json::json!({});
+        }
+        let obj = cur.as_object_mut().unwrap();
+        if !obj.contains_key(*part) || !obj[*part].is_object() {
+            obj.insert((*part).to_string(), serde_json::json!({}));
+        }
+        cur = obj.get_mut(*part).unwrap();
+    }
+    if let Some(obj) = cur.as_object_mut() {
+        obj.insert(parts[parts.len() - 1].to_string(), value);
+    }
+}
+
+fn remove_rec(cur: &mut Value, parts: &[&str]) -> bool {
+    if parts.is_empty() || !cur.is_object() {
+        return false;
+    }
+    let obj = cur.as_object_mut().unwrap();
+    if parts.len() == 1 {
+        obj.remove(parts[0]);
+        return obj.is_empty();
+    }
+    if let Some(child) = obj.get_mut(parts[0]) {
+        if remove_rec(child, &parts[1..]) {
+            obj.remove(parts[0]);
+        }
+    }
+    obj.is_empty()
+}
+
+fn remove_key(root: &mut Value, key: &str) {
+    let parts: Vec<&str> = key.split('.').collect();
+    remove_rec(root, &parts);
+}
+
+pub fn set(root: &mut Value, key: &str, value: Value) -> Result<(), String> {
+    if !root.is_object() {
+        return Err("root is not an object".to_string());
+    }
+    let item = items()
+        .iter()
+        .find(|i| i.key == key)
+        .ok_or_else(|| format!("unknown key: {}", key))?;
+    let def = default_of(key).unwrap_or(Value::Null);
+    let norm = normalize_value(item, value, &def)?;
+    if norm == def {
+        remove_key(root, key);
+        return Ok(());
+    }
+    set_key(root, key, norm);
+    Ok(())
+}
+
+pub fn value_text(item: &Item, v: f64) -> String {
+    match &item.kind {
+        Kind::Slider { unit, percent, .. } => {
+            if *percent {
+                format!("{:.0} %", v * 100.0)
+            } else {
+                let num = if v.fract() == 0.0 {
+                    format!("{:.0}", v)
+                } else {
+                    let s = format!("{:.2}", v);
+                    s.trim_end_matches('0').trim_end_matches('.').to_string()
+                };
+                format!("{}{}", num, unit)
+            }
+        }
+        _ => {
+            if v.fract() == 0.0 {
+                format!("{:.0}", v)
+            } else {
+                let s = format!("{:.2}", v);
+                s.trim_end_matches('0').trim_end_matches('.').to_string()
+            }
+        }
+    }
+}
+
+pub fn search(query: &str) -> Vec<&'static Item> {
+    let words: Vec<String> = query
+        .split_whitespace()
+        .map(|w| w.to_lowercase())
+        .collect();
+    if words.is_empty() {
+        return items().iter().collect();
+    }
+    items()
+        .iter()
+        .filter(|item| {
+            let hay = format!(
+                "{} {} {} {}",
+                item.label, item.help, item.group, item.key
+            )
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w))
+        })
+        .collect()
+}
+
+pub fn write_key(dir: &std::path::Path, key: &str, value: Value) -> Result<(), String> {
+    let path = dir.join("config.json");
+    let mut root = if path.exists() {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("read {}: {}", path.display(), e))?;
+        let v: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("invalid JSON in {}: {}", path.display(), e))?;
+        if !v.is_object() {
+            return Err(format!("{} is not a JSON object", path.display()));
+        }
+        v
+    } else {
+        Value::Object(Map::new())
+    };
+    set(&mut root, key, value)?;
+    if let Err(e) = std::fs::create_dir_all(dir) {
+        return Err(format!("create {}: {}", dir.display(), e));
+    }
+    let text = serde_json::to_string_pretty(&root)
+        .map_err(|e| format!("serialize: {}", e))?;
+    let text = format!("{}\n", text);
+    crate::config::write_private(&path, &text)
+        .map_err(|e| format!("write {}: {}", path.display(), e))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn tmp_dir(tag: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let p = std::env::temp_dir().join(format!(
+            "vaanam-settings-{}-{}-{}",
+            tag,
+            std::process::id(),
+            nanos
+        ));
+        let _ = fs::create_dir_all(&p);
+        p
+    }
+
+    #[test]
+    fn every_item_key_has_a_default() {
+        for item in items() {
+            assert!(
+                default_of(item.key).is_some(),
+                "missing default for {}",
+                item.key
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_key_default_is_none() {
+        assert!(default_of("no.such.key").is_none());
+    }
+
+    #[test]
+    fn get_nested() {
+        let root = serde_json::json!({"a": {"b": 1}});
+        assert_eq!(get(&root, "a.b"), Some(&serde_json::json!(1)));
+        assert_eq!(get(&root, "a.c"), None);
+        assert_eq!(get(&root, "x"), None);
+    }
+
+    #[test]
+    fn shown_uses_default_when_missing() {
+        let root = serde_json::json!({});
+        assert_eq!(shown(&root, "fps"), serde_json::json!(30));
+        assert_eq!(shown(&root, "theme"), serde_json::json!("ursid"));
+        assert_eq!(shown(&root, "dim"), Value::Null);
+    }
+
+    #[test]
+    fn shown_clamps_slider() {
+        let root = serde_json::json!({"fps": 9999, "opacity": 0.1, "font_scale": 9.0});
+        assert_eq!(shown(&root, "fps"), serde_json::json!(60));
+        assert_eq!(shown(&root, "opacity"), serde_json::json!(0.5));
+        assert_eq!(shown(&root, "font_scale"), serde_json::json!(3.0));
+    }
+
+    #[test]
+    fn shown_wrong_type_falls_back() {
+        let root = serde_json::json!({"fps": "fast", "hud": "yes", "cursor_shape": "nope"});
+        assert_eq!(shown(&root, "fps"), serde_json::json!(30));
+        assert_eq!(shown(&root, "hud"), serde_json::json!(true));
+        assert_eq!(shown(&root, "cursor_shape"), serde_json::json!("ibeam"));
+    }
+
+    #[test]
+    fn shown_dim_null_is_valid() {
+        let root = serde_json::json!({"dim": null});
+        assert_eq!(shown(&root, "dim"), Value::Null);
+        let root = serde_json::json!({"dim": 0.5});
+        assert_eq!(shown(&root, "dim"), serde_json::json!(0.5));
+    }
+
+    #[test]
+    fn set_removes_default_value() {
+        let mut root = serde_json::json!({"fps": 60, "theme": "ember"});
+        set(&mut root, "fps", serde_json::json!(30)).unwrap();
+        assert!(get(&root, "fps").is_none());
+        assert_eq!(get(&root, "theme"), Some(&serde_json::json!("ember")));
+    }
+
+    #[test]
+    fn set_removes_empty_parent() {
+        let mut root = serde_json::json!({"window": {"width": 800, "height": 600}});
+        set(&mut root, "window.width", serde_json::json!(1320)).unwrap();
+        assert!(get(&root, "window.width").is_none());
+        assert_eq!(get(&root, "window.height"), Some(&serde_json::json!(600)));
+        set(&mut root, "window.height", serde_json::json!(820)).unwrap();
+        assert!(get(&root, "window").is_none());
+    }
+
+    #[test]
+    fn set_keeps_unknown_keys() {
+        let mut root = serde_json::json!({"custom": {"a": 1}, "fps": 60});
+        set(&mut root, "fps", serde_json::json!(45)).unwrap();
+        assert_eq!(get(&root, "custom.a"), Some(&serde_json::json!(1)));
+        assert_eq!(get(&root, "fps"), Some(&serde_json::json!(45)));
+    }
+
+    #[test]
+    fn set_creates_nested_object() {
+        let mut root = serde_json::json!({});
+        set(&mut root, "ai.base_url", serde_json::json!("http://x")).unwrap();
+        assert_eq!(get(&root, "ai.base_url"), Some(&serde_json::json!("http://x")));
+    }
+
+    #[test]
+    fn set_rejects_unknown_key() {
+        let mut root = serde_json::json!({});
+        assert!(set(&mut root, "nope", serde_json::json!(1)).is_err());
+    }
+
+    #[test]
+    fn set_rejects_wrong_type() {
+        let mut root = serde_json::json!({});
+        assert!(set(&mut root, "fps", serde_json::json!("fast")).is_err());
+        assert!(set(&mut root, "hud", serde_json::json!(1)).is_err());
+        assert!(set(&mut root, "cursor_shape", serde_json::json!("nope")).is_err());
+    }
+
+    #[test]
+    fn set_rejects_non_object_root() {
+        let mut root = serde_json::json!([]);
+        assert!(set(&mut root, "fps", serde_json::json!(30)).is_err());
+    }
+
+    #[test]
+    fn set_dim_null_removes() {
+        let mut root = serde_json::json!({"dim": 0.5});
+        set(&mut root, "dim", Value::Null).unwrap();
+        assert!(get(&root, "dim").is_none());
+    }
+
+    #[test]
+    fn value_text_formats() {
+        let font_scale = items().iter().find(|i| i.key == "font_scale").unwrap();
+        assert_eq!(value_text(font_scale, 1.15), "1.15 x");
+        assert_eq!(value_text(font_scale, 1.0), "1 x");
+        let opacity = items().iter().find(|i| i.key == "opacity").unwrap();
+        assert_eq!(value_text(opacity, 0.45), "45 %");
+        let still = items().iter().find(|i| i.key == "still_after").unwrap();
+        assert_eq!(value_text(still, 180.0), "180 s");
+        let scroll = items().iter().find(|i| i.key == "scrollback").unwrap();
+        assert_eq!(value_text(scroll, 10000.0), "10000 lines");
+    }
+
+    #[test]
+    fn search_finds_by_words() {
+        let hits = search("sky stars");
+        assert!(hits.iter().any(|i| i.key == "sky_stars"));
+        let hits = search("assistant server");
+        assert!(hits.iter().any(|i| i.key == "ai.base_url"));
+        assert!(search("zzzz").is_empty());
+        assert_eq!(search("").len(), items().len());
+    }
+
+    #[test]
+    fn write_key_round_trip() {
+        let d = tmp_dir("write");
+        write_key(&d, "fps", serde_json::json!(45)).unwrap();
+        let text = fs::read_to_string(d.join("config.json")).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v.get("fps").and_then(|x| x.as_i64()), Some(45));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_key_invalid_json_is_not_overwritten() {
+        let d = tmp_dir("badjson");
+        let path = d.join("config.json");
+        fs::write(&path, "{not json").unwrap();
+        assert!(write_key(&d, "fps", serde_json::json!(45)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{not json");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_key_keeps_other_keys() {
+        let d = tmp_dir("keep");
+        let path = d.join("config.json");
+        fs::write(&path, r#"{"theme":"ember","fps":60}"#).unwrap();
+        write_key(&d, "fps", serde_json::json!(45)).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v.get("theme").and_then(|x| x.as_str()), Some("ember"));
+        assert_eq!(v.get("fps").and_then(|x| x.as_i64()), Some(45));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_then_config_loads_value() {
+        let d = tmp_dir("load");
+        let mut root = serde_json::json!({});
+        set(&mut root, "fps", serde_json::json!(45)).unwrap();
+        set(&mut root, "theme", serde_json::json!("ember")).unwrap();
+        set(&mut root, "window.width", serde_json::json!(1600)).unwrap();
+        set(&mut root, "ai.base_url", serde_json::json!("http://x")).unwrap();
+        set(&mut root, "ssh.command", serde_json::json!("ssh -p 2222")).unwrap();
+        set(&mut root, "cursor_shape", serde_json::json!("block")).unwrap();
+        set(&mut root, "font", serde_json::json!("Ubuntu Mono 14")).unwrap();
+        set(&mut root, "dim", serde_json::json!(0.5)).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.fps, 45);
+        assert_eq!(c.theme, "ember");
+        assert_eq!(c.width, 1600);
+        assert_eq!(c.ai.base_url, "http://x");
+        assert_eq!(c.ssh_command, "ssh -p 2222");
+        assert_eq!(c.cursor_shape, "block");
+        assert_eq!(c.font, "Ubuntu Mono 14");
+        assert_eq!(c.dim, Some(0.5));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_switch_then_load() {
+        let d = tmp_dir("switch");
+        let mut root = serde_json::json!({});
+        set(&mut root, "hud", serde_json::json!(false)).unwrap();
+        set(&mut root, "sky_stars", serde_json::json!(false)).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert!(!c.hud);
+        assert!(!c.sky_stars);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_slider_then_load() {
+        let d = tmp_dir("slider");
+        let mut root = serde_json::json!({});
+        set(&mut root, "opacity", serde_json::json!(0.75)).unwrap();
+        set(&mut root, "still_after", serde_json::json!(300.0)).unwrap();
+        set(&mut root, "scrollback", serde_json::json!(5000)).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert!((c.opacity - 0.75).abs() < 1e-6);
+        assert!((c.still_after - 300.0).abs() < 1e-6);
+        assert_eq!(c.scrollback, 5000);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_choice_then_load() {
+        let d = tmp_dir("choice");
+        let mut root = serde_json::json!({});
+        set(&mut root, "cursor_shape", serde_json::json!("underline")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.cursor_shape, "underline");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_text_then_load() {
+        let d = tmp_dir("text");
+        let mut root = serde_json::json!({});
+        set(&mut root, "ai.model", serde_json::json!("my-model")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.ai.model, "my-model");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_sky_then_load() {
+        let d = tmp_dir("sky");
+        let mut root = serde_json::json!({});
+        set(&mut root, "theme", serde_json::json!("nebula")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.theme, "nebula");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_font_then_load() {
+        let d = tmp_dir("font");
+        let mut root = serde_json::json!({});
+        set(&mut root, "font", serde_json::json!("Ubuntu Mono 16")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.font, "Ubuntu Mono 16");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_nested_window_then_load() {
+        let d = tmp_dir("window");
+        let mut root = serde_json::json!({});
+        set(&mut root, "window.width", serde_json::json!(1600)).unwrap();
+        set(&mut root, "window.height", serde_json::json!(900)).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.width, 1600);
+        assert_eq!(c.height, 900);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_nested_ssh_then_load() {
+        let d = tmp_dir("ssh");
+        let mut root = serde_json::json!({});
+        set(&mut root, "ssh.command", serde_json::json!("ssh -p 2222")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.ssh_command, "ssh -p 2222");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_nested_ai_then_load() {
+        let d = tmp_dir("ai");
+        let mut root = serde_json::json!({});
+        set(&mut root, "ai.enabled", serde_json::json!(false)).unwrap();
+        set(&mut root, "ai.base_url", serde_json::json!("http://x")).unwrap();
+        set(&mut root, "ai.model", serde_json::json!("m")).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert!(!c.ai.enabled);
+        assert_eq!(c.ai.base_url, "http://x");
+        assert_eq!(c.ai.model, "m");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_removes_nested_default() {
+        let mut root = serde_json::json!({"ai": {"enabled": false, "base_url": "http://x"}});
+        set(&mut root, "ai.enabled", serde_json::json!(true)).unwrap();
+        assert!(get(&root, "ai.enabled").is_none());
+        assert_eq!(get(&root, "ai.base_url"), Some(&serde_json::json!("http://x")));
+    }
+
+    #[test]
+    fn set_removes_nested_empty_parent() {
+        let mut root = serde_json::json!({"ai": {"base_url": "http://x"}});
+        set(&mut root, "ai.base_url", serde_json::json!("")).unwrap();
+        assert!(get(&root, "ai").is_none());
+    }
+
+    #[test]
+    fn set_removes_window_empty_parent() {
+        let mut root = serde_json::json!({"window": {"width": 800}});
+        set(&mut root, "window.width", serde_json::json!(1320)).unwrap();
+        assert!(get(&root, "window").is_none());
+    }
+
+    #[test]
+    fn set_keeps_other_nested_keys() {
+        let mut root = serde_json::json!({"ai": {"enabled": false, "base_url": "http://x"}});
+        set(&mut root, "ai.base_url", serde_json::json!("http://y")).unwrap();
+        assert_eq!(get(&root, "ai.enabled"), Some(&serde_json::json!(false)));
+        assert_eq!(get(&root, "ai.base_url"), Some(&serde_json::json!("http://y")));
+    }
+
+    #[test]
+    fn set_slider_clamps() {
+        let mut root = serde_json::json!({});
+        set(&mut root, "fps", serde_json::json!(9999)).unwrap();
+        assert_eq!(get(&root, "fps"), Some(&serde_json::json!(60)));
+        set(&mut root, "opacity", serde_json::json!(0.1)).unwrap();
+        assert_eq!(get(&root, "opacity"), Some(&serde_json::json!(0.5)));
+    }
+
+    #[test]
+    fn set_integer_slider_rounds() {
+        let mut root = serde_json::json!({});
+        set(&mut root, "fps", serde_json::json!(44.6)).unwrap();
+        assert_eq!(get(&root, "fps"), Some(&serde_json::json!(45)));
+    }
+
+    #[test]
+    fn set_dim_number_then_load() {
+        let d = tmp_dir("dim");
+        let mut root = serde_json::json!({});
+        set(&mut root, "dim", serde_json::json!(0.25)).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert_eq!(c.dim, Some(0.25));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn set_dim_null_removes_and_loads_none() {
+        let d = tmp_dir("dimnull");
+        let mut root = serde_json::json!({"dim": 0.25});
+        set(&mut root, "dim", Value::Null).unwrap();
+        let text = serde_json::to_string_pretty(&root).unwrap();
+        fs::write(d.join("config.json"), text).unwrap();
+        let c = crate::config::load_from(&d);
+        assert!(c.dim.is_none());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_key_creates_dir() {
+        let d = tmp_dir("createdir");
+        let sub = d.join("sub");
+        write_key(&sub, "fps", serde_json::json!(45)).unwrap();
+        assert!(sub.join("config.json").exists());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_key_missing_file_starts_empty() {
+        let d = tmp_dir("missing");
+        write_key(&d, "theme", serde_json::json!("ember")).unwrap();
+        let text = fs::read_to_string(d.join("config.json")).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(v.get("theme").and_then(|x| x.as_str()), Some("ember"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn pages_have_titles_and_signs() {
+        let p = pages();
+        assert_eq!(p.len(), 5);
+        for (_, title, sign) in p {
+            assert!(!title.is_empty());
+            assert_eq!(sign.chars().count(), 1);
+        }
+    }
+
+    #[test]
+    fn items_have_unique_keys() {
+        let mut seen = std::collections::HashSet::new();
+        for item in items() {
+            assert!(seen.insert(item.key), "duplicate key {}", item.key);
+        }
+    }
+
+    #[test]
+    fn items_never_list_api_key() {
+        assert!(!items().iter().any(|i| i.key == "ai.api_key"));
+    }
+
+    #[test]
+    fn ai_base_url_help_mentions_local_json() {
+        let item = items().iter().find(|i| i.key == "ai.base_url").unwrap();
+        assert!(item.help.to_lowercase().contains("local.json"));
+    }
+
+    #[test]
+    fn restart_flags_for_window_size() {
+        let w = items().iter().find(|i| i.key == "window.width").unwrap();
+        let h = items().iter().find(|i| i.key == "window.height").unwrap();
+        assert!(w.restart);
+        assert!(h.restart);
+    }
+
+    #[test]
+    fn opacity_is_live() {
+        let item = items().iter().find(|i| i.key == "opacity").unwrap();
+        assert!(!item.restart);
+    }
+
+    #[test]
+    fn meteor_items_exist_and_are_live() {
+        let every = items().iter().find(|i| i.key == "meteor_every").unwrap();
+        assert!(!every.restart);
+        assert_eq!(every.page, Page::Look);
+        assert_eq!(every.group, "Sky");
+        let shake = items().iter().find(|i| i.key == "meteor_shake").unwrap();
+        assert!(!shake.restart);
+        assert_eq!(shake.page, Page::Look);
+        assert_eq!(shake.group, "Sky");
+    }
+}

@@ -177,8 +177,9 @@ pub fn program(command: &str) -> String {
             continue;
         }
         if word.starts_with('-') {
-            if matches!(word, "-u" | "-g" | "-C" | "-p" | "-D" | "-U" | "-r" | "-t" | "-S" | "-c") {
+            if matches!(word, "-u" | "-g" | "-C" | "-p" | "-D" | "-U" | "-r" | "-t" | "-c") {
                 i += 1;
+            // -S: for sudo it takes nothing, for env the command itself follows. Both: go on.
             } else if word == "-n" {
                 if let Some(next) = words.get(i) {
                     if next.chars().all(|c| c.is_ascii_digit()) {
@@ -191,7 +192,11 @@ pub fn program(command: &str) -> String {
         if word.contains('=') && !word.starts_with('/') && !word.starts_with('.') {
             continue;
         }
-        if matches!(word, "sudo" | "env" | "time" | "nice") {
+        if matches!(
+            word,
+            "sudo" | "env" | "time" | "nice" | "command" | "exec" | "nohup" | "setsid"
+                | "stdbuf" | "ionice"
+        ) {
             continue;
         }
         let trimmed = word.trim_end_matches('/');
@@ -290,6 +295,22 @@ mod tests {
         assert_eq!(program("sudo -n make"), "make");
         assert_eq!(program("sudo -u root make"), "make");
         assert_eq!(program("nice -n 10 make"), "make");
+    }
+
+    #[test]
+    fn program_sudo_dash_s_no_arg() {
+        assert_eq!(program("sudo -S make"), "make");
+        assert_eq!(program("env -S make"), "make");
+    }
+
+    #[test]
+    fn program_skips_more_wrappers() {
+        assert_eq!(program("command vim notes.txt"), "vim");
+        assert_eq!(program("nohup make -j4"), "make");
+        assert_eq!(program("exec ls -la"), "ls");
+        assert_eq!(program("setsid sleep 5"), "sleep");
+        assert_eq!(program("stdbuf -oL make"), "make");
+        assert_eq!(program("ionice -c3 make"), "make");
     }
 
     #[test]

@@ -17,11 +17,14 @@ mod os;
 mod keymap;
 mod keys_overlay;
 mod macwin;
+mod meteorglue;
+mod meteors;
 mod nl;
 mod panes;
 mod routermap;
 mod routermodel;
 mod sky;
+mod shaders;
 mod sshpick;
 mod suggest;
 mod sysinfo;
@@ -58,6 +61,22 @@ mod peek;
 mod progress;
 mod recap;
 mod daysky;
+mod plates;
+mod postcard;
+mod complete;
+mod gitinfo;
+mod grab;
+mod settings;
+mod voiceglue;
+mod sessionglue;
+mod focusglue;
+mod frame;
+mod script;
+mod cli;
+mod reload;
+mod readlight;
+#[cfg(test)]
+mod window_tests;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -81,8 +100,14 @@ use crate::sshpick::SshPick;
 use crate::suggest::SuggestEngine;
 use crate::term::{Activity, ShellEv, Term};
 use crate::themes::Theme;
+use crate::voiceglue::*;
+use crate::sessionglue::*;
+use crate::focusglue::*;
+use crate::script::*;
+use crate::cli::*;
+use crate::reload::*;
 
-const APP_ID: &str = "net.hd.VaanamRs";
+const APP_ID: &str = "net.hd.Vaanam";
 const APP_TITLE: &str = "Vaanam";
 
 struct Opts {
@@ -237,25 +262,22 @@ fn usage() {
     println!("              menu? drop:PATH[|PATH...] paste:TEXT peek peek:PATH peek?");
 }
 
-fn shader_dir() -> PathBuf {
+fn shader_dir() -> Option<PathBuf> {
     if let Ok(v) = std::env::var("VAANAM_SHADERS") {
         if !v.is_empty() {
-            return PathBuf::from(v);
+            return Some(PathBuf::from(v));
         }
     }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            let p1 = dir.join("../share/vaanam/shaders");
-            if p1.is_dir() {
-                return p1;
-            }
-            let p2 = dir.join("../vaanam/shaders");
-            if p2.is_dir() {
-                return p2;
-            }
+    let dev = std::env::var("VAANAM_DEV")
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    if dev {
+        let p = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vaanam/shaders"));
+        if p.is_dir() {
+            return Some(p);
         }
     }
-    PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vaanam/shaders"))
+    None
 }
 
 struct Tab {
@@ -330,6 +352,9 @@ struct State {
     peek_gen: Rc<Cell<u64>>,
     recap_card: Rc<views::RecapCard>,
     daysky: Rc<daysky::DaySky>,
+    frame: Rc<frame::Frame>,
+    top_handle: gtk4::WindowHandle,
+    main_row: GtkBox,
 }
 
 fn apply_css(provider: &CssProvider, theme: &Theme) {
@@ -390,7 +415,38 @@ vte-terminal {{
 .vaanam-keys-hint {{ font-size: 11px; opacity: 0.5; }}
 .vaanam-toast {{ background-color: rgba(8, 11, 20, 0.86); border-radius: 14px; padding: 8px 16px; font-size: 11pt; letter-spacing: 1px; border: 1px solid rgba(255,255,255,0.10); color: #e6edf7; }}
 .vfb-jot {{ background-color: rgba(8, 10, 20, 0.88); border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 6px 10px; color: #e6edf7; font-size: 13px; }}
+@keyframes vaanam-shake {{
+    0% {{ transform: translate(0px, 0px); }}
+    5% {{ transform: translate(3.5px, -2.0px); }}
+    12% {{ transform: translate(-3.2px, 1.6px); }}
+    20% {{ transform: translate(2.6px, 2.2px); }}
+    28% {{ transform: translate(-2.4px, -1.6px); }}
+    37% {{ transform: translate(1.9px, 1.1px); }}
+    46% {{ transform: translate(-1.5px, -1.0px); }}
+    56% {{ transform: translate(1.1px, 0.8px); }}
+    66% {{ transform: translate(-0.8px, 0.5px); }}
+    77% {{ transform: translate(0.5px, -0.4px); }}
+    89% {{ transform: translate(-0.25px, 0.2px); }}
+    100% {{ transform: translate(0px, 0px); }}
+}}
+.vaanam-shaking {{ animation: vaanam-shake 760ms linear 1; }}
 paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: alpha(@fg, 0.14); }}
+@keyframes vaanam-shake {{
+    0% {{ transform: translate(3.5px, -2.1px); }}
+    8% {{ transform: translate(-3.2px, 2.8px); }}
+    16% {{ transform: translate(2.9px, 1.7px); }}
+    25% {{ transform: translate(-2.6px, -2.4px); }}
+    33% {{ transform: translate(2.3px, 2.1px); }}
+    42% {{ transform: translate(-2.0px, -1.8px); }}
+    50% {{ transform: translate(1.7px, 1.5px); }}
+    58% {{ transform: translate(-1.4px, -1.2px); }}
+    67% {{ transform: translate(1.1px, 0.9px); }}
+    75% {{ transform: translate(-0.8px, -0.6px); }}
+    83% {{ transform: translate(0.5px, 0.4px); }}
+    92% {{ transform: translate(-0.2px, -0.2px); }}
+    100% {{ transform: translate(0px, 0px); }}
+}}
+.vaanam-shaking {{ animation: vaanam-shake 0.76s ease-out; }}
 "#
     );
     provider.load_from_string(&css);
@@ -717,44 +773,60 @@ fn add_tab_restored(
     id
 }
 
-fn next_theme(state: &Rc<RefCell<State>>) {
-    let mut st = state.borrow_mut();
-    let next = themes::next(st.theme.name);
-    st.theme = next;
-    st.hud.set_theme(next);
-    st.topbar.set_theme(next);
-    st.sshpick.set_accent(next.accent);
-    if let Some(s) = &st.sky {
+fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
+    let (hud, topbar, sshpick, sky, css, frame, terms, omni, askbar, keys_overlay, stars) = {
+        let mut st = state.borrow_mut();
+        st.theme = next;
+        let terms: Vec<Rc<Term>> = st
+            .tabs
+            .iter()
+            .flat_map(|t| t.panes.terms())
+            .collect();
+        (
+            st.hud.clone(),
+            st.topbar.clone(),
+            st.sshpick.clone(),
+            st.sky.clone(),
+            st.css.clone(),
+            st.frame.clone(),
+            terms,
+            st.omni.clone(),
+            st.askbar.clone(),
+            st.keys_overlay.clone(),
+            st.stars.clone(),
+        )
+    };
+    hud.set_theme(next);
+    topbar.set_theme(next);
+    sshpick.set_accent(next.accent);
+    frame.set_accent(next.accent);
+    if let Some(s) = &sky {
         s.set_theme(next, true);
     }
-    for t in st.tabs.iter() {
-        for term in t.panes.terms() {
-            term.apply_theme(next);
-        }
+    for term in terms {
+        term.apply_theme(next);
     }
-    apply_css(&st.css, next);
-    config::save_theme(next.name);
+    apply_css(&css, next);
+    omni.set_accent(next.accent);
+    askbar.set_accent(next.accent);
+    keys_overlay.set_accent(next.accent);
+    stars.view.set_colors(next.accent, next.accent);
+    if save {
+        config::save_theme(next.name);
+    }
+}
+
+fn next_theme(state: &Rc<RefCell<State>>) {
+    let next = {
+        let st = state.borrow();
+        themes::next(st.theme.name)
+    };
+    retheme(state, next, true);
 }
 
 fn apply_theme_by_name(state: &Rc<RefCell<State>>, name: &str, save: bool) {
     let next = themes::get(name);
-    let mut st = state.borrow_mut();
-    st.theme = next;
-    st.hud.set_theme(next);
-    st.topbar.set_theme(next);
-    st.sshpick.set_accent(next.accent);
-    if let Some(s) = &st.sky {
-        s.set_theme(next, true);
-    }
-    for t in st.tabs.iter() {
-        for term in t.panes.terms() {
-            term.apply_theme(next);
-        }
-    }
-    apply_css(&st.css, next);
-    if save {
-        config::save_theme(next.name);
-    }
+    retheme(state, next, save);
 }
 
 fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
@@ -914,6 +986,27 @@ fn action_zoom_reset(state: &Rc<RefCell<State>>) {
     }
 }
 
+thread_local! {
+    /// The sky before Kolam mode, to go back to.
+    static BEFORE_KOLAM: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Kolam mode on, or back to the sky that was there before.
+fn action_kolam(state: &Rc<RefCell<State>>) {
+    let now = state.borrow().theme.name;
+    let next = if now == "kolam" {
+        BEFORE_KOLAM
+            .with(|b| b.borrow_mut().take())
+            .unwrap_or_else(|| config::Config::default().theme)
+    } else {
+        BEFORE_KOLAM.with(|b| *b.borrow_mut() = Some(now.to_string()));
+        "kolam".to_string()
+    };
+    set_theme_by_name(state, &next);
+    let text = if next == "kolam" { "KOLAM" } else { "KOLAM OFF" };
+    toast(state, text, 1600);
+}
+
 fn action_next_sky(state: &Rc<RefCell<State>>) {
     println!("ACTION next_sky");
     next_theme(state);
@@ -947,6 +1040,7 @@ fn action_zen(state: &Rc<RefCell<State>>) {
         toast(state, &format!("ZEN  \u{00b7}  {} TO LEAVE", key), 3000);
         sync_findbar_margin(state);
         sync_focus_margin(state);
+        sync_frame_room(state);
     } else {
         {
             let mut s = state.borrow_mut();
@@ -962,6 +1056,7 @@ fn action_zen(state: &Rc<RefCell<State>>) {
         toast(state, "ZEN OFF", 2000);
         sync_findbar_margin(state);
         sync_focus_margin(state);
+        sync_frame_room(state);
     }
 }
 
@@ -1060,6 +1155,7 @@ fn is_supported(id: &str) -> bool {
             | "open-link"
             | "quit"
             | "starmap"
+            | "kolam"
             | "cmd-prev"
             | "cmd-next"
             | "copy-output"
@@ -1259,6 +1355,7 @@ fn run_action_inner(
                 let hud = { state.borrow().hud.clone() };
                 hud.set_shown(!hud.is_shown());
                 sync_findbar_margin(state);
+                sync_frame_room(state);
             }
             true
         }
@@ -1326,6 +1423,10 @@ fn run_action_inner(
             action_quit(state);
             true
         }
+        "kolam" => {
+            action_kolam(state);
+            true
+        }
         "starmap" => {
             views::toggle(state);
             true
@@ -1390,406 +1491,6 @@ fn action_copy_output(state: &Rc<RefCell<State>>) {
     display.clipboard().set_text(&text);
     let unit = if lines == 1 { "LINE" } else { "LINES" };
     toast(state, &format!("OUTPUT COPIED \u{00b7} {} {}", lines, unit), 2500);
-}
-
-fn action_voice(state: &Rc<RefCell<State>>) {
-    println!("ACTION voice");
-    let voice = {
-        let s = state.borrow();
-        s.voice.clone()
-    };
-    let v = match voice {
-        Some(v) => v,
-        None => {
-            toast(state, "VOICE IS OFF", 3000);
-            return;
-        }
-    };
-    let avail = v.borrow().available();
-    if let Err(e) = avail {
-        toast(state, &e, 6000);
-        return;
-    }
-    let res = v.borrow_mut().toggle();
-    if let Err(e) = res {
-        toast(state, &e, 6000);
-        return;
-    }
-    let is_idle = v.borrow().state() == "idle";
-    if !is_idle {
-        ensure_voice_timer(state);
-    }
-}
-
-fn ensure_voice_timer(state: &Rc<RefCell<State>>) {
-    if state.borrow().voice_timer.is_some() {
-        return;
-    }
-    let st = state.clone();
-    let id = glib::timeout_add_local(Duration::from_millis(50), move || {
-        let (events, is_idle) = {
-            let s = st.borrow();
-            let voice = match &s.voice {
-                Some(v) => v.clone(),
-                None => return glib::ControlFlow::Break,
-            };
-            let mut v = voice.borrow_mut();
-            let events = v.poll();
-            let is_idle = v.state() == "idle";
-            (events, is_idle)
-        };
-        for ev in events {
-            handle_voice_event(&st, ev);
-        }
-        if is_idle {
-            st.borrow_mut().voice_timer = None;
-            return glib::ControlFlow::Break;
-        }
-        glib::ControlFlow::Continue
-    });
-    state.borrow_mut().voice_timer = Some(id);
-}
-
-fn voice_pill(state: &Rc<RefCell<State>>, text: &str) {
-    let (label, src) = {
-        let s = state.borrow();
-        (s.toast_label.clone(), s.toast_source.clone())
-    };
-    if let Some(id) = src.take() {
-        id.remove();
-    }
-    label.set_text(text);
-    label.set_visible(true);
-    state.borrow().voice_pill.set(true);
-}
-
-fn voice_pill_clear(state: &Rc<RefCell<State>>) {
-    if !state.borrow().voice_pill.get() {
-        return;
-    }
-    state.borrow().voice_pill.set(false);
-    let label = state.borrow().toast_label.clone();
-    label.set_visible(false);
-}
-
-fn voice_cancel_if_active(state: &Rc<RefCell<State>>) -> bool {
-    let voice = {
-        let s = state.borrow();
-        s.voice.clone()
-    };
-    let v = match voice {
-        Some(v) => v,
-        None => return false,
-    };
-    let state_name = v.borrow().state().to_string();
-    if state_name != "listening" && state_name != "thinking" {
-        return false;
-    }
-    v.borrow_mut().cancel();
-    true
-}
-
-fn level_bars(x: f32) -> &'static str {
-    let v = if x.is_nan() { 0.0 } else { x.clamp(0.0, 1.0) };
-    let n = (v * 8.0).round() as usize;
-    let n = n.min(8);
-    match n {
-        0 => "",
-        1 => "\u{2581}",
-        2 => "\u{2581}\u{2582}",
-        3 => "\u{2581}\u{2582}\u{2583}",
-        4 => "\u{2581}\u{2582}\u{2583}\u{2584}",
-        5 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}",
-        6 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}",
-        7 => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}",
-        _ => "\u{2581}\u{2582}\u{2583}\u{2584}\u{2585}\u{2586}\u{2587}\u{2588}",
-    }
-}
-
-fn handle_voice_event(state: &Rc<RefCell<State>>, ev: voice::VoiceEvent) {
-    match ev {
-        voice::VoiceEvent::State(s) => match s {
-            "listening" => {
-                let mac = crate::os::is_mac();
-                let key = keymap::pretty(&keymap::first_key("voice", mac), mac);
-                let text = format!(
-                    "\u{25cf} LISTENING  \u{00b7}  {} TO STOP  \u{00b7}  ESC TO CANCEL",
-                    key
-                );
-                voice_pill(state, &text);
-            }
-            "thinking" => {
-                voice_pill(state, "\u{2026} THINKING");
-            }
-            "speaking" => {}
-            "idle" => {
-                voice_pill_clear(state);
-            }
-            _ => {}
-        },
-        voice::VoiceEvent::Level(x) => {
-            let listening = {
-                let s = state.borrow();
-                match &s.voice {
-                    Some(v) => v.borrow().state() == "listening",
-                    None => false,
-                }
-            };
-            if !listening {
-                return;
-            }
-            let now = Instant::now();
-            let last = state.borrow().voice_level_at.get();
-            if now.duration_since(last) < Duration::from_millis(100) {
-                return;
-            }
-            state.borrow().voice_level_at.set(now);
-            let mac = crate::os::is_mac();
-            let key = keymap::pretty(&keymap::first_key("voice", mac), mac);
-            let bars = level_bars(x);
-            let text = format!(
-                "\u{25cf} LISTENING {}  \u{00b7}  {} TO STOP  \u{00b7}  ESC TO CANCEL",
-                bars, key
-            );
-            voice_pill(state, &text);
-        }
-        voice::VoiceEvent::Error(text) => {
-            toast(state, &text, 5000);
-        }
-        voice::VoiceEvent::Text(sentence) => {
-            handle_spoken(state, &sentence);
-        }
-    }
-}
-
-fn valid_host(h: &str) -> bool {
-    if h.is_empty() || h.len() > 253 {
-        return false;
-    }
-    h.chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-')
-}
-
-fn ssh_hosts() -> Vec<String> {
-    let data_dir = focus_data_dir();
-    let path = std::env::var("VAANAM_SSH_CONFIG")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .map(PathBuf::from);
-    let hosts = sshpick::load_hosts(path.as_deref());
-    let recent = sshpick::recent_aliases(&data_dir);
-    let sorted = sshpick::sorted_hosts(hosts, &recent);
-    sorted.into_iter().map(|h| h.alias).collect()
-}
-
-fn type_into_terminal(state: &Rc<RefCell<State>>, text: &str) {
-    let s = state.borrow();
-    if let Some(t) = active_tab(&s) {
-        t.panes.active().set_prompt_text(text);
-    }
-}
-
-fn speak_answer(state: &Rc<RefCell<State>>, text: &str) {
-    let (voice, speak) = {
-        let s = state.borrow();
-        (s.voice.clone(), s.cfg.voice.speak)
-    };
-    if !speak {
-        return;
-    }
-    if let Some(v) = voice {
-        v.borrow_mut().speak(text);
-    }
-}
-
-fn handle_focus_intent(
-    state: &Rc<RefCell<State>>,
-    cmd: &str,
-    minutes: Option<u32>,
-    text: Option<&str>,
-) {
-    match cmd {
-        "start" => {
-            let m = minutes.map(|v| v as f64).unwrap_or(25.0);
-            focus_action_start(state, m);
-            toast(state, "VOICE \u{00b7} FOCUS START", 2500);
-            speak_answer(state, "focus started");
-        }
-        "break" => {
-            focus_action_break(state);
-            toast(state, "VOICE \u{00b7} BREAK", 2500);
-            speak_answer(state, "break");
-        }
-        "stop" => {
-            focus_action_stop(state);
-            toast(state, "VOICE \u{00b7} FOCUS STOP", 2500);
-            speak_answer(state, "focus stopped");
-        }
-        "skip" => {
-            focus_action_break(state);
-            toast(state, "VOICE \u{00b7} SKIP BREAK", 2500);
-            speak_answer(state, "back to work");
-        }
-        "where" => {
-            let line = focus_where_line(state);
-            toast(state, &line, 4000);
-            speak_answer(state, "where you were");
-        }
-        "next" => {
-            focus_action_start(state, 15.0);
-            toast(state, "VOICE \u{00b7} NEXT STEP", 2500);
-            speak_answer(state, "next step");
-        }
-        "jot" => {
-            if let Some(t) = text {
-                focus_jot_text(state, t);
-                toast(state, "VOICE \u{00b7} PARKED", 2500);
-                speak_answer(state, "parked");
-            }
-        }
-        _ => {
-            toast(state, &format!("NOT UNDERSTOOD \u{00b7} \"{}\"", cmd), 3000);
-        }
-    }
-}
-
-fn handle_fallback(state: &Rc<RefCell<State>>, sentence: &str) {
-    let trimmed = sentence.trim();
-    if trimmed.is_empty() {
-        toast(state, "I HEARD NOTHING", 2500);
-        return;
-    }
-    let router = nl::Router::new();
-    if let Some(a) = router.resolve(trimmed) {
-        if a.confident && !a.command.is_empty() {
-            type_into_terminal(state, &a.command);
-            toast(state, &format!("VOICE \u{00b7} {}", a.command), 2500);
-            return;
-        }
-    }
-    let ai_on = {
-        let s = state.borrow();
-        s.ai_client.enabled()
-    };
-    if ai_on {
-        action_ask_query(state, trimmed);
-    } else {
-        toast(state, &format!("NOT UNDERSTOOD \u{00b7} \"{}\"", trimmed), 3000);
-    }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum SpokenPlan {
-    RunAction(String),
-    SetTheme(String),
-    NextTheme,
-    OpenSsh(String),
-    TypeLine(String),
-    Focus { cmd: String, minutes: Option<u32>, text: Option<String> },
-    Fallback(String),
-    Nothing,
-}
-
-fn spoken_plan(intent: &intents::Intent, known_action: bool) -> SpokenPlan {
-    match intent {
-        intents::Intent::None => SpokenPlan::Nothing,
-        intents::Intent::Action(id) => {
-            if known_action {
-                SpokenPlan::RunAction(id.clone())
-            } else {
-                SpokenPlan::Fallback(id.clone())
-            }
-        }
-        intents::Intent::Theme(name) => {
-            if name == "next" {
-                SpokenPlan::NextTheme
-            } else {
-                SpokenPlan::SetTheme(name.clone())
-            }
-        }
-        intents::Intent::Ssh(host) => SpokenPlan::OpenSsh(host.clone()),
-        intents::Intent::Ping(target) => {
-            if target == "all" {
-                SpokenPlan::Fallback("ping all".to_string())
-            } else if valid_host(target) {
-                SpokenPlan::TypeLine(format!("ping -c 4 {}", target))
-            } else {
-                SpokenPlan::Fallback(target.clone())
-            }
-        }
-        intents::Intent::Focus { cmd, minutes, text } => match cmd.as_str() {
-            "start" | "break" | "stop" | "skip" | "where" | "next" | "jot" => {
-                SpokenPlan::Focus {
-                    cmd: cmd.clone(),
-                    minutes: *minutes,
-                    text: text.clone(),
-                }
-            }
-            _ => SpokenPlan::Fallback(cmd.clone()),
-        },
-        intents::Intent::Unknown(s) => SpokenPlan::Fallback(s.clone()),
-    }
-}
-
-fn handle_spoken(state: &Rc<RefCell<State>>, sentence: &str) {
-    let clusters: Vec<(String, Vec<String>)> = Vec::new();
-    let hosts = ssh_hosts();
-    let themes: Vec<String> = themes::ORDER.iter().map(|s| s.to_string()).collect();
-    let intent = intents::parse(sentence, &clusters, &hosts, &themes);
-    {
-        let mut s = state.borrow_mut();
-        s.voice_last = sentence.to_string();
-        s.voice_last_intent = format!("{:?}", intent);
-    }
-    let known = match &intent {
-        intents::Intent::Action(id) => keymap::get(id).is_some(),
-        _ => false,
-    };
-    let plan = spoken_plan(&intent, known);
-    match plan {
-        SpokenPlan::RunAction(id) => {
-            run_action(state, &id, None, coach::Via::Typed);
-            let label = keymap::get(&id).map(|sc| sc.label.clone()).unwrap_or_default();
-            toast(state, &format!("VOICE \u{00b7} {}", label), 2500);
-            speak_answer(state, &label);
-        }
-        SpokenPlan::SetTheme(name) => {
-            set_theme_by_name(state, &name);
-            toast(state, &format!("VOICE \u{00b7} {} SKY", name.to_uppercase()), 2500);
-            speak_answer(state, &format!("{} sky", name));
-        }
-        SpokenPlan::NextTheme => {
-            run_action(state, "next-sky", None, coach::Via::Typed);
-            toast(state, "VOICE \u{00b7} NEXT SKY", 2500);
-            speak_answer(state, "next sky");
-        }
-        SpokenPlan::OpenSsh(host) => {
-            let sp = state.borrow().sshpick.clone();
-            if !sp.is_open() {
-                action_ssh(state);
-            }
-            sp.set_filter(&host);
-            toast(state, &format!("VOICE \u{00b7} SSH {}", host), 2500);
-            speak_answer(state, &format!("ssh {}", host));
-        }
-        SpokenPlan::TypeLine(line) => {
-            type_into_terminal(state, &line);
-            toast(state, &format!("VOICE \u{00b7} {}", line), 2500);
-        }
-        SpokenPlan::Focus { cmd, minutes, text } => {
-            handle_focus_intent(state, &cmd, minutes, text.as_deref());
-        }
-        SpokenPlan::Fallback(s) => {
-            if s == "ping all" {
-                toast(state, "PING ALL NEEDS CLUSTERS \u{00b7} NOT IN THIS BUILD", 3000);
-            } else {
-                handle_fallback(state, &s);
-            }
-        }
-        SpokenPlan::Nothing => {
-            toast(state, "I HEARD NOTHING", 2500);
-        }
-    }
 }
 
 fn action_split(state: &Rc<RefCell<State>>, vertical_divider: bool) {
@@ -1870,6 +1571,28 @@ fn sync_focus_margin(state: &Rc<RefCell<State>>) {
     };
     for w in widgets {
         w.set_margin_top(10 + inset);
+    }
+}
+
+fn sync_frame_room(state: &Rc<RefCell<State>>) {
+    let (frame, hud, top_handle, panel_shown, zen) = {
+        let s = state.borrow();
+        (
+            s.frame.clone(),
+            s.hud.clone(),
+            s.top_handle.clone(),
+            s.hud.is_shown(),
+            s.zen.get(),
+        )
+    };
+    let (start_room, end_room) = frame.room();
+    top_handle.set_margin_start(start_room);
+    if panel_shown && !zen {
+        hud.set_top_room(18);
+        top_handle.set_margin_end(0);
+    } else {
+        hud.set_top_room(0);
+        top_handle.set_margin_end(end_room);
     }
 }
 
@@ -2192,661 +1915,6 @@ fn close_guard(state: &Rc<RefCell<State>>, key: String, terms: &[Rc<Term>]) -> b
 
 // ------------------------------------------------------------------ focus
 
-fn focus_data_dir() -> PathBuf {
-    let base = match std::env::var("XDG_DATA_HOME") {
-        Ok(v) if !v.is_empty() => PathBuf::from(v),
-        _ => {
-            let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-            PathBuf::from(home).join(".local").join("share")
-        }
-    };
-    base.join("vaanam")
-}
-
-fn config_dir_path() -> PathBuf {
-    if let Ok(v) = std::env::var("VAANAM_CONFIG_DIR") {
-        if !v.is_empty() {
-            return PathBuf::from(v);
-        }
-    }
-    if let Ok(v) = std::env::var("XDG_CONFIG_HOME") {
-        if !v.is_empty() {
-            return PathBuf::from(v).join("vaanam");
-        }
-    }
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/".to_string());
-    PathBuf::from(home).join(".config").join("vaanam")
-}
-
-fn session_path() -> PathBuf {
-    config_dir_path().join("session.json")
-}
-
-fn first_run_marker() -> PathBuf {
-    config_dir_path().join(".first-run-done")
-}
-
-fn config_file_exists() -> bool {
-    config_dir_path().join("config.json").is_file()
-}
-
-fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
-    match std::env::var("VAANAM_RESTORE").ok().as_deref() {
-        Some("1") => true,
-        Some("0") => false,
-        _ => {
-            let blocking = opts.exec.is_some()
-                || opts.script.is_some()
-                || opts.self_test
-                || opts.seconds.is_some()
-                || opts.shot.is_some()
-                || opts.cwd.is_some();
-            cfg.restore_session && !blocking
-        }
-    }
-}
-
-fn session_now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-fn fill_pane_scrollback(
-    layout: &mut session::Layout,
-    texts: &[Option<String>],
-    idx: &mut usize,
-) {
-    match layout {
-        session::Layout::Pane { scrollback, .. } => {
-            if let Some(t) = texts.get(*idx) {
-                *scrollback = t.clone();
-            }
-            *idx += 1;
-        }
-        session::Layout::Split { first, second, .. } => {
-            fill_pane_scrollback(first, texts, idx);
-            fill_pane_scrollback(second, texts, idx);
-        }
-    }
-}
-
-fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
-    let (tabs, active_tab, width, height, maximized, theme, font_scale, restore_sb, restore_lines) = {
-        let s = state.borrow();
-        let restore_sb = s.cfg.restore_scrollback;
-        let restore_lines = s.cfg.restore_lines;
-        let mut tabs: Vec<session::TabState> = Vec::new();
-        for t in s.tabs.iter() {
-            let mut layout = t.panes.layout();
-            let texts: Vec<Option<String>> = if restore_sb {
-                t.panes
-                    .terms()
-                    .iter()
-                    .map(|term| {
-                        let raw = term.history_text(restore_lines);
-                        if raw.trim().is_empty() {
-                            None
-                        } else {
-                            let cleaned = session::strip_restored(&raw);
-                            let trimmed =
-                                session::trim_scrollback(&cleaned, restore_lines, 65536);
-                            if trimmed.is_empty() {
-                                None
-                            } else {
-                                Some(session::redact_scrollback(&trimmed))
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut idx = 0usize;
-            fill_pane_scrollback(&mut layout, &texts, &mut idx);
-            let active_pane = t.panes.active_index();
-            tabs.push(session::TabState {
-                layout,
-                active_pane,
-            });
-        }
-        let active_tab = s
-            .tabs
-            .iter()
-            .position(|t| t.id == s.active_id)
-            .unwrap_or(0);
-        let width = s.window.default_width();
-        let height = s.window.default_height();
-        let maximized = s.window.is_maximized();
-        let theme = s.theme.name.to_string();
-        let font_scale = s.font_scale;
-        (
-            tabs,
-            active_tab,
-            width,
-            height,
-            maximized,
-            theme,
-            font_scale,
-            restore_sb,
-            restore_lines,
-        )
-    };
-    let _ = (restore_sb, restore_lines);
-    session::Session {
-        version: 2,
-        tabs,
-        active_tab,
-        width: Some(width),
-        height: Some(height),
-        maximized,
-        theme: Some(theme),
-        font_scale: Some(font_scale),
-        saved_at: session_now_secs(),
-    }
-}
-
-fn save_session(state: &Rc<RefCell<State>>) {
-    let sess = build_session(state);
-    let text = session::to_json(&sess);
-    let path = session_path();
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-    }
-    match session::save_atomic(&path, &text) {
-        Ok(()) => {
-            let bytes = text.len();
-            let s = state.borrow();
-            *s.session_last_text.borrow_mut() = text;
-            s.session_last_bytes.set(bytes);
-        }
-        Err(e) => {
-            eprintln!("vaanam-rs: save session: {}", e);
-        }
-    }
-}
-
-fn session_text_without_saved_at(text: &str) -> String {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(mut v) => {
-            if let Some(obj) = v.as_object_mut() {
-                obj.remove("saved_at");
-            }
-            serde_json::to_string(&v).unwrap_or_else(|_| text.to_string())
-        }
-        Err(_) => text.to_string(),
-    }
-}
-
-fn session_changed(state: &Rc<RefCell<State>>) -> bool {
-    let sess = build_session(state);
-    let text = session::to_json(&sess);
-    let new_cmp = session_text_without_saved_at(&text);
-    let s = state.borrow();
-    let last = s.session_last_text.borrow();
-    if last.is_empty() {
-        return true;
-    }
-    session_text_without_saved_at(&last) != new_cmp
-}
-
-fn session_timer_tick(state: &Rc<RefCell<State>>) {
-    if !state.borrow().session_save_ok {
-        return;
-    }
-    if !session_changed(state) {
-        return;
-    }
-    save_session(state);
-}
-
-fn schedule_session_timer(state: &Rc<RefCell<State>>) {
-    let st = state.clone();
-    glib::timeout_add_local(Duration::from_secs(60), move || {
-        session_timer_tick(&st);
-        glib::ControlFlow::Continue
-    });
-}
-
-fn pane_texts_from_layout(layout: &session::Layout) -> Vec<Option<String>> {
-    let mut out = Vec::new();
-    collect_pane_texts(layout, &mut out);
-    out
-}
-
-fn collect_pane_texts(layout: &session::Layout, out: &mut Vec<Option<String>>) {
-    match layout {
-        session::Layout::Pane { scrollback, .. } => out.push(scrollback.clone()),
-        session::Layout::Split { first, second, .. } => {
-            collect_pane_texts(first, out);
-            collect_pane_texts(second, out);
-        }
-    }
-}
-
-fn pane_cwds_from_layout(layout: &session::Layout) -> Vec<Option<String>> {
-    let mut out = Vec::new();
-    collect_pane_cwds(layout, &mut out);
-    out
-}
-
-fn collect_pane_cwds(layout: &session::Layout, out: &mut Vec<Option<String>>) {
-    match layout {
-        session::Layout::Pane { cwd, .. } => out.push(cwd.clone()),
-        session::Layout::Split { first, second, .. } => {
-            collect_pane_cwds(first, out);
-            collect_pane_cwds(second, out);
-        }
-    }
-}
-
-fn restore_tab(
-    state: &Rc<RefCell<State>>,
-    tab: &session::TabState,
-    saved_at: i64,
-    now: i64,
-) -> Option<usize> {
-    let steps = tab.layout.build_steps();
-    let cwds = pane_cwds_from_layout(&tab.layout);
-    let texts = pane_texts_from_layout(&tab.layout);
-    let restore_sb = state.borrow().cfg.restore_scrollback;
-    let banner = session::restore_banner(saved_at, now);
-    let first_cwd = cwds
-        .first()
-        .and_then(|c| c.clone())
-        .filter(|d| std::path::Path::new(d).is_dir());
-    let first_text = if restore_sb {
-        texts.first().and_then(|t| t.clone())
-    } else {
-        None
-    };
-    let tab_id = add_tab_restored(
-        state,
-        first_cwd.as_deref(),
-        None,
-        first_text.as_deref(),
-        Some(&banner),
-    );
-    let panes = {
-        let s = state.borrow();
-        match find_tab_index(&s, tab_id) {
-            Some(i) => s.tabs[i].panes.clone(),
-            None => return Some(tab_id),
-        }
-    };
-    for (step_i, (idx, vertical, ratio)) in steps.iter().enumerate() {
-        let pane_index = step_i + 1;
-        let cwd = cwds
-            .get(pane_index)
-            .and_then(|c| c.clone())
-            .filter(|d| std::path::Path::new(d).is_dir());
-        let text = if restore_sb {
-            texts.get(pane_index).and_then(|t| t.clone())
-        } else {
-            None
-        };
-        let term = make_term_restored(
-            state,
-            cwd.as_deref(),
-            None,
-            text.as_deref(),
-            Some(&banner),
-        );
-        wire_term(state, &term, tab_id, &panes);
-        panes.split_at(*idx, *vertical, term, *ratio);
-    }
-    panes.set_active_index(tab.active_pane);
-    Some(tab_id)
-}
-
-fn first_run_hint_text() -> String {
-    if crate::os::is_mac() {
-        "\u{2318}/  \u{00b7}  SHORTCUTS      \u{2318}K  \u{00b7}  EVERYTHING ELSE".to_string()
-    } else {
-        "F1  \u{00b7}  SHORTCUTS      CTRL+SHIFT+P  \u{00b7}  EVERYTHING ELSE".to_string()
-    }
-}
-
-fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {
-    let st = state.clone();
-    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
-        let text = first_run_hint_text();
-        toast(&st, &text, 2500);
-        let marker = first_run_marker();
-        if let Some(dir) = marker.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&marker, b"");
-        let st2 = st.clone();
-        glib::timeout_add_local_once(Duration::from_millis(4500), move || {
-            let text2 = first_run_hint_text();
-            toast(&st2, &text2, 2500);
-        });
-    });
-}
-
-fn focus_cfg_f64(cfg: &config::Config, key: &str, default: f64) -> f64 {
-    match cfg.focus.get(key) {
-        Some(serde_json::Value::Number(n)) => n.as_f64().unwrap_or(default),
-        Some(serde_json::Value::String(s)) => s.parse().unwrap_or(default),
-        _ => default,
-    }
-}
-
-fn focus_cfg_bool(cfg: &config::Config, key: &str, default: bool) -> bool {
-    match cfg.focus.get(key) {
-        Some(serde_json::Value::Bool(b)) => *b,
-        Some(serde_json::Value::Number(n)) => n.as_i64().map(|v| v != 0).unwrap_or(default),
-        _ => default,
-    }
-}
-
-fn focus_interval_ms(cfg: &config::Config) -> u64 {
-    let scale = focus_cfg_f64(cfg, "focus.time_scale", 1.0);
-    let scale = if scale.is_finite() && scale > 1.0 {
-        scale
-    } else {
-        1.0
-    };
-    let ms = (1000.0 / scale).round() as u64;
-    ms.max(20)
-}
-
-fn focus_update_bar(state: &Rc<RefCell<State>>) {
-    let snap = {
-        let s = state.borrow();
-        let sess = s.focus.borrow();
-        sess.snapshot()
-    };
-    let bar = state.borrow().focusbar.clone();
-    bar.update(&snap);
-    sync_focus_margin(state);
-}
-
-fn focus_focus_terminal(state: &Rc<RefCell<State>>) {
-    let panes = {
-        let s = state.borrow();
-        active_tab(&s).map(|t| t.panes.clone())
-    };
-    if let Some(p) = panes {
-        p.focus_active();
-    }
-}
-
-/// Give the keyboard to the active terminal unless an entry or an open
-/// overlay (bar, star map, key list, find bar, ask bar, ssh picker) owns it.
-fn focus_terminal_if_free(state: &Rc<RefCell<State>>) {
-    let (win, open) = {
-        let s = state.borrow();
-        let open = s.keys_overlay.is_open()
-            || s.findbar.is_open()
-            || s.askbar.is_open()
-            || s.sshpick.is_open()
-            || s.omni.is_open()
-            || s.stars.view.is_open();
-        (s.window.clone(), open)
-    };
-    if open {
-        return;
-    }
-    if let Some(w) = gtk4::prelude::GtkWindowExt::focus(&win) {
-        if w.is::<gtk4::Entry>() || w.is::<gtk4::TextView>() {
-            return;
-        }
-    }
-    focus_focus_terminal(state);
-}
-
-fn focus_calm_on(state: &Rc<RefCell<State>>) {
-    let cfg = state.borrow().cfg.clone();
-    if !focus_cfg_bool(&cfg, "focus.calm", true) {
-        return;
-    }
-    state.borrow().focus_calm.set(true);
-    if !focus_cfg_bool(&cfg, "focus.hide_hud", true) {
-        return;
-    }
-    let (hud, shown) = {
-        let s = state.borrow();
-        (s.hud.clone(), s.hud.is_shown())
-    };
-    if shown {
-        hud.set_shown(false);
-        state.borrow().focus_hud_hidden.set(true);
-        sync_findbar_margin(state);
-    }
-}
-
-fn focus_calm_off(state: &Rc<RefCell<State>>) {
-    state.borrow().focus_calm.set(false);
-    let hidden = state.borrow().focus_hud_hidden.get();
-    if hidden {
-        state.borrow().focus_hud_hidden.set(false);
-        let hud = state.borrow().hud.clone();
-        hud.set_shown(true);
-        sync_findbar_margin(state);
-    }
-}
-
-fn focus_where_line(state: &Rc<RefCell<State>>) -> String {
-    let info = {
-        let s = state.borrow();
-        let sess = s.focus.borrow();
-        sess.where_was_i()
-    };
-    let mut parts: Vec<String> = Vec::new();
-    let step = info.get("step").and_then(|v| v.as_str()).unwrap_or("");
-    let goal = info.get("goal").and_then(|v| v.as_str()).unwrap_or("");
-    if !step.is_empty() {
-        parts.push(format!("You were on: {}.", step));
-    } else if !goal.is_empty() {
-        parts.push(format!("You were on: {}.", goal));
-    }
-    let cmd = info
-        .get("last_command")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if !cmd.is_empty() {
-        let ago = info.get("ago_s").and_then(|v| v.as_i64()).unwrap_or(0);
-        let mins = ago / 60;
-        if mins < 1 {
-            parts.push(format!("Last command: {} (just now).", cmd));
-        } else {
-            parts.push(format!("Last command: {} ({} min ago).", cmd, mins));
-        }
-    }
-    if parts.is_empty() {
-        "Nothing to go back to yet.".to_string()
-    } else {
-        parts.join(" ")
-    }
-}
-
-fn focus_handle_event(state: &Rc<RefCell<State>>, ev: &focus::Event) {
-    match ev.name.as_str() {
-        "sprint-done" => {
-            let bar = state.borrow().focusbar.clone();
-            bar.celebrate();
-        }
-        "break-start" => {}
-        "hyperfocus" => {
-            let mins = ev.data.get("minutes").and_then(|v| v.as_i64()).unwrap_or(0);
-            let text = format!(
-                "{} minutes without a real break. Stand up now. The code will wait.",
-                mins
-            );
-            let bar = state.borrow().focusbar.clone();
-            bar.flash_text(&text, 4.0);
-        }
-        "welcome-back" => {
-            let line = focus_where_line(state);
-            if !line.is_empty() {
-                let bar = state.borrow().focusbar.clone();
-                bar.flash_text(&line, 4.0);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn focus_ensure_tick(state: &Rc<RefCell<State>>) {
-    if state.borrow().focus_tick.get() {
-        return;
-    }
-    state.borrow().focus_tick.set(true);
-    let st = state.clone();
-    let cfg = state.borrow().cfg.clone();
-    let interval = focus_interval_ms(&cfg);
-    glib::timeout_add_local(Duration::from_millis(interval), move || {
-        let (events, snap, is_off) = {
-            let s = st.borrow();
-            let mut sess = s.focus.borrow_mut();
-            let events = sess.tick();
-            let snap = sess.snapshot();
-            let is_off = sess.state() == "off";
-            (events, snap, is_off)
-        };
-        for ev in &events {
-            focus_handle_event(&st, ev);
-        }
-        {
-            let bar = st.borrow().focusbar.clone();
-            bar.update(&snap);
-        }
-        sync_focus_margin(&st);
-        if is_off {
-            st.borrow().focus_tick.set(false);
-            return glib::ControlFlow::Break;
-        }
-        glib::ControlFlow::Continue
-    });
-}
-
-fn focus_action_start(state: &Rc<RefCell<State>>, minutes: f64) {
-    let state_name = {
-        let s = state.borrow();
-        let sess = s.focus.borrow();
-        sess.state().to_string()
-    };
-    if minutes == 15.0 && state_name == "sprint" {
-        let next = {
-            let s = state.borrow();
-            let mut sess = s.focus.borrow_mut();
-            let _ = sess.check_next();
-            sess.current_step().map(|(_, _, t)| t)
-        };
-        let text = next.unwrap_or_else(|| "step done".to_string());
-        let bar = state.borrow().focusbar.clone();
-        bar.flash_text(&text, 4.0);
-        focus_update_bar(state);
-        return;
-    }
-    if minutes == 15.0 && state_name == "break" {
-        {
-            let s = state.borrow();
-            s.focus.borrow_mut().skip_break();
-        }
-        focus_update_bar(state);
-        return;
-    }
-    {
-        let s = state.borrow();
-        s.focus.borrow_mut().start(None, Some(minutes));
-    }
-    focus_calm_on(state);
-    focus_ensure_tick(state);
-    focus_update_bar(state);
-}
-
-fn focus_action_break(state: &Rc<RefCell<State>>) {
-    let state_name = {
-        let s = state.borrow();
-        let sess = s.focus.borrow();
-        sess.state().to_string()
-    };
-    match state_name.as_str() {
-        "sprint" => {
-            let s = state.borrow();
-            s.focus.borrow_mut().take_break(None);
-        }
-        "break" => {
-            let s = state.borrow();
-            s.focus.borrow_mut().skip_break();
-        }
-        _ => {}
-    }
-    focus_update_bar(state);
-}
-
-fn focus_action_extend(state: &Rc<RefCell<State>>) {
-    {
-        let s = state.borrow();
-        s.focus.borrow_mut().extend(5.0);
-    }
-    focus_update_bar(state);
-}
-
-fn focus_action_pause(state: &Rc<RefCell<State>>) {
-    let state_name = {
-        let s = state.borrow();
-        let sess = s.focus.borrow();
-        sess.state().to_string()
-    };
-    {
-        let s = state.borrow();
-        let mut sess = s.focus.borrow_mut();
-        if state_name == "paused" {
-            sess.resume();
-        } else {
-            sess.pause("user");
-        }
-    }
-    focus_update_bar(state);
-}
-
-fn focus_action_stop(state: &Rc<RefCell<State>>) {
-    {
-        let s = state.borrow();
-        s.focus.borrow_mut().stop();
-    }
-    focus_calm_off(state);
-    focus_update_bar(state);
-}
-
-fn focus_jot_text(state: &Rc<RefCell<State>>, text: &str) {
-    let path = {
-        let s = state.borrow();
-        let mut sess = s.focus.borrow_mut();
-        sess.jot(text)
-    };
-    if !path.is_empty() {
-        let bar = state.borrow().focusbar.clone();
-        bar.flash_text("parked", 4.0);
-    }
-}
-
-fn focus_jot_prompt(state: &Rc<RefCell<State>>) {
-    let entry = state.borrow().focus_jot_entry.clone();
-    entry.set_text("");
-    entry.set_visible(true);
-    entry.grab_focus();
-}
-
-fn focus_note_input(state: &Rc<RefCell<State>>) {
-    let now = Instant::now();
-    let last = state.borrow().focus_last_input.get();
-    if now.duration_since(last) < Duration::from_secs(1) {
-        return;
-    }
-    state.borrow().focus_last_input.set(now);
-    {
-        let s = state.borrow();
-        s.focus.borrow_mut().note_input();
-    }
-    focus_update_bar(state);
-}
-
 fn normalize_key(keyval: gdk::Key) -> String {
     use gdk::Key;
     if keyval == Key::Page_Down {
@@ -3002,1635 +2070,6 @@ fn mac_text_key_action(
 
 // ------------------------------------------------------------------ screenshot
 
-fn take_shot(overlay: &Overlay, win: &ApplicationWindow, path: &std::path::Path) {
-    let w = overlay.width().max(1) as f64;
-    let h = overlay.height().max(1) as f64;
-    let paintable = gtk4::WidgetPaintable::new(Some(overlay));
-    let snapshot = gtk4::Snapshot::new();
-    paintable.snapshot(&snapshot, w, h);
-    let node = match snapshot.to_node() {
-        Some(n) => n,
-        None => {
-            eprintln!("vaanam-rs: snapshot produced no node");
-            return;
-        }
-    };
-    let native = match win.native() {
-        Some(n) => n,
-        None => {
-            eprintln!("vaanam-rs: window has no native surface");
-            return;
-        }
-    };
-    let renderer = match native.renderer() {
-        Some(r) => r,
-        None => {
-            eprintln!("vaanam-rs: window has no renderer");
-            return;
-        }
-    };
-    let texture = renderer.render_texture(&node, None);
-    match texture.save_to_png(path) {
-        Ok(()) => println!("SHOT {}", path.display()),
-        Err(e) => eprintln!("vaanam-rs: save png {}: {}", path.display(), e),
-    }
-}
-
-// ------------------------------------------------------------------ script
-
-fn print_state(state: &Rc<RefCell<State>>) {
-    let s = state.borrow();
-    let tabs = s.tabs.len();
-    let active = s
-        .tabs
-        .iter()
-        .position(|t| t.id == s.active_id)
-        .map(|i| i + 1)
-        .unwrap_or(0);
-    let theme = s.theme.name;
-    let titles: Vec<String> = s.tabs.iter().map(|t| t.title.clone()).collect();
-    let titles_str = titles.join("|");
-    let font_scale = s.font_scale;
-    let strip_visible = s.strip.is_visible();
-    let cwd = active_tab(&s)
-        .and_then(|t| t.panes.active().cwd())
-        .unwrap_or_default();
-    let panes = active_tab(&s).map(|t| t.panes.len()).unwrap_or(0);
-    let zen = s.zen.get();
-    let mac_text_keys = s.cfg.mac_text_keys;
-    println!(
-        "STATE tabs={} active={} theme={} titles={} font_scale={:.2} strip_visible={} cwd={} panes={} zen={} mac_text_keys={}",
-        tabs, active, theme, titles_str, font_scale, strip_visible, cwd, panes, zen, mac_text_keys
-    );
-}
-
-fn run_script_step(
-    step: &str,
-    state: &Rc<RefCell<State>>,
-) -> bool {
-    let step = step.trim();
-    if step.is_empty() {
-        return false;
-    }
-    if step == "newtab" {
-        action_new_tab(state);
-    } else if step == "closetab" {
-        action_close_tab(state);
-    } else if step == "next" {
-        action_next_tab(state);
-    } else if step == "prev" {
-        action_prev_tab(state);
-    } else if let Some(n) = step.strip_prefix("goto:") {
-        match n.parse::<usize>() {
-            Ok(v) => action_goto_tab(state, v),
-            Err(_) => println!("SCRIPT bad step {}", step),
-        }
-    } else if step == "sky" {
-        action_next_sky(state);
-    } else if let Some(name) = step.strip_prefix("sky:") {
-        if name.is_empty() {
-            println!("SCRIPT bad step {}", step);
-        } else {
-            set_theme_by_name(state, name);
-        }
-    } else if let Some(rest) = step.strip_prefix("moment:") {
-        let sky = state.borrow().sky.clone();
-        let sky = match sky {
-            Some(s) => s,
-            None => {
-                println!("MOMENTS no sky");
-                return false;
-            }
-        };
-        if rest == "meteor" || rest.starts_with("meteor:") {
-            let strength = rest
-                .strip_prefix("meteor:")
-                .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(1.0);
-            sky.meteor(strength);
-        } else if rest == "ember" || rest.starts_with("ember:") {
-            let strength = rest
-                .strip_prefix("ember:")
-                .and_then(|v| v.parse::<f32>().ok())
-                .unwrap_or(1.0);
-            sky.ember(strength);
-        } else if let Some(v) = rest.strip_prefix("moon:") {
-            if v == "off" {
-                sky.set_progress(None);
-            } else {
-                match v.parse::<f32>() {
-                    Ok(n) => sky.set_progress(Some(n)),
-                    Err(_) => println!("SCRIPT bad step {}", step),
-                }
-            }
-        } else if rest == "freeze" {
-            sky.freeze_moments(true);
-            println!("MOMENTS frozen=true");
-        } else if rest == "thaw" {
-            sky.freeze_moments(false);
-            println!("MOMENTS frozen=false");
-        } else {
-            println!("SCRIPT bad step {}", step);
-        }
-    } else if step == "moments?" {
-        let sky = state.borrow().sky.clone();
-        match sky {
-            Some(s) => println!("MOMENTS {}", s.moments_line()),
-            None => println!("MOMENTS no sky"),
-        }
-    } else if step == "zoom+" {
-        action_zoom_in(state);
-    } else if step == "zoom-" {
-        action_zoom_out(state);
-    } else if step == "zoom0" {
-        action_zoom_reset(state);
-    } else if let Some(text) = step.strip_prefix("type:") {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&*s) {
-            let term = t.panes.active();
-            term.feed_text(&format!("{}\n", text));
-            let cwd = term.cwd();
-            s.focus.borrow_mut().note_command(text, cwd.as_deref());
-        }
-    } else if let Some(text) = step.strip_prefix("keys:") {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&*s) {
-            let term = t.panes.active();
-            term.ghost().note_typed();
-            term.feed_text(text);
-        }
-    } else if let Some(name) = step.strip_prefix("press:") {
-        if name == "Esc" && voice_cancel_if_active(state) {
-            return false;
-        }
-        let fb = state.borrow().findbar.clone();
-        let ab = state.borrow().askbar.clone();
-        let ov = state.borrow().keys_overlay.clone();
-        let sp = state.borrow().sshpick.clone();
-        if sp.is_open() && matches!(name, "Down" | "Up" | "Enter" | "Esc") {
-            match name {
-                "Down" => sp.move_selection(1),
-                "Up" => sp.move_selection(-1),
-                "Enter" => {
-                    sp.activate_selected();
-                }
-                "Esc" => sp.close(),
-                _ => {}
-            }
-        } else if fb.is_open() && (name == "Enter" || name == "Esc") {
-            if name == "Enter" {
-                fb.step(false);
-            } else {
-                fb.close();
-            }
-        } else if ab.is_open() && (name == "Enter" || name == "Esc") {
-            if name == "Enter" {
-                ab.press_enter();
-            } else {
-                ab.close();
-            }
-        } else if ov.is_open() && matches!(name, "Down" | "Up" | "Enter" | "Esc") {
-            match name {
-                "Down" => ov.move_selection(1),
-                "Up" => ov.move_selection(-1),
-                "Enter" => {
-                    ov.activate_selected();
-                }
-                "Esc" => ov.close(),
-                _ => {}
-            }
-        } else if name == "CtrlU" {
-            let s = state.borrow();
-            if let Some(t) = active_tab(&*s) {
-                t.panes.active().feed_text("\x15");
-            }
-        } else if name == "Down" || name == "Up" {
-            let s = state.borrow();
-            if let Some(t) = active_tab(&*s) {
-                let seq = if name == "Down" { "\x1b[B" } else { "\x1b[A" };
-                t.panes.active().feed_text(seq);
-            }
-        } else {
-            let typed_before = if name == "Enter" {
-                let s = state.borrow();
-                active_tab(&s).and_then(|t| t.panes.active().ghost().typed())
-            } else {
-                None
-            };
-            if name == "Enter" {
-                let held = {
-                    let s = state.borrow();
-                    match active_tab(&s) {
-                        Some(t) => {
-                            let term = t.panes.active();
-                            match &typed_before {
-                                Some(line) if !line.is_empty() => term.check_risk(line),
-                                _ => false,
-                            }
-                        }
-                        None => false,
-                    }
-                };
-                if held {
-                    return false;
-                }
-            }
-            let consumed = ghost_key(state, name);
-            if name == "Enter" {
-                let s = state.borrow();
-                if let Some(t) = active_tab(&*s) {
-                    let term = t.panes.active();
-                    term.feed_text("\n");
-                    if !consumed {
-                        if let Some(line) = typed_before {
-                            if !line.is_empty() {
-                                let cwd = term.cwd();
-                                s.focus.borrow_mut().note_command(&line, cwd.as_deref());
-                            }
-                        }
-                    }
-                }
-            }
-            let _ = consumed;
-        }
-    } else if let Some(combo) = step.strip_prefix("textkey:") {
-        let mut ctrl = false;
-        let mut shift = false;
-        let mut alt = false;
-        let mut cmd = false;
-        let mut key: Option<&str> = None;
-        let mut bad = combo.is_empty();
-        if !bad {
-            let parts: Vec<&str> = combo.split('+').collect();
-            for (i, p) in parts.iter().enumerate() {
-                let last = i + 1 == parts.len();
-                if last {
-                    if p.is_empty() {
-                        bad = true;
-                    } else {
-                        key = Some(p);
-                    }
-                } else {
-                    match *p {
-                        "ctrl" => ctrl = true,
-                        "shift" => shift = true,
-                        "alt" => alt = true,
-                        "cmd" => cmd = true,
-                        _ => bad = true,
-                    }
-                }
-            }
-        }
-        let handled = match key {
-            Some(k) if !bad => mac_text_key_action(state, k, ctrl, shift, alt, cmd),
-            _ => false,
-        };
-        println!("TEXTKEY {} handled={}", combo, handled);
-    } else if step == "risk?" {
-        let (held, last) = {
-            let s = state.borrow();
-            let mut held = 0usize;
-            let mut last = String::new();
-            for t in s.tabs.iter() {
-                for term in t.panes.terms() {
-                    let (n, rule) = term.risk_debug();
-                    held += n;
-                    if !rule.is_empty() {
-                        last = rule;
-                    }
-                }
-            }
-            (held, last)
-        };
-        let last_s = if last.is_empty() { "-".to_string() } else { last };
-        println!("RISK held={} last={}", held, last_s);
-    } else if step == "nl?" {
-        let (shown, kind, cmd, source) = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => {
-                    let term = t.panes.active();
-                    let g = term.ghost();
-                    let vis = g.shows_plain_english();
-                    let (kind, cmd, source) = g.nl_debug();
-                    (vis, kind, cmd, source)
-                }
-                None => (false, "none".to_string(), String::new(), String::new()),
-            }
-        };
-        let cmd_s = if cmd.is_empty() { "-".to_string() } else { cmd };
-        let src_s = if source.is_empty() { "-".to_string() } else { source };
-        println!(
-            "NL shown={} kind={} cmd={} source={}",
-            shown, kind, cmd_s, src_s
-        );
-    } else if step == "ghost" {
-        let (visible, typed, suffix) = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => {
-                    let term = t.panes.active();
-                    let g = term.ghost();
-                    let vis = g.visible_suffix().is_some();
-                    let typed = g.typed().unwrap_or_default();
-                    let suffix = g.visible_suffix().unwrap_or_default();
-                    (vis, typed, suffix)
-                }
-                None => (false, String::new(), String::new()),
-            }
-        };
-        let typed_s = if typed.is_empty() { "-".to_string() } else { typed };
-        let suffix_s = if suffix.is_empty() { "-".to_string() } else { suffix };
-        let dbg = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => t.panes.active().ghost().debug_line(),
-                None => "why=no-prompt fg=- prompt=- keyed=false".to_string(),
-            }
-        };
-        println!(
-            "GHOST visible={} typed={} suffix={} {}",
-            visible, typed_s, suffix_s, dbg
-        );
-    } else if step == "panes?" {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&s) {
-            println!("{}", t.panes.dump());
-        }
-    } else if step == "topbar?" {
-        let line = state.borrow().topbar.state_line();
-        println!("{}", line);
-    } else if step == "text?" {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&s) {
-            let terms = t.panes.terms();
-            for (i, term) in terms.iter().enumerate() {
-                let text = term.recent_text(200);
-                let last = text
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                println!("TEXT pane={} {}", i + 1, last);
-            }
-        }
-    } else if step == "lines?" {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&s) {
-            let terms = t.panes.terms();
-            for (i, term) in terms.iter().enumerate() {
-                let text = term.history_text(200);
-                let lines: Vec<&str> = text
-                    .lines()
-                    .map(|l| l.trim_end())
-                    .filter(|l| !l.trim().is_empty())
-                    .collect();
-                println!("LINES pane={} n={}", i + 1, lines.len());
-                let start = lines.len().saturating_sub(12);
-                for l in &lines[start..] {
-                    println!("| {}", l);
-                }
-            }
-        }
-    } else if let Some(path) = step.strip_prefix("shot:") {
-        let s = state.borrow();
-        take_shot(&s.overlay, &s.window, std::path::Path::new(path));
-    } else if step == "hud?" {
-        let hud = { state.borrow().hud.clone() };
-        println!("{}", hud.dump());
-    } else if step == "focus?" {
-        let (state_name, remaining, goal, step_i, step_n, sprints, hud_shown, bar_dump) = {
-            let s = state.borrow();
-            let sess = s.focus.borrow();
-            let snap = sess.snapshot();
-            let hud_shown = s.hud.is_shown();
-            let bar_dump = s.focusbar.dump();
-            (
-                snap.state.clone(),
-                snap.remaining_s,
-                snap.goal.clone(),
-                snap.step_index,
-                snap.step_total,
-                snap.sprints_today,
-                hud_shown,
-                bar_dump,
-            )
-        };
-        println!(
-            "FOCUS state={} remaining={} goal=\"{}\" step={}/{} sprints_today={} hud={} | {}",
-            state_name, remaining, goal, step_i, step_n, sprints, hud_shown, bar_dump
-        );
-    } else if step == "state" {
-        print_state(state);
-    } else if step == "flow?" {
-        println!("{}", flow::debug_line(state));
-    } else if step == "bar" {
-        views::toggle_bar(state);
-    } else if let Some(rest) = step.strip_prefix("bar:key:") {
-        let _ = views::bar_key(state, rest);
-    } else if let Some(text) = step.strip_prefix("bar:") {
-        views::bar_set_query(state, text);
-    } else if step == "bar?" {
-        println!("BAR {}", views::bar_state_line(state));
-    } else if step == "stars" {
-        views::toggle(state);
-    } else if step == "stars?" {
-        println!("STARS {}", views::state_line(state));
-    } else if let Some(rest) = step.strip_prefix("stars:key:") {
-        let _ = views::send_key(state, rest);
-    } else if let Some(text) = step.strip_prefix("stars:filter:") {
-        views::set_filter(state, text);
-    } else if let Some(dir_s) = step.strip_prefix("jump:") {
-        let dir = match dir_s.parse::<i32>() {
-            Ok(v) if v == -1 || v == 1 => v,
-            _ => {
-                println!("SCRIPT bad step {}", step);
-                return false;
-            }
-        };
-        let (ok, top) = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => {
-                    let term = t.panes.active();
-                    let ok = term.jump_command(dir);
-                    let top = term
-                        .widget()
-                        .vadjustment()
-                        .map(|a| a.value().floor() as i64)
-                        .unwrap_or(0);
-                    (ok, top)
-                }
-                None => (false, 0),
-            }
-        };
-        println!("JUMP ok={} top={}", ok, top);
-    } else if step == "badges?" {
-        let line = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => t.panes.active().badges_state_line(),
-                None => "BADGES total=0 shown=0 [] mark=none".to_string(),
-            }
-        };
-        println!("{}", line);
-    } else if step == "lastout?" {
-        let text = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => t.panes.active().last_output(),
-                None => None,
-            }
-        };
-        match text {
-            Some(t) => {
-                let lines: Vec<&str> = t.lines().collect();
-                println!("OUTPUT lines={}", lines.len());
-                for l in lines.iter().take(3) {
-                    println!("| {}", l);
-                }
-            }
-            None => println!("OUTPUT lines=0"),
-        }
-    } else if step == "menu?" {
-        let specs = appmenu::specs(&is_supported);
-        let dump = appmenu::dump(&specs);
-        println!("MENU {}", dump);
-    } else if let Some(rest) = step.strip_prefix("drop:") {
-        let paths: Vec<(String, bool)> = rest
-            .split('|')
-            .filter(|s| !s.is_empty())
-            .map(|s| (s.to_string(), std::path::Path::new(s).is_dir()))
-            .collect();
-        let text = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => {
-                    let term = t.panes.active();
-                    let g = term.ghost();
-                    let line = match g.typed() {
-                        Some(v) if !v.is_empty() => Some(v),
-                        _ => {
-                            if g.prompt_text().is_some() {
-                                Some(String::new())
-                            } else {
-                                None
-                            }
-                        }
-                    };
-                    dropin::text_for(&paths, line.as_deref())
-                }
-                None => String::new(),
-            }
-        };
-        println!("DROP {}", text);
-        if let Some(t) = active_term(state) {
-            views::drop_paths(state, &t, &paths);
-        }
-    } else if let Some(rest) = step.strip_prefix("hover:") {
-        let mut parts = rest.splitn(2, ',');
-        let xs = parts.next().unwrap_or("");
-        let ys = parts.next().unwrap_or("");
-        match (xs.parse::<f64>(), ys.parse::<f64>()) {
-            (Ok(x), Ok(y)) => {
-                let path = views::hover_at(state, x, y);
-                match path {
-                    Some(p) => println!("HOVER {}", p),
-                    None => println!("HOVER -"),
-                }
-            }
-            _ => println!("SCRIPT bad step {}", step),
-        }
-    } else if let Some(text) = step.strip_prefix("paste:") {
-        let text = text.replace("\\n", "\n");
-        let res = {
-            let s = state.borrow();
-            match active_tab(&s) {
-                Some(t) => t.panes.active().paste_check(&text),
-                None => Err("no terminal".to_string()),
-            }
-        };
-        match res {
-            Ok(()) => println!("PASTE sent"),
-            Err(msg) => println!("PASTE held: {}", msg),
-        }
-    } else if step == "peek" {
-        bump_peek_gen(state);
-        views::peek_action(state);
-    } else if let Some(path) = step.strip_prefix("peek:") {
-        bump_peek_gen(state);
-        views::peek_path(state, path);
-    } else if step == "peek?" {
-        let line = {
-            let s = state.borrow();
-            s.peek_card.state_line()
-        };
-        println!("PEEK {}", line);
-    } else if step == "recap?" {
-        let line = {
-            let s = state.borrow();
-            s.recap_card.state_line()
-        };
-        println!("RECAP {}", line);
-    } else if step == "daysky?" {
-        let line = {
-            let s = state.borrow();
-            s.daysky.state_line()
-        };
-        println!("{}", line);
-    } else if step == "offer?" {
-        let s = state.borrow();
-        let offer = active_tab(&s).and_then(|t| t.panes.active().ghost().offer());
-        match offer {
-            Some(o) => println!(
-                "OFFER {} hint={} fix={}",
-                o.command, o.hint, o.fix
-            ),
-            None => println!("OFFER -"),
-        }
-    } else if step == "cmds?" {
-        let s = state.borrow();
-        if let Some(t) = active_tab(&s) {
-            let term = t.panes.active();
-            let lg = term.log();
-            let active = lg.active();
-            let n = lg.recs().len();
-            let running = lg
-                .running()
-                .map(|r| r.line.clone())
-                .unwrap_or_else(|| "-".to_string());
-            let last_rec = lg.last();
-            let last = last_rec
-                .map(|r| r.line.clone())
-                .unwrap_or_else(|| "-".to_string());
-            let exit = last_rec
-                .and_then(|r| r.exit)
-                .map(|e| e.to_string())
-                .unwrap_or_else(|| "-".to_string());
-            let ms = last_rec.map(|r| r.ms).unwrap_or(-1);
-            let rows = last_rec
-                .and_then(|r| match (r.prompt_row, r.end_row) {
-                    (Some(p), Some(e)) => Some(format!("{}..{}", p, e)),
-                    _ => None,
-                })
-                .unwrap_or_else(|| "-".to_string());
-            println!(
-                "CMDS active={} n={} running={} last={} exit={} ms={} rows={}",
-                active, n, running, last, exit, ms, rows
-            );
-            let recs = lg.recs();
-            let start = recs.len().saturating_sub(5);
-            for r in &recs[start..] {
-                let row = r
-                    .prompt_row
-                    .map(|p| p.to_string())
-                    .unwrap_or_else(|| "-".to_string());
-                let ex = r
-                    .exit
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "-".to_string());
-                println!("| {} exit={} row={} {}", r.n, ex, row, r.line);
-            }
-        } else {
-            println!("CMDS active=false n=0 running=- last=- exit=- ms=-1 rows=-");
-        }
-    } else if step == "keys?" {
-        let s = state.borrow();
-        let ov = s.keys_overlay.clone();
-        let open = ov.is_open();
-        let ids = ov.visible_ids();
-        let first = ids.first().cloned().unwrap_or_default();
-        let sel = ov.selected_id().unwrap_or_else(|| "-".to_string());
-        let learned = ov.learned_count();
-        println!(
-            "KEYS open={} rows={} first={} sel={} learned={}",
-            open, ids.len(), first, sel, learned
-        );
-    } else if step == "toast?" {
-        let s = state.borrow();
-        let shown = s.toast_label.is_visible();
-        let text = s.toast_label.text().to_string();
-        println!("TOAST shown={} text=\"{}\"", shown, text);
-    } else if step == "shortcuts" {
-        let (w, h, ov, learned) = {
-            let s = state.borrow();
-            let ov = s.keys_overlay.clone();
-            let learned = s.coach.learned();
-            (s.window.width(), s.window.height(), ov, learned)
-        };
-        if !ov.is_open() {
-            ov.set_learned(&learned);
-        }
-        ov.toggle(w, h);
-    } else if let Some(text) = step.strip_prefix("find:") {
-        let fb = state.borrow().findbar.clone();
-        fb.open(text);
-        sync_findbar_margin(state);
-    } else if step == "find?" {
-        let fb = state.borrow().findbar.clone();
-        println!("{}", fb.dump());
-    } else if let Some(text) = step.strip_prefix("ask:") {
-        let ab = state.borrow().askbar.clone();
-        ab.open_ask();
-        ab.submit(text);
-    } else if step == "ask?" {
-        let ab = state.borrow().askbar.clone();
-        println!("{}", ab.dump());
-    } else if step == "ssh" {
-        action_ssh(state);
-    } else if let Some(text) = step.strip_prefix("ssh:") {
-        let sp = state.borrow().sshpick.clone();
-        if !sp.is_open() {
-            action_ssh(state);
-        }
-        sp.set_filter(text);
-    } else if step == "ssh?" {
-        let sp = state.borrow().sshpick.clone();
-        println!("{}", sp.dump());
-    } else if step == "explain" {
-        action_explain(state);
-    } else if let Some(text) = step.strip_prefix("filter:") {
-        let ov = state.borrow().keys_overlay.clone();
-        ov.set_filter(text);
-    } else if let Some(id) = step.strip_prefix("act:") {
-        run_action(state, id, None, coach::Via::Script);
-    } else if let Some(rest) = step.strip_prefix("actvia:") {
-        let mut parts = rest.splitn(2, ':');
-        let how = parts.next().unwrap_or("");
-        let id = parts.next().unwrap_or("");
-        let via = match how {
-            "overlay" => Some(coach::Via::Overlay),
-            "click" => Some(coach::Via::Click),
-            "key" => Some(coach::Via::Key),
-            "typed" => Some(coach::Via::Typed),
-            "script" => Some(coach::Via::Script),
-            _ => None,
-        };
-        match via {
-            Some(v) if !id.is_empty() => {
-                run_action(state, id, None, v);
-            }
-            _ => println!("SCRIPT bad step {}", step),
-        }
-    } else if step == "coach?" {
-        let line = {
-            let s = state.borrow();
-            s.coach.dump()
-        };
-        println!("{}", line);
-    } else if let Some(text) = step.strip_prefix("combo:") {
-        let mac = keymap::is_mac();
-        let result = match keymap::parse_combo(text) {
-            Some(c) => {
-                let mut shift = c.shift;
-                if c.key == "+" || c.key == "-" {
-                    shift = false;
-                }
-                let digit = if c.key.len() == 1 && c.key.as_bytes()[0].is_ascii_digit() {
-                    c.key.parse::<usize>().ok()
-                } else {
-                    None
-                };
-                match keymap::action_for(c.ctrl, shift, c.alt, c.cmd, &c.key, mac, &is_supported) {
-                    Some(id) => {
-                        run_action(state, id, digit, coach::Via::Script);
-                        Some(id)
-                    }
-                    None => None,
-                }
-            }
-            None => None,
-        };
-        match result {
-            Some(id) => println!("COMBO {} -> {}", text, id),
-            None => println!("COMBO {} -> none", text),
-        }
-    } else if step == "reload" {
-        reload_config(state);
-    } else if step == "cfg?" {
-        let s = state.borrow();
-        let cfg = s.cfg.clone();
-        let reloads = s.config_reloads.get();
-        println!(
-            "CFG font={} scale={:.2} scrollback={} cursor={} blink={} theme={} reloads={}",
-            cfg.font,
-            cfg.font_scale,
-            cfg.scrollback,
-            cfg.cursor_shape,
-            cfg.cursor_blink,
-            cfg.theme,
-            reloads
-        );
-    } else if let Some(text) = step.strip_prefix("say:") {
-        handle_spoken(state, text);
-    } else if step == "voice?" {
-        let (enabled, available, state_name, last, intent) = {
-            let s = state.borrow();
-            let enabled = s.cfg.voice.enabled;
-            let (available, state_name) = match &s.voice {
-                Some(v) => {
-                    let v = v.borrow();
-                    (v.available().is_ok(), v.state().to_string())
-                }
-                None => (false, "idle".to_string()),
-            };
-            let last = if s.voice_last.is_empty() {
-                "-".to_string()
-            } else {
-                s.voice_last.clone()
-            };
-            let intent = if s.voice_last_intent.is_empty() {
-                "-".to_string()
-            } else {
-                s.voice_last_intent.clone()
-            };
-            (enabled, available, state_name, last, intent)
-        };
-        println!(
-            "VOICE enabled={} available={} state={} last={} intent={}",
-            enabled, available, state_name, last, intent
-        );
-    } else if step == "session?" {
-        let (restored, tabs, panes, save_ok, last_bytes) = {
-            let s = state.borrow();
-            let restored = s.session_restored.get();
-            let tabs = s.tabs.len();
-            let panes: Vec<String> = s
-                .tabs
-                .iter()
-                .map(|t| t.panes.len().to_string())
-                .collect();
-            let save_ok = s.session_save_ok;
-            let last_bytes = s.session_last_bytes.get();
-            (restored, tabs, panes.join(","), save_ok, last_bytes)
-        };
-        println!(
-            "SESSION restored={} tabs={} panes={} save_ok={} last_bytes={}",
-            restored, tabs, panes, save_ok, last_bytes
-        );
-    } else if step == "save" {
-        if state.borrow().session_save_ok {
-            save_session(state);
-            println!("SAVE ok");
-        } else {
-            println!("SAVE off");
-        }
-    } else if step == "quit" {
-        if state.borrow().session_save_ok {
-            save_session(state);
-        }
-        return true;
-    } else {
-        println!("SCRIPT bad step {}", step);
-    }
-    false
-}
-
-fn schedule_script(
-    steps: Rc<Vec<String>>,
-    idx: Rc<RefCell<usize>>,
-    state: Rc<RefCell<State>>,
-    delay_ms: u64,
-) {
-    glib::timeout_add_local(Duration::from_millis(delay_ms), move || {
-        let i = *idx.borrow();
-        if i >= steps.len() {
-            std::process::exit(0);
-        }
-        let step = steps[i].clone();
-        *idx.borrow_mut() = i + 1;
-
-        let mut next_delay = 600u64;
-        if let Some(ms_str) = step.strip_prefix("wait:") {
-            match ms_str.parse::<u64>() {
-                Ok(ms) => next_delay = ms,
-                Err(_) => println!("SCRIPT bad step {}", step),
-            }
-        } else {
-            let quit = run_script_step(&step, &state);
-            if quit {
-                std::process::exit(0);
-            }
-        }
-
-        if *idx.borrow() >= steps.len() {
-            std::process::exit(0);
-        }
-        schedule_script(steps.clone(), idx.clone(), state.clone(), next_delay);
-        glib::ControlFlow::Break
-    });
-}
-
-fn run_discover(home: &std::path::Path, mac: bool) -> (String, i32) {
-    let found = importer::discover(home, mac);
-    let merged = importer::merge(&found);
-    (importer::report(&found, &merged), 0)
-}
-
-fn import_source_for(found: &[importer::Found], key: &str) -> String {
-    for f in found {
-        let has = match key {
-            "font" => f.font.is_some(),
-            "font_scale" => f.font_size.is_some(),
-            "scrollback" => f.scrollback.is_some(),
-            "cursor_shape" => f.cursor_shape.is_some(),
-            "cursor_blink" => f.cursor_blink.is_some(),
-            "shell" => f.shell.is_some(),
-            "opacity" => f.opacity.is_some(),
-            _ => false,
-        };
-        if has {
-            return f.source.clone();
-        }
-    }
-    "unknown".to_string()
-}
-
-fn value_display(v: &serde_json::Value) -> String {
-    match v {
-        serde_json::Value::String(s) => s.clone(),
-        other => other.to_string(),
-    }
-}
-
-fn make_private(path: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let meta = match std::fs::metadata(path) {
-        Ok(m) => m,
-        Err(_) => return,
-    };
-    if meta.permissions().mode() & 0o777 == 0o600 {
-        return;
-    }
-    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
-        eprintln!("vaanam-rs: chmod {}: {}", path.display(), e);
-    }
-}
-
-fn run_import(
-    home: &std::path::Path,
-    cfg_dir: &std::path::Path,
-    mac: bool,
-    force: bool,
-) -> (String, i32) {
-    let found = importer::discover(home, mac);
-    let merged = importer::merge(&found);
-    let patch = importer::to_config_patch(&merged);
-    let empty = patch
-        .as_object()
-        .map(|m| m.is_empty())
-        .unwrap_or(true);
-    if empty {
-        return ("nothing found\n".to_string(), 0);
-    }
-    let path = cfg_dir.join("config.json");
-    let old_exists = path.is_file();
-    let old_text = std::fs::read_to_string(&path).unwrap_or_default();
-    let (new_text, applied, kept) = importer::apply_patch(&old_text, &patch, force);
-    let mut out = String::new();
-    for key in &applied {
-        let val = patch
-            .get(key)
-            .map(value_display)
-            .unwrap_or_default();
-        let src = import_source_for(&found, key);
-        out.push_str(&format!("set {} = {} (from {})\n", key, val, src));
-    }
-    for key in &kept {
-        out.push_str(&format!("kept {} (your own setting)\n", key));
-    }
-    if applied.is_empty() {
-        make_private(&path);
-        make_private(&cfg_dir.join("config.json.bak"));
-        return (out, 0);
-    }
-    if old_exists {
-        let bak = cfg_dir.join("config.json.bak");
-        if bak.exists() {
-            make_private(&bak);
-        } else {
-            match std::fs::read_to_string(&path) {
-                Ok(text) => {
-                    if let Err(e) = config::write_private(&bak, &text) {
-                        eprintln!("vaanam-rs: backup config: {}", e);
-                        return (String::new(), 1);
-                    }
-                }
-                Err(e) => {
-                    eprintln!("vaanam-rs: read config for backup: {}", e);
-                    return (String::new(), 1);
-                }
-            }
-        }
-    }
-    if let Err(e) = std::fs::create_dir_all(cfg_dir) {
-        eprintln!("vaanam-rs: create config dir: {}", e);
-        return (String::new(), 1);
-    }
-    let payload = format!("{}\n", new_text);
-    if let Err(e) = config::write_private(&path, &payload) {
-        eprintln!("vaanam-rs: write config: {}", e);
-        return (String::new(), 1);
-    }
-    (out, 0)
-}
-
-fn run_decide(json: &str) -> (String, i32) {
-    (format!("{}\n", decide::decide_json(json)), 0)
-}
-
-fn run_decide_run(line: &str, cwd: &str, home: &str) -> (String, i32) {
-    let d = decide::decide_run(line, cwd, home, false);
-    match d.verdict {
-        decide::Verdict::Allow => ("allow\n".to_string(), 0),
-        _ => (format!("confirm {}: {}\n", d.rule, d.reason), 3),
-    }
-}
-
-fn read_stdin_limited(max: usize) -> Result<String, String> {
-    use std::io::Read;
-    let mut buf = Vec::new();
-    let stdin = std::io::stdin();
-    let mut handle = stdin.lock();
-    let mut chunk = [0u8; 8192];
-    loop {
-        match handle.read(&mut chunk) {
-            Ok(0) => break,
-            Ok(n) => {
-                if buf.len() + n > max {
-                    return Err("stdin too large".to_string());
-                }
-                buf.extend_from_slice(&chunk[..n]);
-            }
-            Err(e) => return Err(format!("stdin: {}", e)),
-        }
-    }
-    String::from_utf8(buf).map_err(|e| format!("stdin: {}", e))
-}
-
-fn config_text_ok(text: &str) -> bool {
-    match serde_json::from_str::<serde_json::Value>(text) {
-        Ok(v) => v.is_object(),
-        Err(_) => false,
-    }
-}
-
-fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'static str> {
-    let mut out = Vec::new();
-    if old.theme != new.theme { out.push("theme"); }
-    if old.font != new.font { out.push("font"); }
-    if old.font_scale != new.font_scale { out.push("font_scale"); }
-    if old.fps != new.fps { out.push("fps"); }
-    if old.idle_fps != new.idle_fps { out.push("idle_fps"); }
-    if old.calm_fps != new.calm_fps { out.push("calm_fps"); }
-    if old.calm_after != new.calm_after { out.push("calm_after"); }
-    if old.still_after != new.still_after { out.push("still_after"); }
-    if old.render_scale != new.render_scale { out.push("render_scale"); }
-    if old.sky_max_pixels != new.sky_max_pixels { out.push("sky_max_pixels"); }
-    if old.dim != new.dim { out.push("dim"); }
-    if old.opacity != new.opacity { out.push("opacity"); }
-    if old.reactive != new.reactive { out.push("reactive"); }
-    if old.hud != new.hud { out.push("hud"); }
-    if old.confirm_close != new.confirm_close { out.push("confirm_close"); }
-    if old.confirm_risky != new.confirm_risky { out.push("confirm_risky"); }
-    if old.scrollback != new.scrollback { out.push("scrollback"); }
-    if old.shell != new.shell { out.push("shell"); }
-    if old.cursor_shape != new.cursor_shape { out.push("cursor_shape"); }
-    if old.cursor_blink != new.cursor_blink { out.push("cursor_blink"); }
-    if old.width != new.width { out.push("window.width"); }
-    if old.height != new.height { out.push("window.height"); }
-    if old.sky_time != new.sky_time { out.push("sky_time"); }
-    if old.focus != new.focus { out.push("focus"); }
-    if old.ai.enabled != new.ai.enabled { out.push("ai.enabled"); }
-    if old.ai.base_url != new.ai.base_url { out.push("ai.base_url"); }
-    if old.ai.model != new.ai.model { out.push("ai.model"); }
-    if old.ai.api_key != new.ai.api_key { out.push("ai.api_key"); }
-    if old.ssh_command != new.ssh_command { out.push("ssh.command"); }
-    if old.restore_session != new.restore_session { out.push("restore_session"); }
-    if old.restore_scrollback != new.restore_scrollback { out.push("restore_scrollback"); }
-    if old.shell_integration != new.shell_integration { out.push("shell_integration"); }
-    if old.mac_text_keys != new.mac_text_keys { out.push("mac_text_keys"); }
-    if old.restore_lines != new.restore_lines { out.push("restore_lines"); }
-    if old.coach != new.coach { out.push("coach"); }
-    if old.sky_moments != new.sky_moments { out.push("sky_moments"); }
-    if old.day_stars != new.day_stars { out.push("day_stars"); }
-    if old.next_step != new.next_step { out.push("next_step"); }
-    if old.fix_it != new.fix_it { out.push("fix_it"); }
-    if old.one_bar != new.one_bar { out.push("one_bar"); }
-    if old.badges != new.badges { out.push("badges"); }
-    if old.paste_guard != new.paste_guard { out.push("paste_guard"); }
-    if old.peek != new.peek { out.push("peek"); }
-    if old.recap != new.recap { out.push("recap"); }
-    if old.sky_stars != new.sky_stars { out.push("sky_stars"); }
-    out
-}
-
-fn schedule_config_reload(state: &Rc<RefCell<State>>) {
-    let src = state.borrow().config_reload_source.clone();
-    if let Some(old) = src.take() {
-        old.remove();
-    }
-    let st = state.clone();
-    let src_c = src.clone();
-    let id = glib::timeout_add_local_once(Duration::from_millis(300), move || {
-        src_c.set(None);
-        reload_config(&st);
-    });
-    src.set(Some(id));
-}
-
-fn reload_config(state: &Rc<RefCell<State>>) {
-    let path = config_dir_path().join("config.json");
-    if path.is_file() {
-        match std::fs::read_to_string(&path) {
-            Ok(text) => {
-                if !config_text_ok(&text) {
-                    let already = state.borrow().config_invalid_toasted.get();
-                    if !already {
-                        state.borrow().config_invalid_toasted.set(true);
-                        toast(state, "CONFIG NOT VALID \u{00b7} KEPT THE OLD ONE", 2500);
-                    }
-                    return;
-                }
-                state.borrow().config_invalid_toasted.set(false);
-            }
-            Err(e) => {
-                eprintln!("vaanam-rs: read config: {}", e);
-                return;
-            }
-        }
-    } else {
-        state.borrow().config_invalid_toasted.set(false);
-    }
-    let new = config::load();
-    let old = state.borrow().cfg.clone();
-    let changed = config_diff(&old, &new);
-    if changed.is_empty() {
-        return;
-    }
-    let new_rc = Rc::new(new);
-    state.borrow_mut().cfg = new_rc.clone();
-    if changed.contains(&"font_scale") {
-        let scale = new_rc.font_scale.clamp(0.5, 3.0);
-        state.borrow_mut().font_scale = scale;
-    }
-    let count = state.borrow().config_reloads.get() + 1;
-    state.borrow().config_reloads.set(count);
-    let terms = all_terms(state);
-    for t in &terms {
-        t.apply_config(&new_rc);
-    }
-    if changed.contains(&"theme") {
-        apply_theme_by_name(state, &new_rc.theme, false);
-    }
-    if changed.contains(&"hud") {
-        let hud = state.borrow().hud.clone();
-        hud.set_shown(new_rc.hud);
-        sync_findbar_margin(state);
-    }
-    if changed.contains(&"confirm_close") {
-        state.borrow_mut().confirm_close = new_rc.confirm_close;
-    }
-    if changed.contains(&"sky_stars") {
-        let ds = state.borrow().daysky.clone();
-        ds.set_enabled(new_rc.sky_stars);
-    }
-    if let Some(sky) = state.borrow().sky.clone() {
-        if changed.contains(&"fps") { sky.set_fps(new_rc.fps); }
-        if changed.contains(&"calm_fps") { sky.set_calm_fps(new_rc.calm_fps); }
-        if changed.contains(&"calm_after") { sky.set_calm_after(new_rc.calm_after); }
-        if changed.contains(&"still_after") { sky.set_still_after(new_rc.still_after); }
-        if changed.contains(&"dim") { sky.set_dim(new_rc.dim); }
-        if changed.contains(&"reactive") { sky.set_reactive(new_rc.reactive); }
-    }
-    let live = [
-        "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
-        "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
-        "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
-        "mac_text_keys", "sky_moments", "day_stars", "next_step", "fix_it",
-        "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
-    ];
-    let restart: Vec<&str> = changed
-        .iter()
-        .filter(|k| !live.contains(k))
-        .cloned()
-        .collect();
-    if restart.is_empty() {
-        toast(state, "CONFIG RELOADED", 2000);
-    } else {
-        let keys = restart.join(", ");
-        toast(
-            state,
-            &format!("CONFIG RELOADED \u{00b7} RESTART FOR: {}", keys),
-            2500,
-        );
-    }
-}
-
-fn run_script(
-    script: &str,
-    state: Rc<RefCell<State>>,
-) {
-    let steps: Vec<String> = script
-        .split(';')
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if steps.is_empty() {
-        std::process::exit(0);
-    }
-    let steps = Rc::new(steps);
-    let idx = Rc::new(RefCell::new(0usize));
-    schedule_script(steps, idx, state, 600);
-}
-
-#[cfg(test)]
-mod cli_tests {
-    use super::{run_decide_run, run_import};
-    use std::fs;
-    use std::path::PathBuf;
-
-    fn tmp_dir(tag: &str) -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0);
-        let p = std::env::temp_dir().join(format!(
-            "vaanam-cli-{}-{}-{}",
-            tag,
-            std::process::id(),
-            nanos
-        ));
-        let _ = fs::create_dir_all(&p);
-        p
-    }
-
-    #[test]
-    fn import_into_empty_config() {
-        let home = tmp_dir("home");
-        let cfg = tmp_dir("cfg");
-        let kitty_dir = home.join(".config/kitty");
-        let _ = fs::create_dir_all(&kitty_dir);
-        let _ = fs::write(
-            kitty_dir.join("kitty.conf"),
-            "font_family JetBrains Mono\nfont_size 13.0\n",
-        );
-        let (out, code) = run_import(&home, &cfg, false, false);
-        assert_eq!(code, 0);
-        assert!(out.contains("set font = JetBrains Mono"));
-        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
-        assert!(text.contains("\"font\""));
-        assert!(text.contains("JetBrains Mono"));
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&cfg);
-    }
-
-    #[test]
-    fn import_second_run_keeps() {
-        let home = tmp_dir("home2");
-        let cfg = tmp_dir("cfg2");
-        let kitty_dir = home.join(".config/kitty");
-        let _ = fs::create_dir_all(&kitty_dir);
-        let _ = fs::write(
-            kitty_dir.join("kitty.conf"),
-            "font_family JetBrains Mono\nfont_size 13.0\n",
-        );
-        let _ = run_import(&home, &cfg, false, false);
-        let (out, code) = run_import(&home, &cfg, false, false);
-        assert_eq!(code, 0);
-        assert!(out.contains("kept font"));
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&cfg);
-    }
-
-    #[test]
-    fn import_force_replaces_and_backs_up() {
-        let home = tmp_dir("home3");
-        let cfg = tmp_dir("cfg3");
-        let kitty_dir = home.join(".config/kitty");
-        let _ = fs::create_dir_all(&kitty_dir);
-        let _ = fs::write(
-            kitty_dir.join("kitty.conf"),
-            "font_family JetBrains Mono\nfont_size 13.0\n",
-        );
-        let old = r#"{"font":"Old Font"}"#;
-        let _ = fs::write(cfg.join("config.json"), old);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(
-                cfg.join("config.json"),
-                fs::Permissions::from_mode(0o644),
-            );
-        }
-        let (out, code) = run_import(&home, &cfg, false, false);
-        assert_eq!(code, 0);
-        assert!(out.contains("kept font"));
-        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
-        assert!(text.contains("Old Font"));
-        let (out, code) = run_import(&home, &cfg, false, true);
-        assert_eq!(code, 0);
-        assert!(out.contains("set font = JetBrains Mono"));
-        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
-        assert!(text.contains("JetBrains Mono"));
-        let bak = fs::read_to_string(cfg.join("config.json.bak")).unwrap_or_default();
-        assert_eq!(bak, old);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let cfg_mode = fs::metadata(cfg.join("config.json"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            let bak_mode = fs::metadata(cfg.join("config.json.bak"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(cfg_mode, 0o600);
-            assert_eq!(bak_mode, 0o600);
-        }
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&cfg);
-    }
-
-    #[test]
-    fn import_existing_bak_gets_mode_600() {
-        let home = tmp_dir("home4");
-        let cfg = tmp_dir("cfg4");
-        let kitty_dir = home.join(".config/kitty");
-        let _ = fs::create_dir_all(&kitty_dir);
-        let _ = fs::write(
-            kitty_dir.join("kitty.conf"),
-            "font_family JetBrains Mono\nfont_size 13.0\n",
-        );
-        let old = r#"{"font":"Old Font"}"#;
-        let _ = fs::write(cfg.join("config.json"), old);
-        let old_bak = r#"{"font":"Older Backup"}"#;
-        let bak_path = cfg.join("config.json.bak");
-        let _ = fs::write(&bak_path, old_bak);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&bak_path, fs::Permissions::from_mode(0o644));
-        }
-        let (out, code) = run_import(&home, &cfg, false, true);
-        assert_eq!(code, 0);
-        assert!(out.contains("set font = JetBrains Mono"));
-        let bak = fs::read_to_string(&bak_path).unwrap_or_default();
-        assert_eq!(bak, old_bak);
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let bak_mode = fs::metadata(&bak_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(bak_mode, 0o600);
-        }
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&cfg);
-    }
-
-    #[test]
-    fn decide_run_confirm_and_allow() {
-        let (out, code) = run_decide_run("rm -rf /", "/home/u", "/home/u");
-        assert_eq!(code, 3);
-        assert!(out.starts_with("confirm rm-root"));
-        let (out, code) = run_decide_run("ls", "/home/u", "/home/u");
-        assert_eq!(code, 0);
-        assert_eq!(out.trim(), "allow");
-    }
-
-    #[test]
-    fn import_kept_only_makes_files_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tmp_dir("home5");
-        let cfg = tmp_dir("cfg5");
-        let kitty_dir = home.join(".config/kitty");
-        let _ = fs::create_dir_all(&kitty_dir);
-        let _ = fs::write(
-            kitty_dir.join("kitty.conf"),
-            "font_family JetBrains Mono\nfont_size 13.0\n",
-        );
-        let (_, code) = run_import(&home, &cfg, false, false);
-        assert_eq!(code, 0);
-        let cfg_path = cfg.join("config.json");
-        let bak_path = cfg.join("config.json.bak");
-        let cfg_text = fs::read_to_string(&cfg_path).unwrap_or_default();
-        let bak_text = r#"{"font":"Older Backup"}"#;
-        let _ = fs::write(&bak_path, bak_text);
-        let _ = fs::set_permissions(&cfg_path, fs::Permissions::from_mode(0o644));
-        let _ = fs::set_permissions(&bak_path, fs::Permissions::from_mode(0o644));
-        let (out, code) = run_import(&home, &cfg, false, false);
-        assert_eq!(code, 0);
-        assert!(out.contains("kept font"));
-        assert_eq!(fs::read_to_string(&cfg_path).unwrap_or_default(), cfg_text);
-        assert_eq!(fs::read_to_string(&bak_path).unwrap_or_default(), bak_text);
-        let cfg_mode = fs::metadata(&cfg_path).unwrap().permissions().mode() & 0o777;
-        let bak_mode = fs::metadata(&bak_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(cfg_mode, 0o600);
-        assert_eq!(bak_mode, 0o600);
-        let _ = fs::remove_dir_all(&home);
-        let _ = fs::remove_dir_all(&cfg);
-    }
-}
-
-#[cfg(test)]
-mod session_tests {
-    use super::new_window_args;
-
-    #[test]
-    fn new_window_args_with_cwd() {
-        assert_eq!(
-            new_window_args(Some("/tmp")),
-            vec!["--cwd".to_string(), "/tmp".to_string()]
-        );
-    }
-
-    #[test]
-    fn new_window_args_none() {
-        assert!(new_window_args(None).is_empty());
-        assert!(new_window_args(Some("")).is_empty());
-    }
-
-    #[test]
-    fn config_text_ok_accepts_object() {
-        assert!(super::config_text_ok(r#"{"theme":"sky"}"#));
-        assert!(super::config_text_ok("{}"));
-    }
-
-    #[test]
-    fn config_text_ok_rejects_bad() {
-        assert!(!super::config_text_ok("{not json"));
-        assert!(!super::config_text_ok(""));
-        assert!(!super::config_text_ok("[1,2]"));
-        assert!(!super::config_text_ok("123"));
-    }
-
-    #[test]
-    fn config_diff_none() {
-        let a = crate::config::Config::default();
-        let b = crate::config::Config::default();
-        assert!(super::config_diff(&a, &b).is_empty());
-    }
-
-    #[test]
-    fn config_diff_one_key() {
-        let a = crate::config::Config::default();
-        let mut b = crate::config::Config::default();
-        b.theme = "ember".to_string();
-        assert_eq!(super::config_diff(&a, &b), vec!["theme"]);
-    }
-
-    #[test]
-    fn config_diff_several_keys() {
-        let a = crate::config::Config::default();
-        let mut b = crate::config::Config::default();
-        b.theme = "ember".to_string();
-        b.fps = 60;
-        b.font = "Mono".to_string();
-        let mut got = super::config_diff(&a, &b);
-        got.sort();
-        assert_eq!(got, vec!["font", "fps", "theme"]);
-    }
-
-    #[test]
-    fn level_bars_range() {
-        assert_eq!(super::level_bars(0.0), "");
-        assert_eq!(super::level_bars(1.0).chars().count(), 8);
-        assert_eq!(super::level_bars(0.5).chars().count(), 4);
-        assert_eq!(super::level_bars(-1.0), "");
-        assert_eq!(super::level_bars(2.0).chars().count(), 8);
-        assert_eq!(super::level_bars(f32::NAN), "");
-    }
-
-    #[test]
-    fn session_text_without_saved_at_ignores_timestamp() {
-        let a = r#"{"version":2,"saved_at":100,"tabs":[]}"#;
-        let b = r#"{"version":2,"saved_at":999,"tabs":[]}"#;
-        assert_eq!(
-            super::session_text_without_saved_at(a),
-            super::session_text_without_saved_at(b)
-        );
-    }
-
-    #[test]
-    fn session_text_without_saved_at_detects_change() {
-        let a = r#"{"version":2,"saved_at":100,"tabs":[]}"#;
-        let b = r#"{"version":2,"saved_at":100,"tabs":[1]}"#;
-        assert_ne!(
-            super::session_text_without_saved_at(a),
-            super::session_text_without_saved_at(b)
-        );
-    }
-
-    #[test]
-    fn session_text_without_saved_at_bad_json() {
-        assert_eq!(
-            super::session_text_without_saved_at("not json"),
-            "not json"
-        );
-    }
-
-    #[test]
-    fn pane_cwds_depth_first() {
-        use crate::session::Layout;
-        let l = Layout::Split {
-            vertical_divider: true,
-            ratio: 0.5,
-            first: Box::new(Layout::Pane {
-                cwd: Some("/a".into()),
-                title: None,
-                scrollback: None,
-            }),
-            second: Box::new(Layout::Split {
-                vertical_divider: false,
-                ratio: 0.3,
-                first: Box::new(Layout::Pane {
-                    cwd: Some("/b".into()),
-                    title: None,
-                    scrollback: None,
-                }),
-                second: Box::new(Layout::Pane {
-                    cwd: None,
-                    title: None,
-                    scrollback: None,
-                }),
-            }),
-        };
-        let cwds = super::pane_cwds_from_layout(&l);
-        assert_eq!(
-            cwds,
-            vec![Some("/a".to_string()), Some("/b".to_string()), None]
-        );
-    }
-
-    #[test]
-    fn pane_texts_depth_first() {
-        use crate::session::Layout;
-        let l = Layout::Split {
-            vertical_divider: true,
-            ratio: 0.5,
-            first: Box::new(Layout::Pane {
-                cwd: None,
-                title: None,
-                scrollback: Some("one".into()),
-            }),
-            second: Box::new(Layout::Pane {
-                cwd: None,
-                title: None,
-                scrollback: Some("two".into()),
-            }),
-        };
-        let texts = super::pane_texts_from_layout(&l);
-        assert_eq!(
-            texts,
-            vec![Some("one".to_string()), Some("two".to_string())]
-        );
-    }
-
-    #[test]
-    fn fill_pane_scrollback_pairs_in_order() {
-        use crate::session::Layout;
-        let mut l = Layout::Split {
-            vertical_divider: true,
-            ratio: 0.5,
-            first: Box::new(Layout::Pane {
-                cwd: None,
-                title: None,
-                scrollback: None,
-            }),
-            second: Box::new(Layout::Pane {
-                cwd: None,
-                title: None,
-                scrollback: None,
-            }),
-        };
-        let texts = vec![Some("a".to_string()), Some("b".to_string())];
-        let mut idx = 0usize;
-        super::fill_pane_scrollback(&mut l, &texts, &mut idx);
-        assert_eq!(idx, 2);
-        match &l {
-            Layout::Split { first, second, .. } => {
-                match first.as_ref() {
-                    Layout::Pane { scrollback, .. } => {
-                        assert_eq!(scrollback.as_deref(), Some("a"))
-                    }
-                    _ => panic!("expected pane"),
-                }
-                match second.as_ref() {
-                    Layout::Pane { scrollback, .. } => {
-                        assert_eq!(scrollback.as_deref(), Some("b"))
-                    }
-                    _ => panic!("expected pane"),
-                }
-            }
-            _ => panic!("expected split"),
-        }
-    }
-
-    #[test]
-    fn spoken_plan_variants() {
-        use super::SpokenPlan;
-        use crate::intents::Intent;
-        assert_eq!(
-            super::spoken_plan(&Intent::None, false),
-            SpokenPlan::Nothing
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Action("split-right".into()), true),
-            SpokenPlan::RunAction("split-right".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Action("nope".into()), false),
-            SpokenPlan::Fallback("nope".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Theme("ember".into()), false),
-            SpokenPlan::SetTheme("ember".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Theme("next".into()), false),
-            SpokenPlan::NextTheme
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Ssh("nas".into()), false),
-            SpokenPlan::OpenSsh("nas".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Ping("nas".into()), false),
-            SpokenPlan::TypeLine("ping -c 4 nas".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Ping("all".into()), false),
-            SpokenPlan::Fallback("ping all".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Ping("bad host!".into()), false),
-            SpokenPlan::Fallback("bad host!".into())
-        );
-        assert_eq!(
-            super::spoken_plan(
-                &Intent::Focus { cmd: "start".into(), minutes: Some(25), text: None },
-                false
-            ),
-            SpokenPlan::Focus { cmd: "start".into(), minutes: Some(25), text: None }
-        );
-        assert_eq!(
-            super::spoken_plan(
-                &Intent::Focus { cmd: "bogus".into(), minutes: None, text: None },
-                false
-            ),
-            SpokenPlan::Fallback("bogus".into())
-        );
-        assert_eq!(
-            super::spoken_plan(&Intent::Unknown("hello".into()), false),
-            SpokenPlan::Fallback("hello".into())
-        );
-    }
-}
-
 fn main() -> glib::ExitCode {
     let added = os::fix_gui_path();
     if !added.is_empty() {
@@ -4777,6 +2216,8 @@ fn main() -> glib::ExitCode {
     let opts = Rc::new(opts);
     let cfg_for_activate = cfg.clone();
     let opts_for_activate = opts.clone();
+    let state_for_flare: Rc<RefCell<Option<Rc<RefCell<State>>>>> =
+        Rc::new(RefCell::new(None));
 
     app.connect_activate(move |app| {
         let _ = vteprops::install();
@@ -4790,6 +2231,8 @@ fn main() -> glib::ExitCode {
         let overlay = Overlay::new();
         win.set_child(Some(&overlay));
 
+        let frame = frame::Frame::new(&win, &overlay, cfg_for_activate.titlebar == "system");
+
         let sky = if opts_for_activate.no_sky {
             None
         } else {
@@ -4798,6 +2241,14 @@ fn main() -> glib::ExitCode {
             overlay.set_child(Some(s.widget()));
             Some(s)
         };
+        if let Some(s) = &sky {
+            let st = state_for_flare.clone();
+            s.connect_flare(move |_strength| {
+                if let Some(state) = st.borrow().as_ref() {
+                    meteorglue::on_flare(state);
+                }
+            });
+        }
 
         if sky.is_none() {
             let bg = GtkBox::new(Orientation::Vertical, 0);
@@ -4836,7 +2287,8 @@ fn main() -> glib::ExitCode {
         stack.set_transition_type(gtk4::StackTransitionType::Crossfade);
         stack.set_transition_duration(120);
 
-        content.append(&topbar.widget());
+        let top_handle = frame.handle(&topbar.widget());
+        content.append(&top_handle);
         content.append(&stack);
 
         let hud = Hud::new(theme);
@@ -4939,6 +2391,7 @@ fn main() -> glib::ExitCode {
 
         overlay.add_overlay(keys_overlay.widget());
         overlay.add_overlay(&sshpick.widget());
+        overlay.add_overlay(frame.controls());
 
         let focus_start_instant = Instant::now();
         let focus_clock: Box<dyn Fn() -> f64> =
@@ -5059,7 +2512,23 @@ fn main() -> glib::ExitCode {
             peek_gen: Rc::new(Cell::new(0)),
             recap_card: recap_card.clone(),
             daysky: daysky.clone(),
+            frame: frame.clone(),
+            top_handle: top_handle.clone(),
+            main_row: main_row.clone(),
         }));
+        *state_for_flare.borrow_mut() = Some(state.clone());
+
+        {
+            let st = state.clone();
+            let sky_c = sky.clone();
+            frame.connect_corner(move |radius| {
+                if let Some(s) = &sky_c {
+                    s.set_corner(radius);
+                }
+                let _ = &st;
+            });
+        }
+        sync_frame_room(&state);
 
         views::wire(&state);
         views::wire_bar(&state);
@@ -5654,6 +3123,14 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        // Fullscreen changes move the frame room.
+        {
+            let st = state.clone();
+            win.connect_notify_local(Some("fullscreen"), move |_w, _| {
+                sync_frame_room(&st);
+            });
+        }
+
         // Cursor position to the shader, 20 times a second while focused.
         {
             let st = state.clone();
@@ -5693,6 +3170,47 @@ fn main() -> glib::ExitCode {
                 };
                 let cwd = term.and_then(|t| t.cwd());
                 hud.set_cwd(cwd.as_deref());
+                glib::ControlFlow::Continue
+            });
+        }
+
+        // Reading light: measure the active tab once a second and 80 ms after output.
+        {
+            let st = state.clone();
+            glib::timeout_add_local(Duration::from_millis(1000), move || {
+                readlight::measure_and_apply(&st);
+                glib::ControlFlow::Continue
+            });
+        }
+        {
+            let st = state.clone();
+            let pending = Rc::new(Cell::new(false));
+            let pending_c = pending.clone();
+            glib::timeout_add_local(Duration::from_millis(80), move || {
+                if pending_c.replace(false) {
+                    readlight::measure_and_apply(&st);
+                }
+                glib::ControlFlow::Continue
+            });
+            let st2 = state.clone();
+            glib::timeout_add_local(Duration::from_millis(200), move || {
+                let (sky, hud, zen, shown, overlay) = {
+                    let s = st2.borrow();
+                    (
+                        s.sky.clone(),
+                        s.hud.clone(),
+                        s.zen.get(),
+                        s.window.is_visible(),
+                        s.overlay.clone(),
+                    )
+                };
+                if !shown {
+                    return glib::ControlFlow::Continue;
+                }
+                if let Some(s) = sky {
+                    let rect = if zen { None } else { hud.panel_rect(&overlay) };
+                    s.set_panel_glass(rect);
+                }
                 glib::ControlFlow::Continue
             });
         }
@@ -5837,6 +3355,7 @@ fn main() -> glib::ExitCode {
             });
         }
 
+        win.set_size_request(480, 300);
         win.present();
 
         {
@@ -5897,6 +3416,8 @@ fn main() -> glib::ExitCode {
         if state.borrow().session_save_ok {
             schedule_session_timer(&state);
         }
+
+        meteorglue::start(&state);
 
         // First-run hint.
         {

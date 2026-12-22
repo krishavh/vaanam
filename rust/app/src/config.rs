@@ -3,8 +3,11 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub struct Config {
     pub theme: String,
@@ -50,6 +53,11 @@ pub struct Config {
     pub peek: bool,
     pub recap: bool,
     pub sky_stars: bool,
+    pub titlebar: String,
+    pub reading_light: bool,
+    pub prompt: String,
+    pub meteor_every: f64,
+    pub meteor_shake: bool,
 }
 
 #[derive(Clone)]
@@ -90,7 +98,7 @@ impl std::fmt::Debug for AiConfig {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            theme: "sky".to_string(),
+            theme: "ursid".to_string(),
             font: crate::os::default_font().to_string(),
             font_scale: 1.0,
             fps: 30,
@@ -98,8 +106,9 @@ impl Default for Config {
             calm_fps: 12,
             calm_after: 8.0,
             still_after: 180.0,
-            render_scale: 0.5,
-            sky_max_pixels: 420_000,
+            // Full resolution: a frame costs 1 to 5 ms on a small GPU (1600x1000).
+            render_scale: 1.0,
+            sky_max_pixels: if crate::os::is_mac() { 1_600_000 } else { 2_000_000 },
             dim: None,
             opacity: 1.0,
             reactive: true,
@@ -133,6 +142,11 @@ impl Default for Config {
             peek: true,
             recap: true,
             sky_stars: true,
+            titlebar: "sky".to_string(),
+            reading_light: true,
+            prompt: "own".to_string(),
+            meteor_every: 6.0,
+            meteor_shake: true,
         }
     }
 }
@@ -386,6 +400,27 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "sky_stars") {
         cfg.sky_stars = v;
     }
+    if let Some(v) = get_str(m, "titlebar") {
+        cfg.titlebar = match v.as_str() {
+            "system" => "system".to_string(),
+            _ => "sky".to_string(),
+        };
+    }
+    if let Some(v) = get_bool(m, "reading_light") {
+        cfg.reading_light = v;
+    }
+    if let Some(v) = get_str(m, "prompt") {
+        cfg.prompt = match v.as_str() {
+            "vaanam" => "vaanam".to_string(),
+            _ => "own".to_string(),
+        };
+    }
+    if let Some(v) = get_f64(m, "meteor_every") {
+        cfg.meteor_every = v.max(0.0).min(120.0);
+    }
+    if let Some(v) = get_bool(m, "meteor_shake") {
+        cfg.meteor_shake = v;
+    }
 }
 
 pub fn load() -> Config {
@@ -413,8 +448,8 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_else(|| "config.json".to_string());
-    let tmp = dir.join(format!(".{}-{}.tmp", name, std::process::id()));
-    let _ = fs::remove_file(&tmp);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::SeqCst);
+    let tmp = dir.join(format!(".{}-{}-{}.tmp", name, std::process::id(), seq));
     let write_result = (|| -> std::io::Result<()> {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -436,10 +471,33 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
+fn read_json_or_empty(path: &Path) -> Result<Map<String, Value>, String> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
+        Err(e) => return Err(format!("cannot read {}: {}", path.display(), e)),
+    };
+    if text.trim().is_empty() {
+        return Ok(Map::new());
+    }
+    let v: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("{} is not valid JSON: {}", path.display(), e))?;
+    match v {
+        Value::Object(m) => Ok(m),
+        _ => Err(format!("{} is not a JSON object", path.display())),
+    }
+}
+
 pub fn save_theme(name: &str) {
     let dir = config_dir();
     let path = dir.join("config.json");
-    let mut map = read_json(&path).unwrap_or_default();
+    let mut map = match read_json_or_empty(&path) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("vaanam: config.json not saved: {}", e);
+            return;
+        }
+    };
     map.insert("theme".to_string(), Value::String(name.to_string()));
     if fs::create_dir_all(&dir).is_err() {
         return;
@@ -456,6 +514,9 @@ pub fn save_theme(name: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Tests that change the environment run one after the other.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tmp_dir(tag: &str) -> PathBuf {
@@ -472,14 +533,14 @@ mod tests {
     fn defaults_when_empty() {
         let d = tmp_dir("empty");
         let c = load_from(&d);
-        assert_eq!(c.theme, "sky");
+        assert_eq!(c.theme, "ursid");
         assert_eq!(c.fps, 30);
         assert_eq!(c.idle_fps, 15);
         assert_eq!(c.calm_fps, 12);
         assert!((c.calm_after - 8.0).abs() < 1e-6);
         assert!((c.still_after - 180.0).abs() < 1e-6);
-        assert!((c.render_scale - 0.5).abs() < 1e-6);
-        assert_eq!(c.sky_max_pixels, 420_000);
+        assert!((c.render_scale - 1.0).abs() < 1e-6);
+        assert!(c.sky_max_pixels >= 1_600_000);
         assert!(c.dim.is_none());
         assert!((c.opacity - 1.0).abs() < 1e-6);
         assert!(c.reactive);
@@ -510,7 +571,7 @@ mod tests {
         let d = tmp_dir("badjson");
         let _ = fs::write(d.join("config.json"), "{not json");
         let c = load_from(&d);
-        assert_eq!(c.theme, "sky");
+        assert_eq!(c.theme, "ursid");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -522,7 +583,7 @@ mod tests {
             r#"{"theme":123,"fps":"fast","reactive":"yes","window":{"width":"wide"}}"#,
         );
         let c = load_from(&d);
-        assert_eq!(c.theme, "sky");
+        assert_eq!(c.theme, "ursid");
         assert_eq!(c.fps, 30);
         assert!(c.reactive);
         assert_eq!(c.width, 1320);
@@ -567,7 +628,7 @@ mod tests {
         let c = load_from(&d);
         assert_eq!(c.fps, 240);
         assert!((c.render_scale - 1.0).abs() < 1e-6);
-        assert_eq!(c.sky_max_pixels, 420_000);
+        assert!(c.sky_max_pixels >= 1_600_000);
         assert!((c.opacity - 0.3).abs() < 1e-6);
         assert_eq!(c.dim, Some(1.0));
         assert_eq!(c.sky_time, Some(0.0));
@@ -632,6 +693,7 @@ mod tests {
             r#"{"theme":"sky","fps":60,"custom":{"a":1}}"#,
         );
         // save_theme uses config_dir(); point it at our temp dir via env.
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("VAANAM_CONFIG_DIR", &d);
         save_theme("nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
@@ -817,6 +879,81 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"ssh":{"command":""}}"#);
         let c = load_from(&d);
         assert_eq!(c.ssh_command, "ssh");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn save_theme_refuses_invalid_json() {
+        let d = tmp_dir("savebad");
+        let original = "{not json";
+        let _ = fs::write(d.join("config.json"), original);
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAANAM_CONFIG_DIR", &d);
+        save_theme("nebula");
+        let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
+        assert_eq!(text, original);
+        std::env::remove_var("VAANAM_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn save_theme_refuses_non_object_json() {
+        let d = tmp_dir("savearr");
+        let original = "[1,2,3]";
+        let _ = fs::write(d.join("config.json"), original);
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAANAM_CONFIG_DIR", &d);
+        save_theme("nebula");
+        let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
+        assert_eq!(text, original);
+        std::env::remove_var("VAANAM_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn save_theme_empty_file_counts_as_missing() {
+        let d = tmp_dir("saveempty");
+        let _ = fs::write(d.join("config.json"), "   \n");
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAANAM_CONFIG_DIR", &d);
+        save_theme("nebula");
+        let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        assert_eq!(v.get("theme").and_then(|x| x.as_str()), Some("nebula"));
+        std::env::remove_var("VAANAM_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn meteor_defaults_and_parse() {
+        let d = tmp_dir("meteor");
+        let c = load_from(&d);
+        assert!((c.meteor_every - 6.0).abs() < 1e-6);
+        assert!(c.meteor_shake);
+        let _ = fs::write(d.join("config.json"), r#"{"meteor_every":0,"meteor_shake":false}"#);
+        let c = load_from(&d);
+        assert_eq!(c.meteor_every, 0.0);
+        assert!(!c.meteor_shake);
+        let _ = fs::write(d.join("config.json"), r#"{"meteor_every":999}"#);
+        let c = load_from(&d);
+        assert!((c.meteor_every - 120.0).abs() < 1e-6);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn prompt_default_and_parse() {
+        let d = tmp_dir("prompt");
+        let c = load_from(&d);
+        assert_eq!(c.prompt, "own");
+        let _ = fs::write(d.join("config.json"), r#"{"prompt":"vaanam"}"#);
+        let c = load_from(&d);
+        assert_eq!(c.prompt, "vaanam");
+        let _ = fs::write(d.join("config.json"), r#"{"prompt":"auto"}"#);
+        let c = load_from(&d);
+        assert_eq!(c.prompt, "own");
+        let _ = fs::write(d.join("config.json"), r#"{"prompt":123}"#);
+        let c = load_from(&d);
+        assert_eq!(c.prompt, "own");
         let _ = fs::remove_dir_all(&d);
     }
 

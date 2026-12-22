@@ -21,6 +21,26 @@ class Theme:
 
 
 THEMES = {
+    "ursid": Theme(
+        name="ursid",
+        label="Ursid",
+        shader="ursid",
+        c1=(0.98, 0.72, 0.40),
+        c2=(0.10, 0.45, 1.00),
+        c3=(0.10, 0.85, 0.80),
+        bg=(0.030, 0.035, 0.070),
+        fg="#edf0f7",
+        cursor="#7fe6e0",
+        accent="#5fd6e0",
+        palette=(
+            "#0d1220", "#ff7f86", "#86e0b4", "#ffd18a",
+            "#7db4ff", "#c0a6ff", "#5fd6e0", "#d8dfec",
+            "#66728c", "#ff9ea4", "#a6eecb", "#ffe0aa",
+            "#a3ccff", "#d6c4ff", "#96ecf0", "#f6f9ff",
+        ),
+        dim=0.08,
+        glass=0.48,
+    ),
     "sky": Theme(
         name="sky",
         label="Sky",
@@ -181,9 +201,70 @@ THEMES = {
         dim=0.14,
         glass=0.50,
     ),
+    "singularity": Theme(
+        name="singularity",
+        label="Singularity",
+        shader="singularity",
+        c1=(1.00, 0.58, 0.24),
+        c2=(0.52, 0.24, 0.14),
+        c3=(1.00, 0.90, 0.74),
+        bg=(0.008, 0.008, 0.014),
+        fg="#f3ebe0",
+        cursor="#ffb56b",
+        accent="#ffb56b",
+        palette=(
+            "#0d0c10", "#ff7a6b", "#9fd8a4", "#ffd08a",
+            "#8fb4e8", "#d0a4e0", "#8fd4dc", "#e6dccf",
+            "#756d66", "#ff9a8c", "#b8e8bc", "#ffdfa6",
+            "#aeccf5", "#e2bff0", "#aee8ee", "#fff8ee",
+        ),
+        dim=0.10,
+        glass=0.46,
+    ),
+    "monsoon": Theme(
+        name="monsoon",
+        label="Monsoon",
+        shader="monsoon",
+        c1=(1.00, 0.66, 0.30),
+        c2=(0.22, 0.52, 0.86),
+        c3=(0.95, 0.32, 0.42),
+        bg=(0.016, 0.026, 0.044),
+        fg="#e6edf4",
+        cursor="#ffc37a",
+        accent="#7fc4ff",
+        palette=(
+            "#0c131c", "#ff7f86", "#86dcb0", "#ffd08a",
+            "#7fb8ff", "#c4a4f4", "#7fdcec", "#d6e0ea",
+            "#64758a", "#ff9ca2", "#a4ecc6", "#ffdfa8",
+            "#a2ccff", "#d8c0fc", "#a4ecf8", "#f4f9ff",
+        ),
+        dim=0.16,
+        glass=0.50,
+    ),
+    "kolam": Theme(
+        name="kolam",
+        label="Kolam",
+        shader="kolam",
+        c1=(0.96, 0.62, 0.36),
+        c2=(0.72, 0.22, 0.36),
+        c3=(1.00, 0.93, 0.82),
+        bg=(0.032, 0.014, 0.020),
+        fg="#f7ebe2",
+        cursor="#ffcf9a",
+        accent="#ff9f7a",
+        palette=(
+            "#1a0d10", "#ff7480", "#a4dc9c", "#ffcb82",
+            "#9cb4f0", "#e89ccc", "#8cd6cc", "#ecdcd0",
+            "#84706c", "#ff96a0", "#bcecb4", "#ffdc9e",
+            "#b8ccff", "#f6b8de", "#a8e8e0", "#fff6ee",
+        ),
+        dim=0.14,
+        glass=0.48,
+    ),
 }
 
-ORDER = ["sky", "aurora", "nebula", "horizon", "abyss", "ember", "void", "mecha"]
+ORDER = ["ursid", "sky", "aurora", "nebula", "horizon", "abyss", "ember", "void",
+         "mecha", "singularity", "monsoon", "kolam"]
 
 
 def get(name: str) -> Theme:

@@ -108,7 +108,36 @@ impl AiRequest {
 pub struct AiClient {
     settings: AiSettings,
     program: String,
-    model_cache: Mutex<String>,
+    model_cache: Arc<Mutex<String>>,
+}
+
+fn resolve_model(program: &str, settings: &AiSettings, cache: &Mutex<String>) -> String {
+    let configured = settings.model.trim().to_string();
+    if !configured.is_empty() {
+        return configured;
+    }
+    {
+        let guard = match cache.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
+        if !guard.is_empty() {
+            return guard.clone();
+        }
+    }
+    match fetch_model(program, &settings.base_url, &settings.api_key) {
+        Some(m) => {
+            let mut guard = match cache.lock() {
+                Ok(g) => g,
+                Err(p) => p.into_inner(),
+            };
+            if guard.is_empty() {
+                *guard = m.clone();
+            }
+            guard.clone()
+        }
+        None => "default".to_string(),
+    }
 }
 
 impl AiClient {
@@ -116,7 +145,7 @@ impl AiClient {
         AiClient {
             settings,
             program: "curl".to_string(),
-            model_cache: Mutex::new(String::new()),
+            model_cache: Arc::new(Mutex::new(String::new())),
         }
     }
 
@@ -125,41 +154,12 @@ impl AiClient {
         AiClient {
             settings,
             program: program.to_string(),
-            model_cache: Mutex::new(String::new()),
+            model_cache: Arc::new(Mutex::new(String::new())),
         }
     }
 
     pub fn enabled(&self) -> bool {
         self.settings.enabled && !self.settings.base_url.is_empty()
-    }
-
-    fn resolve_model(&self) -> String {
-        let configured = self.settings.model.trim().to_string();
-        if !configured.is_empty() {
-            return configured;
-        }
-        {
-            let guard = match self.model_cache.lock() {
-                Ok(g) => g,
-                Err(p) => p.into_inner(),
-            };
-            if !guard.is_empty() {
-                return guard.clone();
-            }
-        }
-        match fetch_model(&self.program, &self.settings.base_url, &self.settings.api_key) {
-            Some(m) => {
-                let mut guard = match self.model_cache.lock() {
-                    Ok(g) => g,
-                    Err(p) => p.into_inner(),
-                };
-                if guard.is_empty() {
-                    *guard = m.clone();
-                }
-                guard.clone()
-            }
-            None => "default".to_string(),
-        }
     }
 
     pub fn suggest_command(
@@ -173,11 +173,7 @@ impl AiClient {
         let settings = self.settings.clone();
         let query = query.to_string();
         let ctx = ctx.clone();
-        let model = if self.enabled() {
-            self.resolve_model()
-        } else {
-            String::new()
-        };
+        let cache = self.model_cache.clone();
         let cancelled = request.cancelled.clone();
         let child = request.child.clone();
         let req = AiRequest {
@@ -202,6 +198,7 @@ impl AiClient {
                 }
                 return;
             }
+            let model = resolve_model(&program, &settings, &cache);
             let messages = suggest_messages(&query, &ctx);
             let payload = serde_json::json!({
                 "model": model,
@@ -252,11 +249,7 @@ impl AiClient {
         let settings = self.settings.clone();
         let text = text.to_string();
         let ctx = ctx.clone();
-        let model = if self.enabled() {
-            self.resolve_model()
-        } else {
-            String::new()
-        };
+        let cache = self.model_cache.clone();
         let worker_request = AiRequest {
             cancelled: request.cancelled.clone(),
             child: request.child.clone(),
@@ -274,6 +267,7 @@ impl AiClient {
                 }
                 return;
             }
+            let model = resolve_model(&program, &settings, &cache);
             let messages = explain_messages(&text, &ctx);
             let payload = serde_json::json!({
                 "model": model,
@@ -532,6 +526,26 @@ fn spawn_curl(program: &str, k_config: &str, max_time: u64) -> std::io::Result<C
     Ok(child)
 }
 
+const OTHER_CAP: usize = 64 * 1024;
+
+fn push_capped(buf: &mut String, line: &str, cap: usize) {
+    if buf.len() >= cap {
+        return;
+    }
+    let remaining = cap - buf.len();
+    if line.len() + 1 <= remaining {
+        buf.push_str(line);
+        buf.push('\n');
+    } else {
+        let mut cut = remaining.saturating_sub(1);
+        while cut > 0 && !line.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        buf.push_str(&line[..cut]);
+        buf.push('\n');
+    }
+}
+
 fn scrub(text: &str, key: &str) -> String {
     if key.is_empty() {
         return text.to_string();
@@ -659,8 +673,7 @@ fn run_chat(
                 && !trimmed.starts_with("event:")
                 && !trimmed.starts_with("id:")
             {
-                other.push_str(&line);
-                other.push('\n');
+                push_capped(&mut other, &line, OTHER_CAP);
             }
         }
     }
@@ -1298,6 +1311,51 @@ mod tests {
         assert!(user.contains("Request: list files"));
         assert!(user.contains(&"a".repeat(3000)));
         assert!(!user.contains(&"a".repeat(3001)));
+    }
+
+    #[test]
+    fn suggest_returns_before_model_lookup() {
+        let dir = temp_dir("slowmodel");
+        let script = write_script(
+            &dir,
+            "fake.sh",
+            "#!/bin/sh\ncfg=$(cat)\ncase \"$cfg\" in\n  *\"/models\"*) sleep 2; printf '{\"data\":[{\"id\":\"m1\"}]}' ;;\n  *) printf 'data: {\"choices\":[{\"delta\":{\"content\":\"ls\"}}]}\\n'; printf 'data: [DONE]\\n' ;;\nesac\n",
+        );
+        let mut s = settings("http://127.0.0.1:9/v1");
+        s.model = String::new();
+        let client = AiClient::with_program(s, &script);
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let start = std::time::Instant::now();
+        let _req = client.suggest_command(
+            "list files",
+            &ctx(),
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "call blocked for {:?}",
+            elapsed
+        );
+        let done = rx.recv_timeout(Duration::from_secs(6)).expect("done");
+        assert_eq!(done, Ok("ls".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn other_buffer_capped() {
+        let mut buf = String::new();
+        let big = "x".repeat(100_000);
+        push_capped(&mut buf, &big, OTHER_CAP);
+        assert!(buf.len() <= OTHER_CAP);
+        assert!(buf.len() >= OTHER_CAP - 2);
+        push_capped(&mut buf, "more", OTHER_CAP);
+        assert!(buf.len() <= OTHER_CAP);
+        let mut buf2 = String::new();
+        push_capped(&mut buf2, "short", OTHER_CAP);
+        assert_eq!(buf2, "short\n");
     }
 
     #[test]

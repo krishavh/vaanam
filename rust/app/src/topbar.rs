@@ -11,6 +11,7 @@ use gtk4::{self, cairo, Align, CssProvider, DrawingArea, EventControllerMotion, 
 use crate::themes::Theme;
 
 const BTN_R: f64 = 15.0;
+const KOLAM_W: i32 = 84; // sign and word: the way into Kolam mode
 
 struct Button {
     id: &'static str,
@@ -23,6 +24,7 @@ pub struct TopBar {
     label: Label,
     buttons: Vec<Button>,
     accent: Rc<Cell<[f64; 3]>>,
+    kolam_on: Rc<Cell<bool>>,
     action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
     provider: CssProvider,
 }
@@ -30,6 +32,7 @@ pub struct TopBar {
 impl TopBar {
     pub fn new(theme: &'static Theme) -> Rc<TopBar> {
         let accent = Rc::new(Cell::new(hex_rgb(theme.accent)));
+        let kolam_on = Rc::new(Cell::new(theme.name == "kolam"));
         let action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
 
         let provider = CssProvider::new();
@@ -63,7 +66,7 @@ impl TopBar {
         let mut buttons = Vec::new();
         for id in button_ids(true) {
             let area = DrawingArea::new();
-            area.set_content_width(30);
+            area.set_content_width(if id == "kolam" { KOLAM_W } else { 30 });
             area.set_content_height(30);
             area.add_css_class("topbar-btn");
             area.set_valign(Align::Center);
@@ -75,8 +78,13 @@ impl TopBar {
             let hovered = Rc::new(Cell::new(false));
             let hovered_draw = hovered.clone();
             let accent_draw = accent.clone();
+            let kolam_draw = kolam_on.clone();
             area.set_draw_func(move |_area, cr, w, h| {
-                draw_button(cr, w, h, id, &hovered_draw, &accent_draw);
+                if id == "kolam" {
+                    draw_kolam(cr, w, h, hovered_draw.get(), kolam_draw.get(), accent_draw.get());
+                } else {
+                    draw_button(cr, w, h, id, &hovered_draw, &accent_draw);
+                }
             });
 
             let motion = EventControllerMotion::new();
@@ -117,6 +125,7 @@ impl TopBar {
             label,
             buttons,
             accent,
+            kolam_on,
             action,
             provider,
         });
@@ -138,6 +147,7 @@ impl TopBar {
     }
 
     pub fn set_theme(&self, theme: &'static Theme) {
+        self.kolam_on.set(theme.name == "kolam");
         self.accent.set(hex_rgb(theme.accent));
         self.label.set_text(&spaced_label(theme.name));
         let _ = self.provider.load_from_string(&build_css(theme));
@@ -177,6 +187,44 @@ fn fire_action(action: &Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>, id: &str) {
     if let Some(f) = cb {
         f(id);
     }
+}
+
+/// The kolam button: a small loop kolam around four dots, and the word. Filled while the mode is on.
+fn draw_kolam(cr: &cairo::Context, w: i32, h: i32, hover: bool, on: bool, accent: [f64; 3]) {
+    let (w, h) = (w as f64, h as f64);
+    let (r, x0, y0, x1, y1) = (13.0, 1.0, h / 2.0 - 13.0, w - 1.0, h / 2.0 + 13.0);
+    cr.new_sub_path();
+    cr.arc(x1 - r, y0 + r, r, -PI / 2.0, PI / 2.0);
+    cr.arc(x0 + r, y0 + r, r, PI / 2.0, 3.0 * PI / 2.0);
+    cr.close_path();
+    let _ = y1;
+    let (fill, ink) = match (on, hover) {
+        (true, _) => (0.24, 1.0),
+        (false, true) => (0.13, 0.95),
+        (false, false) => (0.05, 0.72),
+    };
+    let c = if on || hover { accent } else { [1.0, 1.0, 1.0] };
+    cr.set_source_rgba(c[0], c[1], c[2], fill);
+    let _ = cr.fill();
+    // one line: crossing in the middle, a loop around each of the four dots
+    let (cx, cy, s) = (18.0, h / 2.0, 3.6);
+    cr.set_source_rgba(c[0], c[1], c[2], ink);
+    cr.set_line_width(1.25);
+    for i in 0..4 {
+        let a = i as f64 * PI / 2.0 + PI / 4.0;
+        let (dx, dy) = (a.cos() * s * 1.45, a.sin() * s * 1.45);
+        cr.new_sub_path();
+        cr.move_to(cx, cy);
+        cr.arc(cx + dx, cy + dy, s * 0.86, a - PI * 0.72, a + PI * 0.72);
+        cr.close_path();
+        let _ = cr.stroke();
+        cr.arc(cx + dx, cy + dy, 0.95, 0.0, TAU);
+        let _ = cr.fill();
+    }
+    cr.select_font_face("Ubuntu", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    cr.set_font_size(12.0);
+    cr.move_to(33.0, cy + 4.2);
+    let _ = cr.show_text("Kolam");
 }
 
 fn draw_button(
@@ -319,9 +367,9 @@ pub fn spaced_label(name: &str) -> String {
 
 pub fn button_ids(voice: bool) -> Vec<&'static str> {
     if voice {
-        vec!["ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
+        vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
     } else {
-        vec!["ssh", "palette", "starmap", "next-sky", "toggle-hud"]
+        vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud"]
     }
 }
 
@@ -330,6 +378,7 @@ pub fn tooltip_for(id: &str, mac: bool) -> String {
         "ssh" => "ssh hosts",
         "voice" => "Voice",
         "palette" => "Everything",
+        "kolam" => "Kolam mode",
         "starmap" => "Star map",
         "next-sky" => "Next sky",
         "toggle-hud" => "Side panel",
@@ -374,11 +423,11 @@ mod tests {
     fn button_ids_match() {
         assert_eq!(
             button_ids(false),
-            vec!["ssh", "palette", "starmap", "next-sky", "toggle-hud"]
+            vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud"]
         );
         assert_eq!(
             button_ids(true),
-            vec!["ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
+            vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
         );
     }
 
