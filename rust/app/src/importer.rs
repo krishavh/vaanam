@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -812,10 +814,18 @@ fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<St
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    let stdout = child.stdout.take()?;
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut reader = stdout.take(8 * 1024 * 1024);
+        let mut buf = Vec::new();
+        let _ = reader.read_to_end(&mut buf);
+        let _ = tx.send(buf);
+    });
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(s)) => break s,
             Ok(None) => {
                 if start.elapsed() > timeout {
                     let _ = child.kill();
@@ -830,10 +840,15 @@ fn run_cmd_timeout(program: &str, args: &[&str], timeout: Duration) -> Option<St
                 return None;
             }
         }
-    }
-    let out = child.wait_with_output().ok()?;
-    if out.status.success() {
-        String::from_utf8(out.stdout).ok()
+    };
+    let elapsed = start.elapsed();
+    let remaining = timeout.saturating_sub(elapsed) + Duration::from_millis(200);
+    let bytes = match rx.recv_timeout(remaining) {
+        Ok(b) => b,
+        Err(_) => return None,
+    };
+    if status.success() {
+        String::from_utf8(bytes).ok()
     } else {
         None
     }
@@ -1768,5 +1783,26 @@ mod tests {
             assert!(!f.source.is_empty());
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cmd_timeout_reads_large_output() {
+        let out = run_cmd_timeout(
+            "sh",
+            &["-c", "head -c 200000 /dev/zero"],
+            Duration::from_secs(5),
+        );
+        let out = out.expect("output expected");
+        assert_eq!(out.len(), 200000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_cmd_timeout_kills_slow_child() {
+        let start = std::time::Instant::now();
+        let out = run_cmd_timeout("sh", &["-c", "sleep 5"], Duration::from_millis(300));
+        assert!(out.is_none());
+        assert!(start.elapsed() < Duration::from_secs(2));
     }
 }

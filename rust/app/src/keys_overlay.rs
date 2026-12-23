@@ -1,7 +1,7 @@
 // Port of vaanam/shortcuts.py: the shortcuts overlay, GTK 4 widgets.
 
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::cell::{Cell, RefCell};
+use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -45,6 +45,16 @@ fn step_index(cur: Option<usize>, delta: i32, can_run: &[bool]) -> Option<usize>
     }
 }
 
+fn columns_for(width: i32) -> usize {
+    if width >= 1000 {
+        3
+    } else if width >= 660 {
+        2
+    } else {
+        1
+    }
+}
+
 pub struct KeysOverlay {
     root: GtkBox,
     entry: Entry,
@@ -62,6 +72,8 @@ pub struct KeysOverlay {
     selected: RefCell<Option<usize>>,
     learned: RefCell<std::collections::HashSet<String>>,
     progress_label: Label,
+    weak_self: Weak<KeysOverlay>,
+    last_width: Cell<i32>,
 }
 
 impl KeysOverlay {
@@ -122,7 +134,7 @@ impl KeysOverlay {
             );
         }
 
-        let ov = Rc::new(KeysOverlay {
+        let ov = Rc::new_cyclic(|weak| KeysOverlay {
             root,
             entry: entry.clone(),
             columns,
@@ -139,6 +151,8 @@ impl KeysOverlay {
             selected: RefCell::new(None),
             learned: RefCell::new(std::collections::HashSet::new()),
             progress_label,
+            weak_self: weak.clone(),
+            last_width: Cell::new(0),
         });
 
         {
@@ -306,15 +320,18 @@ impl KeysOverlay {
             Some(i) => self.visible_ids.borrow().get(i).cloned(),
             None => None,
         };
-        let id = match id {
-            Some(id) => id,
-            None => return false,
-        };
+        match id {
+            Some(id) => self.activate_id(&id),
+            None => false,
+        }
+    }
+
+    fn activate_id(&self, id: &str) -> bool {
         let cb = self.run_cb.borrow().clone();
         match cb {
             Some(f) => {
                 self.close();
-                f(&id)
+                f(id)
             }
             None => false,
         }
@@ -330,12 +347,11 @@ impl KeysOverlay {
 
     fn apply_size(&self, w: i32, h: i32) {
         let _ = h;
-        let (n, width) = if w >= 1000 {
-            (3, 1120.min(w - 100))
-        } else if w >= 660 {
-            (2, 800.min(w - 60))
-        } else {
-            (1, 520.min(w - 30))
+        let n = columns_for(w);
+        let width = match n {
+            3 => 1120.min(w - 100),
+            2 => 800.min(w - 60),
+            _ => 520.min(w - 30),
         };
         let width = width.max(200);
         self.root.set_size_request(width, -1);
@@ -346,13 +362,13 @@ impl KeysOverlay {
 
     fn rebuild(&self, query: &str) {
         let w = self.root.width();
-        let n = if w >= 1000 {
-            3
-        } else if w >= 660 {
-            2
+        let w = if w > 0 {
+            self.last_width.set(w);
+            w
         } else {
-            1
+            self.last_width.get()
         };
+        let n = columns_for(w);
         self.rebuild_with_n(query, n);
     }
 
@@ -528,17 +544,10 @@ impl KeysOverlay {
                 btn.set_tooltip_text(Some(&sc.note));
             }
             let id = sc.id.clone();
-            let run_cb = self.run_cb.clone();
-            let closed_cb = self.closed_cb.clone();
+            let weak = self.weak_self.clone();
             btn.connect_clicked(move |_| {
-                let cb = run_cb.borrow().clone();
-                if let Some(f) = cb {
-                    if f(&id) {
-                        let c = closed_cb.borrow().clone();
-                        if let Some(g) = c {
-                            g();
-                        }
-                    }
+                if let Some(ov) = weak.upgrade() {
+                    ov.activate_id(&id);
                 }
             });
             (btn.upcast(), true)
@@ -589,5 +598,15 @@ mod tests {
     fn step_zero_keeps_valid() {
         assert_eq!(step_index(Some(1), 0, &[true, true]), Some(1));
         assert_eq!(step_index(Some(1), 0, &[true, false]), Some(0));
+    }
+
+    #[test]
+    fn columns_for_limits() {
+        assert_eq!(columns_for(1000), 3);
+        assert_eq!(columns_for(999), 2);
+        assert_eq!(columns_for(660), 2);
+        assert_eq!(columns_for(659), 1);
+        assert_eq!(columns_for(0), 1);
+        assert_eq!(columns_for(-5), 1);
     }
 }

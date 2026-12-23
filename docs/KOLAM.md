@@ -12,7 +12,7 @@ rice flour, oil lamps, a finger in the sand.
 
 | Scene | Hour and place | What draws the kolam | Source | Status |
 |---|---|---|---|---|
-| `kolam` | dark, out of time | light | Nachiyar Tirumoli 2, 5 | finished |
+| `kolam` (the default) | dark, out of time | light: three wheels, a heart, a braid, petals | Nachiyar Tirumoli 2, 5 | finished |
 | `kurinji` | midnight, hills in flower | honey light, a six-sided figure like a comb | Kuruntokai 3 | finished |
 | `mullai` | evening after rain, forest | a vine with jasmine that opens flower by flower | Kuruntokai 234 | finished |
 | `marutham` | before sunrise, rice fields | a lotus of light on still water | Tolkappiyam, Akattinai Iyal 9; Kuruntokai 127 | finished |
@@ -113,7 +113,8 @@ This is living religion and living custom for many people.
 `rust/app/src/kolam.rs` builds line kolams (*sikku* or *kambi* kolam) from a dot grid. The mathematics is
 old and new: Gift and Rani Siromoney and their group in Madras described kolams with array grammars in
 the 1970s; the rule used here is the one of mirror curves: between two neighbour dots the line either
-crosses or turns back. Then every kolam is smooth, closed, and goes around every dot by itself. A full
+crosses or turns back. Then every kolam is smooth, closed, and goes around every dot by itself. At a crossing one line goes over and the other
+under; with one simple rule (the first direction is on top at every side) this changes in turn all along each line. A full
 rectangle of m x n dots with all sides open needs gcd(m, n) lines. The most admired kolams are one single
 line without an end.
 

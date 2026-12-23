@@ -754,9 +754,12 @@ impl Kolam {
                 if self.dots.is_empty() {
                     return "ft".to_string();
                 }
-                let r = self.dots.iter().map(|d| d.0.abs() + d.1.abs()).max().unwrap_or(0);
-                let r2 = self.dots.iter().map(|d| (d.0 + d.1).abs()).max().unwrap_or(0);
-                let rr = r.max(r2);
+                let rr = self
+                    .dots
+                    .iter()
+                    .map(|d| d.0.abs().max(d.1.abs()).max((d.0 + d.1).abs()))
+                    .max()
+                    .unwrap_or(0);
                 if rr >= 0 && rr <= 20 {
                     let h = Kolam::hexagon(rr);
                     let mut a = self.dots.clone();
@@ -875,6 +878,67 @@ impl Kolam {
             }
         }
         Some(k)
+    }
+
+    pub fn wheel_bits(&self) -> Option<([u32; 24], [f32; 3])> {
+        let n = self.lattice.n();
+        let nf = n as f32;
+        let (shape, off, size): (f32, (i32, i32), f32) = match self.lattice {
+            Lattice::Square => {
+                let mut found = None;
+                for rr in 1..=7 {
+                    let d = Kolam::diamond(rr);
+                    if self.same_dots(&d.dots) {
+                        found = Some((0.2f32, (0, 0), rr as f32));
+                        break;
+                    }
+                }
+                if found.is_none() {
+                    for rr in 1..=3 {
+                        let g = Kolam::square_grid(2 * rr + 1, 2 * rr + 1);
+                        if self.same_dots(&g.dots) {
+                            found = Some((0.5f32, (rr, rr), (rr + 1) as f32));
+                            break;
+                        }
+                    }
+                }
+                found?
+            }
+            Lattice::Tri => {
+                let mut found = None;
+                for rr in 1..=5 {
+                    let h = Kolam::hexagon(rr);
+                    if self.same_dots(&h.dots) {
+                        found = Some((0.0f32, (0, 0), rr as f32));
+                        break;
+                    }
+                }
+                found?
+            }
+        };
+        let mut bits = [0u32; 24];
+        for &(d, s) in &self.inner_sides() {
+            if !self.is_closed(d, s) {
+                continue;
+            }
+            let nb = self.lattice.neighbor(d.0, d.1, s);
+            let (owner, owner_side) = if s < n / 2 {
+                (d, s)
+            } else {
+                (nb, s - n / 2)
+            };
+            let a = owner.0 - off.0;
+            let b = owner.1 - off.1;
+            let t = (b + 7) * 15 + (a + 7);
+            if t < 0 || t >= 240 {
+                continue;
+            }
+            let bit = ((t % 10) * 3) as u32 + owner_side as u32;
+            if bit < 32 {
+                bits[(t / 10) as usize] |= 1u32 << bit;
+            }
+        }
+        Some((bits, [nf, size, shape]))
     }
 }
 
@@ -1605,5 +1669,124 @@ mod tests {
             let _ = svg(&s, 0.5, 100.0, "#fff", "#f00", None);
             let _ = partial(&s.strokes(0.05), 0.5);
         }
+    }
+
+    #[test]
+    fn wheel_bits_diamond_empty() {
+        let k = Kolam::diamond(2);
+        let (bits, params) = k.wheel_bits().unwrap();
+        assert!(bits.iter().all(|&b| b == 0));
+        assert_eq!(params, [4.0, 2.0, 0.2]);
+    }
+
+    #[test]
+    fn wheel_bits_diamond_one_side() {
+        let mut k = Kolam::diamond(2);
+        k.set_closed((0, 0), 0, true);
+        let (bits, _) = k.wheel_bits().unwrap();
+        let t = 112u32;
+        let bit = (t % 10) * 3;
+        assert_eq!(bits[(t / 10) as usize], 1u32 << bit);
+        let mut k2 = Kolam::diamond(2);
+        k2.set_closed((1, 0), 2, true);
+        let (bits2, _) = k2.wheel_bits().unwrap();
+        assert_eq!(bits, bits2);
+    }
+
+    #[test]
+    fn wheel_bits_hexagon_side5() {
+        let mut k = Kolam::hexagon(2);
+        k.set_closed((0, 0), 5, true);
+        let (bits, params) = k.wheel_bits().unwrap();
+        assert_eq!(params, [6.0, 2.0, 0.0]);
+        let a = 1i32;
+        let b = -1i32;
+        let t = (b + 7) * 15 + (a + 7);
+        let bit = ((t % 10) * 3 + 2) as u32;
+        assert_eq!(bits[(t / 10) as usize], 1u32 << bit);
+    }
+
+    #[test]
+    fn wheel_bits_square_grid() {
+        let k = Kolam::square_grid(5, 5);
+        let (_, params) = k.wheel_bits().unwrap();
+        assert_eq!(params, [4.0, 3.0, 0.5]);
+        assert!(Kolam::square_grid(4, 4).wheel_bits().is_none());
+        assert!(Kolam::square_grid(5, 4).wheel_bits().is_none());
+    }
+
+    #[test]
+    fn wheel_bits_count_matches() {
+        let mut y = 2027;
+        let mut m = 1u32;
+        let mut d = 1u32;
+        for _ in 0..30 {
+            let k = of_day(y, m, d);
+            let (bits, _) = k.wheel_bits().unwrap();
+            let set: u32 = bits.iter().map(|b| b.count_ones()).sum();
+            let closed = k
+                .inner_sides()
+                .iter()
+                .filter(|&&(dd, ss)| k.is_closed(dd, ss))
+                .count();
+            assert_eq!(set as usize, closed, "date {}-{:02}-{:02}", y, m, d);
+            d += 1;
+            let dim = match m {
+                1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+                4 | 6 | 9 | 11 => 30,
+                _ => 28,
+            };
+            if d > dim {
+                d = 1;
+                m += 1;
+                if m > 12 {
+                    m = 1;
+                    y += 1;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn hexagon_code_short() {
+        assert!(Kolam::hexagon(2).code().starts_with("h2:"));
+        assert!(Kolam::hexagon(3).code().starts_with("h3:"));
+    }
+
+    #[test]
+    fn hexagon_code_round_trip() {
+        for r in [2, 3] {
+            let mut k = Kolam::hexagon(r);
+            let sides = k.inner_sides();
+            for (i, &(d, s)) in sides.iter().enumerate() {
+                if i % 3 == 0 {
+                    k.set_closed(d, s, true);
+                }
+            }
+            let c = k.code();
+            let k2 = Kolam::from_code(&c).unwrap();
+            assert_eq!(k, k2);
+        }
+    }
+
+    #[test]
+    fn hexagon_old_long_form() {
+        let k = Kolam::hexagon(2);
+        let mut s = String::from("ft");
+        for (i, &(a, b)) in k.dots.iter().enumerate() {
+            if i > 0 {
+                s.push('_');
+            }
+            s.push_str(&format!("{}.{}", a, b));
+        }
+        s.push(':');
+        let sides = k.inner_sides();
+        let expected = (sides.len() + 3) / 4;
+        for _ in 0..expected {
+            s.push('0');
+        }
+        let k2 = Kolam::from_code(&s).unwrap();
+        assert_eq!(k2.dots, k.dots);
+        assert_eq!(k2.loops(), k.loops());
     }
 }

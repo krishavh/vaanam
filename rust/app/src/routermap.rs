@@ -415,7 +415,10 @@ pub fn to_intent(name: &str, args: &Value, line: &str) -> Option<Intent> {
             Some(Intent { name: "ping".to_string(), query: target })
         }
         "focus_start" => {
-            let goal = arg_str(args, "goal")?;
+            let goal = check_text(arg_str(args, "goal")?)?;
+            if goal.is_empty() {
+                return None;
+            }
             Some(Intent { name: "focus".to_string(), query: format!("start {}", goal) })
         }
         "focus_break" => Some(Intent { name: "focus".to_string(), query: "break".to_string() }),
@@ -423,7 +426,10 @@ pub fn to_intent(name: &str, args: &Value, line: &str) -> Option<Intent> {
         "focus_stop" => Some(Intent { name: "focus".to_string(), query: "stop".to_string() }),
         "focus_where" => Some(Intent { name: "focus".to_string(), query: "where".to_string() }),
         "focus_jot" => {
-            let text = arg_str(args, "text")?;
+            let text = check_text(arg_str(args, "text")?)?;
+            if text.is_empty() {
+                return None;
+            }
             Some(Intent { name: "focus".to_string(), query: format!("jot {}", text) })
         }
         "focus_next" => Some(Intent { name: "focus".to_string(), query: "next".to_string() }),
@@ -576,6 +582,13 @@ mod tests {
         let i = to_intent("focus_start", &args(&[("goal", "write code")]), "focus on write code").unwrap();
         assert_eq!(i.name, "focus");
         assert_eq!(i.query, "start write code");
+    }
+
+    // review-fix: focus_start and focus_jot accept empty or control-char text
+    #[test]
+    fn t_intent_focus_text_checked() {
+        assert!(to_intent("focus_start", &args(&[("goal", "")]), "focus").is_none());
+        assert!(to_intent("focus_jot", &args(&[("text", "a\nb")]), "jot a\nb").is_none());
     }
 
     #[test]

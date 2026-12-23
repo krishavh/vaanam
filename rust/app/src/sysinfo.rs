@@ -625,9 +625,17 @@ fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
         let _ = child.kill();
         let _ = child.wait();
     }
-    let data = match reader.join() {
-        Ok(v) => v,
-        Err(_) => Vec::new(),
+    let deadline = Instant::now() + Duration::from_millis(500);
+    while !reader.is_finished() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    let data = if reader.is_finished() {
+        match reader.join() {
+            Ok(v) => v,
+            Err(_) => Vec::new(),
+        }
+    } else {
+        Vec::new()
     };
     if timed_out {
         return None;
@@ -1370,5 +1378,19 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
         assert_eq!(human_uptime(86400), "1d 0h");
         assert_eq!(human_uptime(86400 * 2 + 3600 * 3), "2d 3h");
         assert_eq!(human_uptime(u64::MAX), "213503982334601d 7h");
+    }
+
+    // review-fix: run_cmd hangs when a grandchild keeps stdout open
+    #[test]
+    fn run_cmd_does_not_hang_on_grandchild_stdout() {
+        let start = Instant::now();
+        let res = run_cmd("/bin/sh", &["-c", "sleep 8 & sleep 8"]);
+        let elapsed = start.elapsed();
+        assert!(res.is_none(), "timed out command should return None");
+        assert!(
+            elapsed < Duration::from_secs(6),
+            "run_cmd blocked on grandchild stdout for {:?}",
+            elapsed
+        );
     }
 }

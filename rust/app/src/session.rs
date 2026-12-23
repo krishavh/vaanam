@@ -490,7 +490,7 @@ pub fn strip_restored(text: &str) -> String {
         }
         remove[i] = true;
         let mut j = i + 1;
-        while j < n && lines[j].trim().is_empty() {
+        while j < n && (lines[j].trim().is_empty() || is_banner_line(lines[j])) {
             j += 1;
         }
         if i > 0 && j < n {
@@ -916,6 +916,15 @@ mod tests {
         );
         let got = strip_restored(&text);
         assert_eq!(got, format!("{}\n{} ls\nout\n{}", p, p, p));
+    }
+
+    // review-fix: adjacent restore banners leave a duplicate prompt line
+    #[test]
+    fn strip_restored_adjacent_banners() {
+        let banner = banner_line(&restore_banner(1_000_000, 1_000_000));
+        let p = "user@host dir %";
+        let text = format!("{}\n{}\n{}\n{}", p, banner, banner, p);
+        assert_eq!(strip_restored(&text), p);
     }
 
     #[test]

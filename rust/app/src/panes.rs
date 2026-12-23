@@ -241,6 +241,22 @@ fn shape(node: &Node) -> String {
     }
 }
 
+// Pick the next pane id in reading order. An empty list has no next pane,
+// an unknown current id falls back to the first pane, and the walk wraps
+// around at both ends.
+fn next_in_order(leaves: &[usize], cur: usize, delta: i32) -> Option<usize> {
+    if leaves.is_empty() {
+        return None;
+    }
+    let n = leaves.len() as i32;
+    let pos = match leaves.iter().position(|id| *id == cur) {
+        Some(p) => p as i32,
+        None => return Some(leaves[0]),
+    };
+    let next = ((pos + delta) % n + n) % n;
+    Some(leaves[next as usize])
+}
+
 fn detach(w: &gtk4::Widget) {
     if let Some(parent) = w.parent() {
         if let Ok(paned) = parent.clone().downcast::<Paned>() {
@@ -363,9 +379,14 @@ impl PaneTree {
 
     fn connect_commit_for(&self, term: &Rc<Term>) {
         let weak = self.self_weak.borrow().clone();
-        let term_c = term.clone();
+        // Weak, because this closure lives on the terminal's own widget.
+        let term_weak = Rc::downgrade(term);
         term.widget().connect_commit(move |_t, text, _size| {
             let tree = match weak.upgrade() {
+                Some(t) => t,
+                None => return,
+            };
+            let term_c = match term_weak.upgrade() {
                 Some(t) => t,
                 None => return,
             };
@@ -645,17 +666,12 @@ impl PaneTree {
         let active_id = self.active_id.get();
         let widgets: Vec<(usize, gtk4::Widget)> = {
             let terms = self.terms.borrow();
-            let multi = terms.len() > 1;
             terms
                 .iter()
-                .map(|(id, t)| {
-                    let op = if multi && *id != active_id { 0.72 } else { 1.0 };
-                    (*id, t.root().clone().upcast::<gtk4::Widget>(), op)
-                })
-                .map(|(id, w, _)| (id, w))
+                .map(|(id, t)| (*id, t.root().clone().upcast::<gtk4::Widget>()))
                 .collect()
         };
-        let multi = self.terms.borrow().len() > 1;
+        let multi = widgets.len() > 1;
         for (id, w) in widgets {
             let op = if multi && id != active_id { 0.72 } else { 1.0 };
             w.set_opacity(op);
@@ -663,16 +679,15 @@ impl PaneTree {
     }
 
     pub fn focus_next(&self, step: i32) {
-        let terms = self.terms.borrow();
-        if terms.is_empty() {
-            return;
-        }
+        let ids = {
+            let tree = self.tree.borrow();
+            leaves(&tree)
+        };
         let cur = self.active_id.get();
-        let pos = terms.iter().position(|(id, _)| *id == cur).unwrap_or(0);
-        let n = terms.len() as i32;
-        let next = ((pos as i32 + step) % n + n) % n;
-        let id = terms[next as usize].0;
-        drop(terms);
+        let id = match next_in_order(&ids, cur, step) {
+            Some(id) => id,
+            None => return,
+        };
         self.active_id.set(id);
         self.update_opacity();
         self.focus_active();
@@ -682,12 +697,10 @@ impl PaneTree {
         let active = self.active();
         let active_w = active.root().clone().upcast::<gtk4::Widget>();
         let root = self.container.clone().upcast::<gtk4::Widget>();
-        let (ax, ay, aw, ah) = match active_w.compute_bounds(&root) {
+        let (ax, ay) = match active_w.compute_bounds(&root) {
             Some(r) => (
                 r.x() as f32 + r.width() as f32 / 2.0,
                 r.y() as f32 + r.height() as f32 / 2.0,
-                r.width() as f32,
-                r.height() as f32,
             ),
             None => return,
         };
@@ -725,7 +738,6 @@ impl PaneTree {
             self.update_opacity();
             self.focus_active();
         }
-        let _ = (aw, ah);
     }
 
     pub fn focus_active(&self) {
@@ -754,7 +766,7 @@ impl PaneTree {
 
 #[cfg(test)]
 mod tests {
-    use super::{first_leaf, leaves, remove_leaf, shape, split_leaf, Node};
+    use super::{first_leaf, leaves, next_in_order, remove_leaf, shape, split_leaf, Node};
 
     #[test]
     fn split_root() {
@@ -807,5 +819,34 @@ mod tests {
         split_leaf(&mut n, 1, true, 2);
         split_leaf(&mut n, 2, false, 3);
         assert_eq!(first_leaf(&n), 1);
+    }
+
+    #[test]
+    fn next_in_order_empty() {
+        assert_eq!(next_in_order(&[], 1, 1), None);
+    }
+
+    #[test]
+    fn next_in_order_unknown_cur() {
+        assert_eq!(next_in_order(&[4, 5, 6], 9, 1), Some(4));
+    }
+
+    #[test]
+    fn next_in_order_wraps() {
+        assert_eq!(next_in_order(&[1, 3, 2], 2, 1), Some(1));
+        assert_eq!(next_in_order(&[1, 3, 2], 1, -1), Some(2));
+    }
+
+    #[test]
+    fn next_in_order_uses_tree_order() {
+        // Tree H(1, V(3, 2)) reads as 1, 3, 2.
+        assert_eq!(next_in_order(&[1, 3, 2], 1, 1), Some(3));
+        assert_eq!(next_in_order(&[1, 3, 2], 3, 1), Some(2));
+    }
+
+    #[test]
+    fn next_in_order_negative_wraps() {
+        assert_eq!(next_in_order(&[1, 3, 2], 1, -1), Some(2));
+        assert_eq!(next_in_order(&[1, 3, 2], 2, -1), Some(3));
     }
 }

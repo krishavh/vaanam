@@ -70,8 +70,14 @@ thread_local! {
     static CSS_LOADED: RefCell<bool> = RefCell::new(false);
 }
 
-fn hint_for(mode: &str, busy: bool, has_command: bool, error: &str) -> String {
+fn hint_for(mode: &str, busy: bool, has_command: bool, has_text: bool, error: &str) -> String {
     if mode == "explain" {
+        if !error.is_empty() {
+            return format!("{}  \u{00b7}  esc close", error);
+        }
+        if busy && !has_text {
+            return "asking the AI \u{2026} \u{00b7} esc close".to_string();
+        }
         return "esc close".to_string();
     }
     if mode != "ask" {
@@ -413,12 +419,12 @@ impl AskBar {
         if *self.mode.borrow() != "explain" {
             return;
         }
-        {
+        let markup = {
             let mut text = self.answer_text.borrow_mut();
             text.push_str(piece);
-            let markup = explain_markup(&text);
-            self.explain_label.set_markup(&markup);
-        }
+            explain_markup(&text)
+        };
+        self.explain_label.set_markup(&markup);
         let adj = self.explain_scroll.vadjustment();
         let target = (adj.upper() - adj.page_size()).max(adj.lower());
         adj.set_value(target);
@@ -483,10 +489,11 @@ impl AskBar {
         let mode = *self.mode.borrow();
         let busy = *self.busy.borrow();
         let has_command = self.command.borrow().is_some();
+        let has_text = !self.answer_text.borrow().is_empty();
         let error = self.error.borrow().clone();
-        let text = hint_for(mode, busy, has_command, &error);
+        let text = hint_for(mode, busy, has_command, has_text, &error);
         self.hint.set_text(&text);
-        if !error.is_empty() && mode == "ask" {
+        if !error.is_empty() && (mode == "ask" || mode == "explain") {
             self.hint.remove_css_class("vask-hint");
             self.hint.add_css_class("vask-error");
         } else {
@@ -547,31 +554,56 @@ mod tests {
 
     #[test]
     fn hint_ask_before_answer() {
-        assert_eq!(hint_for("ask", false, false, ""), "\u{23ce} ask  \u{00b7}  esc close");
+        assert_eq!(hint_for("ask", false, false, false, ""), "\u{23ce} ask  \u{00b7}  esc close");
     }
 
     #[test]
     fn hint_ask_busy() {
-        assert_eq!(hint_for("ask", true, false, ""), "thinking\u{2026}");
+        assert_eq!(hint_for("ask", true, false, false, ""), "thinking\u{2026}");
     }
 
     #[test]
     fn hint_ask_command() {
         assert_eq!(
-            hint_for("ask", false, true, ""),
+            hint_for("ask", false, true, false, ""),
             "\u{23ce} put it on the line  \u{00b7}  \u{2303}\u{23ce} ask again  \u{00b7}  esc close"
         );
     }
 
     #[test]
     fn hint_ask_error() {
-        assert_eq!(hint_for("ask", false, false, "boom"), "boom");
+        assert_eq!(hint_for("ask", false, false, false, "boom"), "boom");
     }
 
     #[test]
-    fn hint_explain_always_esc() {
-        assert_eq!(hint_for("explain", true, false, "boom"), "esc close");
-        assert_eq!(hint_for("explain", false, true, ""), "esc close");
+    fn hint_explain_busy_without_text() {
+        assert_eq!(
+            hint_for("explain", true, false, false, ""),
+            "asking the AI \u{2026} \u{00b7} esc close"
+        );
+    }
+
+    #[test]
+    fn hint_explain_busy_with_text() {
+        assert_eq!(hint_for("explain", true, false, true, ""), "esc close");
+    }
+
+    #[test]
+    fn hint_explain_error() {
+        assert_eq!(
+            hint_for("explain", false, false, false, "boom"),
+            "boom  \u{00b7}  esc close"
+        );
+        assert_eq!(
+            hint_for("explain", true, false, true, "boom"),
+            "boom  \u{00b7}  esc close"
+        );
+    }
+
+    #[test]
+    fn hint_explain_finished() {
+        assert_eq!(hint_for("explain", false, false, true, ""), "esc close");
+        assert_eq!(hint_for("explain", false, false, false, ""), "esc close");
     }
 
     #[test]
@@ -595,5 +627,30 @@ mod tests {
         assert!(bar.answer_text.borrow().is_empty());
         assert_eq!(bar.error.borrow().as_str(), "boom");
         assert_eq!(bar.answer_label.text().as_str(), "");
+    }
+
+    // review-fix: set_error already clears stale command and answer text
+    #[test]
+    fn set_error_after_command_does_not_use_partial_command() {
+        if gtk4::init().is_err() {
+            return;
+        }
+        let bar = AskBar::new();
+        let used = Rc::new(RefCell::new(Vec::<String>::new()));
+        let asked = Rc::new(RefCell::new(Vec::<String>::new()));
+        {
+            let used_c = used.clone();
+            bar.connect_use(move |c| used_c.borrow_mut().push(c.to_string()));
+        }
+        {
+            let asked_c = asked.clone();
+            bar.connect_ask(move |q| asked_c.borrow_mut().push(q.to_string()));
+        }
+        bar.open_ask();
+        bar.set_command("ls -la");
+        bar.set_error("connection reset");
+        bar.press_enter();
+        assert!(used.borrow().is_empty(), "use_cb must not fire on a stale command");
+        assert_eq!(asked.borrow().len(), 1, "Enter must re-ask after an error");
     }
 }

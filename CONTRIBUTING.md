@@ -33,7 +33,7 @@ cd rust/router && cargo test --release --lib
 cd rust/app && cargo test --release && ./target/release/vaanam-rs --self-test
 ```
 
-Scripted window checks: `bash tools/rscheck.sh` (160 checks, about 9 minutes). It opens real Vaanam windows for 1 to 3 s each and takes the keyboard focus. Do not run it while a person works at the machine; ask first. It uses a temp HOME and touches no real file.
+Scripted window checks: `bash tools/rscheck.sh` (160 checks, about 9 minutes). It opens real Vaanam windows for 1 to 3 s each and takes the keyboard focus. On a normal desktop it asks for `RSCHECK_HERE=1` first, because the windows open on your screen. It uses a temp HOME and touches no real file.
 
 Python (from the repository root, with `/usr/bin/python3`):
 

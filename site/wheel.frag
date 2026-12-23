@@ -47,7 +47,7 @@ void main() {
 
     // far behind, out of focus
     if (u_show.w > 0.004) {
-        vec2 far = (p - u_at.xy * 0.55) * rot(u_turn.w) / 1.05; float k = floor(u_time / 90.0); vec4 fs = loops6(far, k + 3.0);
+        vec2 far = (p - u_at.xy * 0.55) * rot(u_turn.w) / 1.05; float k = floor(u_time / 90.0); g_own = false; vec4 fs = loops6(far, k + 3.0);
         col += mix(vec3(0.62, 0.24, 0.50), tint(floor(u_clock.x / SPAN) + 1.0), 0.45) * (1.0 - smoothstep(0.0, 0.034, fs.x)) * (1.0 - smoothstep(0.0, 0.5, fs.w)) * 0.10 * u_show.w * (1.0 - u_clock.w);
     }
 

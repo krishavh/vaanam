@@ -225,7 +225,7 @@ pub fn score(query: &str, candidate: &str) -> Option<i32> {
     if q_norm == c_norm {
         best += 40;
     }
-    let len_penalty = (candidate.chars().count() / 4) as i32;
+    let len_penalty = (cands.len() / 4) as i32;
     best -= len_penalty;
 
     Some(best)
@@ -420,6 +420,14 @@ mod tests {
             }
         }
         assert!(best < 500, "fastest took {} ms", best);
+    }
+
+    // review-fix: length penalty must use the 512-character candidate cap
+    #[test]
+    fn test_length_penalty_uses_capped_candidate() {
+        let long = "a".repeat(2000);
+        let capped = "a".repeat(512);
+        assert_eq!(score("a", &long), score("a", &capped));
     }
 
     #[test]

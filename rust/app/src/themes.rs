@@ -640,6 +640,13 @@ mod tests {
         assert_eq!(hex_rgb("ééé"), [1.0, 1.0, 1.0]);
     }
 
+    // review-fix: hex_rgb byte-length check with multi-byte three-byte input
+    #[test]
+    fn hex_three_byte_multibyte_inputs() {
+        assert_eq!(hex_rgb("a\u{00e9}"), [1.0, 1.0, 1.0]);
+        assert_eq!(hex_rgb("\u{20ac}"), [1.0, 1.0, 1.0]);
+    }
+
     #[test]
     fn hex_very_long_input() {
         let long = "a".repeat(100_000);

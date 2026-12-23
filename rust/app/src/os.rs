@@ -27,7 +27,7 @@ pub fn default_font() -> &'static str {
 /// `/opt/homebrew/bin`, `/opt/homebrew/sbin`, `/usr/local/bin`, `$HOME/.local/bin`,
 /// `$HOME/.cargo/bin` appended when `exists(dir)` is true and the folder is not in
 /// `current` yet (compare whole entries, a trailing `/` is the same folder). Order as
-/// listed. None when nothing was added. An empty `current` gives
+/// listed. None when nothing was added and `current` is not empty. An empty `current` gives
 /// `/usr/bin:/bin:/usr/sbin:/sbin` followed by the found folders, so system
 /// folders stay first.
 pub fn mac_path_fix(current: &str, home: &str, exists: &dyn Fn(&str) -> bool) -> Option<String> {
@@ -61,7 +61,7 @@ pub fn mac_path_fix(current: &str, home: &str, exists: &dyn Fn(&str) -> bool) ->
         seen.push(n);
         added.push(c.clone());
     }
-    if added.is_empty() {
+    if added.is_empty() && !current.trim().is_empty() {
         return None;
     }
     let mut out: Vec<String> = if current.trim().is_empty() {
@@ -468,6 +468,17 @@ mod tests {
         assert_eq!(
             got,
             Some("/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin".to_string())
+        );
+    }
+
+    // review-fix: Empty PATH and no Homebrew folders returns None
+    #[test]
+    fn mac_path_fix_empty_path_no_candidates_gives_system_dirs() {
+        let exists = |_p: &str| false;
+        let got = mac_path_fix("", "/Users/u", &exists);
+        assert_eq!(
+            got,
+            Some("/usr/bin:/bin:/usr/sbin:/sbin".to_string())
         );
     }
 

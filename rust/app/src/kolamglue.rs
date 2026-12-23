@@ -117,6 +117,7 @@ pub struct KolamGlue {
     caption: gtk4::Label,
     extra: Cell<usize>,
     info: Cell<Option<((i32, u32, u32), usize, usize)>>,
+    own_key: Cell<Option<(String, bool, (i32, u32, u32))>>,
 }
 
 impl KolamGlue {
@@ -144,8 +145,31 @@ impl KolamGlue {
             caption,
             extra: Cell::new(0),
             info: Cell::new(None),
+            own_key: Cell::new(None),
         })
     }
+}
+
+pub fn wheel_choice(
+    code: &str,
+    day_on: bool,
+    today: (i32, u32, u32),
+) -> Option<([u32; 24], [f32; 4])> {
+    let trimmed = code.trim();
+    if !trimmed.is_empty() {
+        if let Some(k) = kolam::Kolam::from_code(trimmed) {
+            if let Some((bits, rgb)) = k.wheel_bits() {
+                return Some((bits, [rgb[0], rgb[1], rgb[2], 2.0]));
+            }
+        }
+    }
+    if day_on {
+        let k = kolam::of_day(today.0, today.1, today.2);
+        if let Some((bits, rgb)) = k.wheel_bits() {
+            return Some((bits, [rgb[0], rgb[1], rgb[2], 4.0]));
+        }
+    }
+    None
 }
 
 fn colors_for(theme: &'static themes::Theme) -> (String, String, String) {
@@ -296,7 +320,7 @@ pub fn refresh(state: &Rc<RefCell<State>>) {
     };
     let times: Vec<i64> = flow.stars().into_iter().map(|st| st.t).collect();
 
-    let (medal, caption, slot, show_slot, mut extra, info) = {
+    let (medal, caption, slot, show_slot, mut extra, info, sky, my_kolam) = {
         let s = state.borrow();
         (
             s.kolam.medal.clone(),
@@ -305,8 +329,28 @@ pub fn refresh(state: &Rc<RefCell<State>>) {
             s.cfg.kolam_day,
             s.kolam.extra.get(),
             s.kolam.info.get(),
+            s.sky.clone(),
+            s.cfg.my_kolam.clone(),
         )
     };
+
+    let code = my_kolam.trim().to_string();
+    let key = (code.clone(), show_slot, today);
+    let changed_own = {
+        let s = state.borrow();
+        let cur = s.kolam.own_key.take();
+        let changed = cur.as_ref() != Some(&key);
+        s.kolam.own_key.set(cur);
+        changed
+    };
+    if changed_own {
+        let choice = wheel_choice(&code, show_slot, today);
+        if let Some(sky) = sky {
+            sky.set_own(choice);
+            let s = state.borrow();
+            s.kolam.own_key.set(Some(key));
+        }
+    }
 
     let changed = medal.day() != today;
     if changed {
@@ -408,19 +452,29 @@ pub fn key(state: &Rc<RefCell<State>>, name: &str) -> bool {
 }
 
 pub fn debug_line(state: &Rc<RefCell<State>>) -> String {
-    let (medal, view, slot_vis) = {
+    let (medal, view, slot_vis, my_kolam, kolam_day) = {
         let s = state.borrow();
         (
             s.kolam.medal.clone(),
             s.kolam.view.clone(),
             s.kolam.slot.is_visible(),
+            s.cfg.my_kolam.clone(),
+            s.cfg.kolam_day,
         )
     };
+    let off = crate::flow::utc_offset_now();
+    let today = kolamview::day_of(now_secs(), off);
+    let own = match wheel_choice(&my_kolam, kolam_day, today) {
+        Some((_, m)) if (m[3] - 2.0).abs() < 0.5 => "code",
+        Some(_) => "day",
+        None => "none",
+    };
     format!(
-        "{} | {} slot={}",
+        "{} | {} slot={} own={}",
         medal.state_line(),
         view.state_line(),
-        if slot_vis { 1 } else { 0 }
+        if slot_vis { 1 } else { 0 },
+        own
     )
 }
 
@@ -504,5 +558,46 @@ mod tests {
         assert_eq!(hex_of([0.0, 0.0, 0.0]), "#000000");
         assert_eq!(hex_of([1.0, 1.0, 1.0]), "#ffffff");
         assert_eq!(hex_of([-1.0, 2.0, 0.5]), "#00ff80");
+    }
+
+    #[test]
+    fn wheel_choice_valid_code() {
+        let today = day(2026, 12, 22);
+        let r = wheel_choice("d3:1a90438c4", false, today);
+        assert!(r.is_some());
+        let (_, m) = r.unwrap();
+        assert!((m[3] - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_choice_wrong_code_day_on() {
+        let today = day(2026, 12, 22);
+        let r = wheel_choice("not-a-code", true, today);
+        assert!(r.is_some());
+        let (_, m) = r.unwrap();
+        assert!((m[3] - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_choice_wrong_code_day_off() {
+        let today = day(2026, 12, 22);
+        let r = wheel_choice("not-a-code", false, today);
+        assert!(r.is_none());
+    }
+
+    #[test]
+    fn wheel_choice_empty_code_day_on() {
+        let today = day(2026, 12, 22);
+        let r = wheel_choice("", true, today);
+        assert!(r.is_some());
+        let (_, m) = r.unwrap();
+        assert!((m[3] - 4.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn wheel_choice_empty_code_day_off() {
+        let today = day(2026, 12, 22);
+        let r = wheel_choice("", false, today);
+        assert!(r.is_none());
     }
 }

@@ -21,7 +21,7 @@ cs=F('glCreateShader',u,u);ss=F('glShaderSource',None,u,i,POINTER(c_char_p),c_vo
 cp=F('glCreateProgram',u);as_=F('glAttachShader',None,u,u);lp=F('glLinkProgram',None,u);up=F('glUseProgram',None,u);lo=F('glGetUniformLocation',i,u,c_char_p)
 u1=F('glUniform1f',None,i,f);u2=F('glUniform2f',None,i,f,f);u3=F('glUniform3f',None,i,f,f,f);u4=F('glUniform4f',None,i,f,f,f,f)
 hdr='#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' if a.es else '#version 330 core\n'
-U='uniform float u_time;\nuniform vec2 u_res;\nuniform float u_energy;\nuniform float u_spin;\nuniform vec3 u_c1;\nuniform vec3 u_c2;\nuniform vec3 u_c3;\nuniform vec3 u_bg;\nuniform vec2 u_cursor;\nuniform float u_seed;\nuniform float u_daytime;\nuniform float u_moonage;\nuniform vec4 u_fireball;\nuniform sampler2D u_mask;\nuniform vec2 u_mask_size;\nuniform float u_side;\nout vec4 fragColor;\n'
+U='uniform float u_time;\nuniform vec2 u_res;\nuniform float u_energy;\nuniform float u_spin;\nuniform uvec4 u_own[6];\nuniform vec4 u_ownk;\nuniform vec3 u_c1;\nuniform vec3 u_c2;\nuniform vec3 u_c3;\nuniform vec3 u_bg;\nuniform vec2 u_cursor;\nuniform float u_seed;\nuniform float u_daytime;\nuniform float u_moonage;\nuniform vec4 u_fireball;\nuniform sampler2D u_mask;\nuniform vec2 u_mask_size;\nuniform float u_side;\nout vec4 fragColor;\n'
 V=hdr+'void main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}'
 def sh(k,s):
     o=cs(k); b=c_char_p(s.encode()); ss(o,1,byref(b),None); cc(o); ok=i(); gi(o,0x8B81,byref(ok))

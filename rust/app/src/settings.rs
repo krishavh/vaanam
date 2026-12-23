@@ -111,6 +111,30 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "my_kolam",
+        page: Page::Look,
+        group: "Sky",
+        label: "Your own kolam",
+        help: "A code from vaanam.genwhy.ai (Draw, Copy code). Empty: the kolam of today.",
+        kind: Kind::Text { hint: "" },
+        restart: false,
+    },
+    Item {
+        key: "kolam_turn",
+        page: Page::Look,
+        group: "Sky",
+        label: "How fast the kolam turns",
+        help: "1 is normal, 0 stands still.",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 5.0,
+            step: 0.5,
+            unit: "",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
         key: "reactive",
         page: Page::Look,
         group: "Sky",
@@ -626,6 +650,8 @@ fn default_root() -> &'static Value {
         m.insert("coach".to_string(), serde_json::json!(c.coach));
         m.insert("voice".to_string(), voice);
         m.insert("kolam_day".to_string(), serde_json::json!(c.kolam_day));
+        m.insert("my_kolam".to_string(), serde_json::json!(c.my_kolam));
+        m.insert("kolam_turn".to_string(), serde_json::json!(c.kolam_turn));
         m.insert(
             "sky_moments".to_string(),
             serde_json::json!(c.sky_moments),

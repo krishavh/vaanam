@@ -569,4 +569,22 @@ mod tests {
         assert_eq!(c.key_uses(&long), 1);
         assert_eq!(c.key_uses(tamil), 1);
     }
+
+    // review-fix: failed save must not panic and must not create state
+    #[test]
+    fn failed_save_does_not_panic() {
+        let mut p = std::env::temp_dir();
+        let n = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        p.push(format!("vaanam-coach-test-file-{}-{}", std::process::id(), n));
+        let _ = std::fs::write(&p, b"not a directory");
+        let mut c = Coach::load(&p, true);
+        let t0 = 1_700_000_000u64;
+        assert!(c.on_action("split-right", Via::Key, false, t0).is_none());
+        assert_eq!(c.key_uses("split-right"), 1);
+        assert!(!p.join("coach.json").exists());
+        let _ = std::fs::remove_file(&p);
+    }
 }

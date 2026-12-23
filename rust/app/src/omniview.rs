@@ -141,6 +141,12 @@ fn step_wrap(cur: Option<usize>, delta: i32, n: usize) -> Option<usize> {
     }
 }
 
+/// Value of an answer row: drop one leading "=" and the spaces after it.
+fn answer_value(text: &str) -> String {
+    let t = text.strip_prefix('=').unwrap_or(text);
+    t.trim_start_matches(' ').to_string()
+}
+
 /// One-line state for tests and the script runner.
 #[allow(dead_code)] // omni API: used by tests and the palette
 pub fn state_line(
@@ -721,7 +727,7 @@ impl OmniView {
             let (title, value) = answer.unwrap();
             Some(omni::Entry {
                 what: omni::What::Answer,
-                id: value.clone(),
+                id: answer_value(&title),
                 title,
                 detail: value,
                 t: 0,
@@ -858,6 +864,14 @@ mod tests {
     fn test_step_wrap_from_none() {
         assert_eq!(step_wrap(None, 1, 3), Some(0));
         assert_eq!(step_wrap(None, -1, 3), Some(2));
+    }
+
+    #[test]
+    fn test_answer_value_strips_one_equals() {
+        assert_eq!(answer_value("= 144"), "144");
+        assert_eq!(answer_value("= -3.5 km"), "-3.5 km");
+        assert_eq!(answer_value("= a = b"), "a = b");
+        assert_eq!(answer_value("144"), "144");
     }
 
     #[test]

@@ -316,6 +316,7 @@ impl FocusBar {
         if state.is_empty() || state == "off" || state == "idle" {
             self.set_shape("hidden");
             self.revealer.set_reveal_child(false);
+            self.sh.last_state.borrow_mut().clear();
             return;
         }
         let shape = if state == "break" { "card" } else { "pill" };
@@ -432,18 +433,12 @@ impl FocusBar {
     /// starts below the focus pill or card. 0 when nothing is shown.
     pub fn top_inset(&self) -> i32 {
         let shape = self.shape();
-        if shape == "hidden" {
-            return 0;
-        }
-        let h = match shape {
+        let allocated = match shape {
             "pill" => self.pill_overlay.height(),
             "card" => self.card.height(),
             _ => 0,
         };
-        if h <= 0 {
-            return 34;
-        }
-        h + 8
+        inset_for(shape, allocated)
     }
 
     /// One line for tests: `FOCUSBAR shape=pill time=14:59 text="write the spec" paused=false`
@@ -480,6 +475,18 @@ impl FocusBar {
 }
 
 // ---------------------------------------------------------------------- helpers
+
+/// Extra top margin for the pane area. Uses the requested size until GTK has
+/// allocated the widget, so the first frame is not covered.
+fn inset_for(shape: &str, allocated: i32) -> i32 {
+    let fallback = match shape {
+        "pill" => PILL_H,
+        "card" => CARD_H,
+        _ => return 0,
+    };
+    let h = if allocated > 0 { allocated } else { fallback };
+    h + 8
+}
 
 fn pill_text_for(sh: &Shared) -> String {
     let now = Instant::now();
@@ -631,5 +638,17 @@ mod tests {
         assert_eq!(hex_rgba("#ff8000", 0.5), "rgba(255, 128, 0, 0.500)");
         assert_eq!(hex_rgba("#000000", 1.0), "rgba(0, 0, 0, 1.000)");
         assert_eq!(hex_rgba("#ffffff", 0.0), "rgba(255, 255, 255, 0.000)");
+    }
+
+    #[test]
+    fn inset_rules() {
+        assert_eq!(inset_for("hidden", 0), 0);
+        assert_eq!(inset_for("hidden", 50), 0);
+        assert_eq!(inset_for("pill", 0), PILL_H + 8);
+        assert_eq!(inset_for("pill", PILL_H), PILL_H + 8);
+        assert_eq!(inset_for("pill", 40), 48);
+        assert_eq!(inset_for("card", 0), CARD_H + 8);
+        assert_eq!(inset_for("card", CARD_H), CARD_H + 8);
+        assert_eq!(inset_for("card", 100), 108);
     }
 }

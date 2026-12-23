@@ -177,6 +177,19 @@ mod tests {
         }
     }
 
+    // review-fix: surface_visible never called in tests; off-env short-circuits
+    #[test]
+    fn off_env_short_circuits_before_lookup() {
+        // vis_mode must report off-env for the off switch, so surface_visible
+        // returns None before touching libobjc or the GDK symbol.
+        assert_eq!(vis_mode(true, Some("off")), "off-env");
+        assert_eq!(vis_mode(true, Some("0")), "off-env");
+        assert_eq!(vis_mode(true, Some(" OFF ")), "off-env");
+        // And the pure helper agrees that a covered window is not visible.
+        assert!(!visible_from_state(0));
+        assert!(visible_from_state(1 << 1));
+    }
+
     #[test]
     fn vis_mode_rules() {
         assert_eq!(vis_mode(false, None), "off-os");

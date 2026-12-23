@@ -116,6 +116,7 @@ figcaption p{grid-column:1;color:var(--soft);max-width:62ch}
 .hits circle:focus-visible{stroke:#fff;stroke-width:.05}
 .walk{opacity:.85;filter:blur(.05px)}
 .say2{margin-top:18px;color:#e2d8e0;max-width:46ch;font-size:1.1rem}
+p.fine{color:var(--soft);font-size:.94rem;margin-top:14px}
 #count{font:italic 400 clamp(1.8rem,3.2vw,2.6rem)/1.15 var(--serif);margin-top:30px;min-height:2.4em;color:var(--accent)}
 .keys{display:flex;flex-wrap:wrap;gap:10px;margin-top:16px}
 .keys .btn{min-height:46px;padding:0 18px;font-size:.97rem}
@@ -145,6 +146,22 @@ figcaption p{grid-column:1;color:var(--soft);max-width:62ch}
 .asks p{width:100%;color:var(--soft)}
 .asks .btn{min-height:44px;padding:0 16px;font:.92rem var(--mono)}
 
+.alone main,.alone .top,.alone footer{opacity:0;pointer-events:none}
+main,.top,footer{transition:opacity .8s}
+.alone .scrim{opacity:0;transition:opacity .8s}
+#back{position:fixed;left:50%;bottom:2.4vh;translate:-50% 0;z-index:12;opacity:0;visibility:hidden;transition:opacity .8s 1.4s,visibility 0s}
+.alone #back{opacity:1;visibility:visible}
+#days{padding:4vh 0 6vh;overflow:clip}
+#days p{color:var(--soft);font-size:1.12rem;margin-top:12px;max-width:56ch}
+.ribbon{margin-top:36px;display:grid;gap:18px}
+.row{display:flex;gap:18px;width:max-content}
+.row:nth-child(2){margin-left:-900px}
+.day1{all:unset;cursor:pointer;width:132px;text-align:center;font:.8rem var(--mono);color:var(--soft);transition:color .3s}
+.day1 svg{display:block;width:132px;height:132px;overflow:visible;stroke-width:.13;fill:none;stroke-linejoin:round;transition:filter .3s,scale .4s cubic-bezier(.2,.7,.2,1)}
+.day1:hover{color:var(--ink)}.day1:hover svg{scale:1.16;filter:drop-shadow(0 0 10px var(--c))}
+.day1.now{color:var(--accent)}.day1.now svg{filter:drop-shadow(0 0 12px var(--c))}
+.nogl .hero{background:linear-gradient(90deg,#07060f 30%,transparent),url(film/kolam.webp) right center/auto 100% no-repeat}
+.nogl #through{height:auto}
 #places{padding-top:14vh}
 .day{list-style:none;margin:44px 0 0;padding:0;display:grid;gap:22px}
 .place .ta{color:var(--accent);font-size:1.35rem}
@@ -233,6 +250,11 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
  #skies{align-items:flex-end;padding-bottom:12vh}
  pre{padding-top:62px;padding-right:22px}
 }
+@media (max-height:520px){
+ .gl #places .head p,.place .ta{display:none}
+ .place h3{font-size:3rem}
+ .sun{display:none!important}
+}
 @media (prefers-reduced-motion:no-preference){
  html{scroll-behavior:smooth}
  .hero .in>*{animation:enter 1.1s cubic-bezier(.2,.7,.2,1) both}
@@ -242,24 +264,30 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
  .spin{animation:spin 80s linear infinite;transform-origin:0 0}
  .board:hover .spin,.board:focus-within .spin,html.rest .spin{animation-play-state:paused}
  .walk{animation:walk linear infinite}
+ .day1 svg{animation:spin 46s linear infinite}
+ .row:nth-child(2) svg{animation-direction:reverse}
+ html.rest .day1 svg{animation-play-state:paused}
  html.rest .walk{animation-play-state:paused}
  main.tremble>section{animation:tremble .9s linear}
  @supports (animation-timeline:view()){
   .rise{animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 70%}
   .beat:not(#through) .say{animation:pass linear both;animation-timeline:view();animation-range:cover 12% cover 88%}
+  .row{animation:slide linear both;animation-timeline:view(block);animation-range:cover}
+  .row:nth-child(2){animation-direction:reverse}
   .brand path{animation:pen linear both;animation-timeline:scroll(root)}
  }
 }
 @keyframes enter{from{opacity:0;translate:0 24px}}
 @keyframes write{from{-webkit-mask-position:100% 0;mask-position:100% 0}to{-webkit-mask-position:0 0;mask-position:0 0}}
 @keyframes spin{to{rotate:360deg}}
+@keyframes slide{from{translate:260px 0}to{translate:-820px 0}}
 @keyframes walk{to{stroke-dashoffset:var(--len)}}
 @keyframes pen{from{stroke-dashoffset:var(--pl)}to{stroke-dashoffset:0}}
 @keyframes pass{0%{opacity:0;translate:0 90px}28%,72%{opacity:1;translate:0 0}100%{opacity:0;translate:0 -90px}}
 @keyframes rise{from{opacity:0;translate:0 36px}}
 @keyframes tremble{0%,100%{translate:0 0}8%{translate:2px -1px}18%{translate:-2px 1px}30%{translate:1.6px 1px}42%{translate:-1.3px -1px}55%{translate:1px .6px}68%{translate:-.7px .4px}82%{translate:.4px -.2px}}
 </style>
-<noscript><style>#pause,.tools,.reel,.tabs,.copy,#skies,#draw,.hint{display:none!important}[role=tabpanel][hidden]{display:block!important}</style></noscript>
+<noscript><style>#pause,.tools,.reel,.tabs,.copy,#skies,#draw,#back,.hint{display:none!important}[role=tabpanel][hidden]{display:block!important}</style></noscript>
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
@@ -328,7 +356,8 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
         <p class="say2">Click a gap between two dots. The line crosses there, or it turns back. The most admired kolam is one single line without an end.</p>
         <p id="count" role="status"></p>
         <div class="keys">
-          <button class="btn main" type="button" id="d-one">Find one line</button>
+          <button class="btn main" type="button" id="d-wheel">Put it in the wheel</button>
+          <button class="btn" type="button" id="d-one">Find one line</button>
           <button class="btn" type="button" id="d-any">Surprise me</button>
           <button class="btn" type="button" id="d-day">Kolam of today</button>
         </div>
@@ -341,9 +370,17 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
           </span>
           <button class="btn" type="button" id="d-mirror" aria-pressed="true">Mirror: on</button>
           <button class="btn" type="button" id="d-save">Save picture</button>
+          <button class="btn" type="button" id="d-link">Copy link</button>
+          <button class="btn" type="button" id="d-code">Copy code</button>
         </div>
+        <p class="fine">The code goes into the app: Settings, Look, Your own kolam.</p>
       </div>
     </div>
+  </section>
+
+  <section id="days" data-sky="wheel" data-dim=".30" aria-labelledby="t4b" hidden>
+    <div class="wrap"><h2 id="t4b">Every day has its own</h2><p>One line, a new one each morning, the same on every computer. Click one to put it on the board.</p></div>
+    <div class="ribbon" id="ribbon" aria-hidden="true"></div>
   </section>
 
   <section class="block" id="films" data-sky="wheel" data-dim=".36" aria-labelledby="t5">
@@ -409,12 +446,12 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
           <p class="tip" id="t-tip"></p>
         </div>
         <div class="asks glass" id="t-asks"><p>Type in it, or press one of these.</p>
-          <button class="btn" type="button">gti status</button><button class="btn" type="button">what is using port 8080</button><button class="btn" type="button">rm -rf src</button><button class="btn" type="button">spin</button><button class="btn" type="button">sky neithal</button><button class="btn" type="button">kolam</button>
+          <button class="btn" type="button">gti status</button><button class="btn" type="button">what is using port 8080</button><button class="btn" type="button">rm -rf ~</button><button class="btn" type="button">spin</button><button class="btn" type="button">sky neithal</button><button class="btn" type="button">kolam</button>
         </div>
       </div>
       <dl class="rows glass">
         <div class="rise"><dt>Type-ahead</dt><dd>The rest of a known command appears in grey after the cursor. <kbd>Tab</kbd> takes it.</dd></div>
-        <div class="rise"><dt>Nothing runs by itself</dt><dd>Every suggestion waits for your Enter. A destructive line asks for it twice.</dd></div>
+        <div class="rise"><dt>Nothing runs by itself</dt><dd>Every suggestion waits for your Enter. A line that would delete your home folder, wipe a disk or throw away work asks for it twice.</dd></div>
         <div class="rise"><dt>Readable first</dt><dd>The sky steps back where text is.</dd></div>
         <div class="rise"><dt>Tabs and splits</dt><dd>They come back after a restart, in their folders.</dd></div>
         <div class="rise"><dt>ssh picker</dt><dd>Your hosts, from your own ssh config.</dd></div>
@@ -462,6 +499,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
   <span><a href="https://github.com/krishavh/vaanam">Source on GitHub</a>, MIT licence</span>
 </div></footer>
 
+<button type="button" class="btn" id="back">Back to the page</button>
 <button type="button" id="pause" aria-label="Pause motion"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg></button>
 
 <script src="sky.js"></script>

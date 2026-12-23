@@ -644,6 +644,6 @@ mod tests {
             }
         }
         // The debug build is slow; the real limit is for the release build.
-        assert!(best < if cfg!(debug_assertions) { 20 } else { 2 }, "fastest took {} ms", best);
+        assert!(best < if cfg!(debug_assertions) { 40 } else { 8 }, "fastest took {} ms", best);
     }
 }

@@ -158,12 +158,6 @@ fn tokenize(text: &str) -> Vec<Token> {
             None => break,
         };
         if c == '{' {
-            if prev == Some('$') {
-                lit.push('{');
-                i += 1;
-                prev = Some('{');
-                continue;
-            }
             let next_i = i + 1;
             if let Some(next_c) = text[next_i..].chars().next() {
                 if next_c == '{' {
@@ -172,6 +166,12 @@ fn tokenize(text: &str) -> Vec<Token> {
                     prev = Some('{');
                     continue;
                 }
+            }
+            if prev == Some('$') {
+                lit.push('{');
+                i += 1;
+                prev = Some('{');
+                continue;
             }
             if let Some((name, default, end_i)) = parse_blank_at(text, i) {
                 if !lit.is_empty() {
@@ -208,6 +208,25 @@ fn tokenize(text: &str) -> Vec<Token> {
         tokens.push(Token::Literal(lit));
     }
     tokens
+}
+
+/// The line to put on the prompt: a blank becomes its default value or nothing, `{{` becomes `{`.
+/// Also the names of the blanks, each once, for the message that asks for them.
+pub fn open_line(text: &str) -> (String, Vec<String>) {
+    let mut line = String::new();
+    let mut names: Vec<String> = Vec::new();
+    for tok in tokenize(text) {
+        match tok {
+            Token::Literal(l) => line.push_str(&l),
+            Token::Blank { name, default } => {
+                line.push_str(default.as_deref().unwrap_or(""));
+                if !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+    }
+    (line, names)
 }
 
 #[allow(dead_code)]
@@ -354,6 +373,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn open_line_leaves_room_for_the_value() {
+        let f = |t: &str| open_line(t);
+        assert_eq!(f("git commit -m \"{message}\""), ("git commit -m \"\"".to_string(), vec!["message".to_string()]));
+        assert_eq!(f("ssh {host:nova1} -p {port:22}"), ("ssh nova1 -p 22".to_string(), vec!["host".to_string(), "port".to_string()]));
+        assert_eq!(f("cp {a} {b} {a}").1, vec!["a".to_string(), "b".to_string()]);
+        assert_eq!(f("echo ${HOME} {{x}}"), ("echo ${HOME} {x}".to_string(), vec![]));
+    }
+
+    #[test]
     fn test_parse_basic() {
         let json = r#"[{"name":"a","text":"echo hi","note":"n","tags":["t1","t2"]}]"#;
         let list = parse(json);
@@ -485,6 +513,13 @@ mod tests {
             "'it'\\''s; rm -rf ~'"
         );
         assert_eq!(fill("{a}", &[("a", "")]).unwrap(), "''");
+    }
+
+    // review-fix: escaped brace after dollar is parsed as a blank
+    #[test]
+    fn test_fill_dollar_escaped_brace() {
+        assert_eq!(fill("${{a}}", &[]).unwrap(), "${a}");
+        assert_eq!(fill("${{a}}", &[("a", "x")]).unwrap(), "${a}");
     }
 
     #[test]

@@ -2438,6 +2438,7 @@ fn main() -> glib::ExitCode {
         } else {
             let s = Sky::new(shader_dir(), &cfg_for_activate);
             s.set_theme(theme, false);
+            s.set_turn(cfg_for_activate.kolam_turn as f32);
             overlay.set_child(Some(s.widget()));
             Some(s)
         };
@@ -2938,7 +2939,6 @@ fn main() -> glib::ExitCode {
                     }
                 };
                 add_tab(&st, None, Some(&cmd));
-                coach_after(&st, "ssh", coach::Via::Click);
             });
         }
         {
@@ -3744,6 +3744,7 @@ fn main() -> glib::ExitCode {
                 };
                 println!("{}", ai_line);
                 let code = if ok == total && total > 0 { 0 } else { 1 };
+                routermodel::shutdown();
                 std::process::exit(code);
             });
         }
@@ -3791,6 +3792,7 @@ fn main() -> glib::ExitCode {
                     "FRAMES {} SECONDS {:.1} FPS {:.1} TICKS {} CPU {:.1}",
                     frames, secs, fps, ticks, cpu
                 );
+                routermodel::shutdown();
                 std::process::exit(0);
             });
         }
@@ -3901,6 +3903,10 @@ fn main() -> glib::ExitCode {
                 glib::Propagation::Proceed
             });
         }
+    });
+
+    app.connect_shutdown(|_| {
+        routermodel::shutdown();
     });
 
     app.run_with_args::<&str>(&[])

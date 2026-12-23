@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdout, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -87,6 +87,28 @@ impl VoiceConfig {
 
 // ---------------------------------------------------------------- helpers
 
+fn cut_at(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+fn tail_at(s: &str, max_bytes: usize) -> &str {
+    if s.len() <= max_bytes {
+        return s;
+    }
+    let mut start = s.len() - max_bytes;
+    while start < s.len() && !s.is_char_boundary(start) {
+        start += 1;
+    }
+    &s[start..]
+}
+
 fn short_err(e: &dyn std::fmt::Display) -> String {
     let s = e.to_string();
     let mut out = String::new();
@@ -97,7 +119,8 @@ fn short_err(e: &dyn std::fmt::Display) -> String {
         out.push_str(w);
     }
     if out.len() > 140 {
-        out.truncate(137);
+        let end = cut_at(&out, 137).len();
+        out.truncate(end);
         out.push_str("...");
     }
     out
@@ -113,7 +136,8 @@ fn err_msg(s: &str) -> String {
     }
     let mut up = out.to_uppercase();
     if up.len() > 160 {
-        up.truncate(157);
+        let end = cut_at(&up, 157).len();
+        up.truncate(end);
         up.push_str("...");
     }
     up
@@ -487,6 +511,7 @@ pub struct Voice {
     rx: Receiver<(u64, VoiceEvent)>,
     pending: Vec<VoiceEvent>,
     seq: u64,
+    seq_shared: Arc<AtomicU64>,
     rec_pid: Arc<AtomicI32>,
     play_pid: Arc<AtomicI32>,
     rec_shared: Option<Arc<RecShared>>,
@@ -505,6 +530,7 @@ impl Voice {
             rx,
             pending: Vec::new(),
             seq: 0,
+            seq_shared: Arc::new(AtomicU64::new(0)),
             rec_pid: Arc::new(AtomicI32::new(0)),
             play_pid: Arc::new(AtomicI32::new(0)),
             rec_shared: None,
@@ -548,6 +574,12 @@ impl Voice {
         self.state
     }
 
+    fn bump_seq(&mut self) -> u64 {
+        self.seq += 1;
+        self.seq_shared.store(self.seq, Ordering::SeqCst);
+        self.seq
+    }
+
     pub fn start(&mut self) -> Result<(), String> {
         self.available()?;
         if self.state != "idle" {
@@ -573,8 +605,7 @@ impl Voice {
                 return Err("CANNOT READ RECORDER OUTPUT".to_string());
             }
         };
-        self.seq += 1;
-        let seq = self.seq;
+        let seq = self.bump_seq();
         let shared = Arc::new(RecShared {
             audio: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -602,8 +633,7 @@ impl Voice {
         if self.state != "listening" {
             return;
         }
-        self.seq += 1;
-        let seq = self.seq;
+        let seq = self.bump_seq();
         let audio = match &self.rec_shared {
             Some(shared) => {
                 shared.taken.store(true, Ordering::SeqCst);
@@ -626,7 +656,7 @@ impl Voice {
     }
 
     pub fn cancel(&mut self) {
-        self.seq += 1;
+        self.bump_seq();
         if let Some(shared) = &self.rec_shared {
             shared.stop.store(true, Ordering::SeqCst);
             shared.taken.store(true, Ordering::SeqCst);
@@ -692,14 +722,14 @@ impl Voice {
         if old > 0 {
             kill_pid(old);
         }
-        self.seq += 1;
-        let seq = self.seq;
+        let seq = self.bump_seq();
         self.state = "speaking";
         self.pending.push(VoiceEvent::State("speaking"));
         let tx = self.tx.clone();
         let play_pid = self.play_pid.clone();
+        let seq_shared = self.seq_shared.clone();
         let handle = thread::spawn(move || {
-            speak_thread(url, t, tx, seq, play_pid);
+            speak_thread(url, t, tx, seq, play_pid, seq_shared);
         });
         self.play_thread = Some(handle);
     }
@@ -707,7 +737,7 @@ impl Voice {
 
 impl Drop for Voice {
     fn drop(&mut self) {
-        self.seq += 1;
+        self.bump_seq();
         if let Some(shared) = &self.rec_shared {
             shared.stop.store(true, Ordering::SeqCst);
             shared.taken.store(true, Ordering::SeqCst);
@@ -957,8 +987,7 @@ fn transcribe_whisper(
         None => return Err("WHISPER TIMED OUT".to_string()),
     };
     if !status.success() {
-        let tail = err_s.trim();
-        let tail = if tail.len() > 120 { &tail[tail.len() - 120..] } else { tail };
+        let tail = tail_at(err_s.trim(), 120);
         return Err(err_msg(&format!("whisper failed: {}", tail)));
     }
     let text = clean_transcript(&out_s);
@@ -1043,18 +1072,42 @@ fn speak_thread(
     tx: Sender<(u64, VoiceEvent)>,
     seq: u64,
     play_pid: Arc<AtomicI32>,
+    seq_shared: Arc<AtomicU64>,
 ) {
-    let res = speak_inner(&url, &text, &play_pid);
+    let res = speak_inner(&url, &text, &play_pid, seq, &seq_shared);
     if let Err(msg) = res {
         let _ = tx.send((seq, VoiceEvent::Error(msg)));
     }
     let _ = tx.send((seq, VoiceEvent::State("idle")));
 }
 
+fn store_pid(
+    play_pid: &Arc<AtomicI32>,
+    pid: i32,
+    seq: u64,
+    seq_shared: &Arc<AtomicU64>,
+) -> bool {
+    if seq_shared.load(Ordering::SeqCst) != seq {
+        return false;
+    }
+    play_pid.store(pid, Ordering::SeqCst);
+    if seq_shared.load(Ordering::SeqCst) != seq {
+        let _ = play_pid.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+        return false;
+    }
+    true
+}
+
+fn clear_pid(play_pid: &Arc<AtomicI32>, pid: i32) {
+    let _ = play_pid.compare_exchange(pid, 0, Ordering::SeqCst, Ordering::SeqCst);
+}
+
 fn speak_inner(
     url: &str,
     text: &str,
     play_pid: &Arc<AtomicI32>,
+    seq: u64,
+    seq_shared: &Arc<AtomicU64>,
 ) -> Result<(), String> {
     if url == "local://say" {
         let has = |n: &str| has_program(n);
@@ -1068,11 +1121,15 @@ fn speak_inner(
         let mut child = cmd
             .spawn()
             .map_err(|e| err_msg(&format!("cannot start speech: {}", short_err(&e))))?;
-        play_pid.store(child.id() as i32, Ordering::SeqCst);
+        let pid = child.id() as i32;
+        if !store_pid(play_pid, pid, seq, seq_shared) {
+            kill_and_reap(&mut child);
+            return Ok(());
+        }
         let status = child
             .wait()
             .map_err(|e| err_msg(&format!("speech failed: {}", short_err(&e))))?;
-        play_pid.store(0, Ordering::SeqCst);
+        clear_pid(play_pid, pid);
         if !status.success() {
             return Err("SPEECH FAILED".to_string());
         }
@@ -1098,14 +1155,18 @@ fn speak_inner(
         let mut child = cmd
             .spawn()
             .map_err(|e| err_msg(&format!("cannot start player: {}", short_err(&e))))?;
-        play_pid.store(child.id() as i32, Ordering::SeqCst);
+        let pid = child.id() as i32;
+        if !store_pid(play_pid, pid, seq, seq_shared) {
+            kill_and_reap(&mut child);
+            return Ok(());
+        }
         if let Some(mut stdin) = child.stdin.take() {
             let _ = stdin.write_all(&pcm);
         }
         let status = child
             .wait()
             .map_err(|e| err_msg(&format!("playback failed: {}", short_err(&e))))?;
-        play_pid.store(0, Ordering::SeqCst);
+        clear_pid(play_pid, pid);
         if !status.success() {
             return Err("PLAYBACK FAILED".to_string());
         }
@@ -1514,7 +1575,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG: short_err truncates at byte 137 and panics on multi-byte text"]
     fn test_short_err_multibyte_truncation() {
         let s = short_err(&"é".repeat(100));
         assert!(s.len() <= 140);
@@ -1522,11 +1582,40 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG: err_msg truncates at byte 157 and panics on multi-byte text"]
     fn test_err_msg_multibyte_truncation() {
         let s = err_msg(&"é".repeat(100));
         assert!(s.len() <= 160);
         assert!(s.ends_with("..."));
+    }
+
+    #[test]
+    fn test_cut_at_boundaries() {
+        assert_eq!(cut_at("abc", 5), "abc");
+        assert_eq!(cut_at("abcdef", 3), "abc");
+        let two = "é".repeat(10);
+        let c = cut_at(&two, 5);
+        assert_eq!(c, "éé");
+        assert!(two.starts_with(c));
+        let four = "😀".repeat(10);
+        let d = cut_at(&four, 5);
+        assert_eq!(d, "😀");
+        assert!(four.starts_with(d));
+        assert_eq!(cut_at("", 0), "");
+    }
+
+    #[test]
+    fn test_tail_at_boundaries() {
+        assert_eq!(tail_at("abc", 5), "abc");
+        assert_eq!(tail_at("abcdef", 3), "def");
+        let two = "é".repeat(10);
+        let c = tail_at(&two, 5);
+        assert_eq!(c, "éé");
+        assert!(two.ends_with(c));
+        let four = "😀".repeat(10);
+        let d = tail_at(&four, 5);
+        assert_eq!(d, "😀");
+        assert!(four.ends_with(d));
+        assert_eq!(tail_at("", 0), "");
     }
 
     #[test]

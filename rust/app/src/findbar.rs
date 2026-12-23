@@ -69,6 +69,22 @@ fn status_for(text: &str, found: bool) -> &'static str {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum KeyAction {
+    Close,
+    Step(bool),
+}
+
+fn key_action(name: &str, shift: bool) -> Option<KeyAction> {
+    match name {
+        "Escape" => Some(KeyAction::Close),
+        "Return" | "KP_Enter" => Some(KeyAction::Step(shift)),
+        "Up" => Some(KeyAction::Step(false)),
+        "Down" => Some(KeyAction::Step(true)),
+        _ => None,
+    }
+}
+
 fn make_button(label: &str) -> Button {
     let b = Button::with_label(label);
     b.add_css_class("flat");
@@ -150,55 +166,62 @@ impl FindBar {
         });
 
         {
-            let bar_c = bar.clone();
+            let weak = Rc::downgrade(&bar);
             entry.connect_changed(move |e| {
-                let text = e.text().to_string();
-                bar_c.on_changed(&text);
+                if let Some(bar_c) = weak.upgrade() {
+                    let text = e.text().to_string();
+                    bar_c.on_changed(&text);
+                }
             });
         }
 
         {
-            let bar_c = bar.clone();
+            let weak = Rc::downgrade(&bar);
             let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
-                if keyval == gtk4::gdk::Key::Escape {
-                    bar_c.close();
-                    return glib::Propagation::Stop;
+                let name = keyval.name().map(|s| s.to_string()).unwrap_or_default();
+                let shift = mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
+                let action = match key_action(&name, shift) {
+                    Some(a) => a,
+                    None => return glib::Propagation::Proceed,
+                };
+                let Some(bar_c) = weak.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                match action {
+                    KeyAction::Close => bar_c.close(),
+                    KeyAction::Step(forward) => {
+                        bar_c.step(forward);
+                    }
                 }
-                if keyval == gtk4::gdk::Key::Return || keyval == gtk4::gdk::Key::KP_Enter {
-                    let forward = mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
-                    bar_c.step(forward);
-                    return glib::Propagation::Stop;
-                }
-                if keyval == gtk4::gdk::Key::Up {
-                    bar_c.step(false);
-                    return glib::Propagation::Stop;
-                }
-                if keyval == gtk4::gdk::Key::Down {
-                    bar_c.step(true);
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
+                glib::Propagation::Stop
             });
             entry.add_controller(key_ctl);
         }
 
         {
-            let bar_c = bar.clone();
+            let weak = Rc::downgrade(&bar);
             up.connect_clicked(move |_| {
-                bar_c.step(false);
+                if let Some(bar_c) = weak.upgrade() {
+                    bar_c.step(false);
+                }
             });
         }
         {
-            let bar_c = bar.clone();
+            let weak = Rc::downgrade(&bar);
             down.connect_clicked(move |_| {
-                bar_c.step(true);
+                if let Some(bar_c) = weak.upgrade() {
+                    bar_c.step(true);
+                }
             });
         }
         {
-            let bar_c = bar.clone();
+            let weak = Rc::downgrade(&bar);
             close.connect_clicked(move |_| {
-                bar_c.close();
+                if let Some(bar_c) = weak.upgrade() {
+                    bar_c.close();
+                }
             });
         }
 
@@ -308,5 +331,30 @@ mod tests {
     #[test]
     fn status_not_found_is_no_match() {
         assert_eq!(status_for("err", false), "no match");
+    }
+
+    #[test]
+    fn key_return_steps_backward() {
+        assert_eq!(key_action("Return", false), Some(KeyAction::Step(false)));
+    }
+
+    #[test]
+    fn key_shift_return_steps_forward() {
+        assert_eq!(key_action("Return", true), Some(KeyAction::Step(true)));
+    }
+
+    #[test]
+    fn key_kp_enter_steps() {
+        assert_eq!(key_action("KP_Enter", false), Some(KeyAction::Step(false)));
+    }
+
+    #[test]
+    fn key_escape_closes() {
+        assert_eq!(key_action("Escape", false), Some(KeyAction::Close));
+    }
+
+    #[test]
+    fn key_letter_is_ignored() {
+        assert_eq!(key_action("a", false), None);
     }
 }

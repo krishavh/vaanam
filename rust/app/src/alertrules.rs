@@ -169,6 +169,7 @@ fn cut_command(s: &str, max_chars: usize) -> String {
 pub fn program(command: &str) -> String {
     let words: Vec<&str> = command.split_whitespace().collect();
     let mut i = 0;
+    let mut wrapper = "";
     while i < words.len() {
         let raw = words[i];
         i += 1;
@@ -177,7 +178,13 @@ pub fn program(command: &str) -> String {
             continue;
         }
         if word.starts_with('-') {
-            if matches!(word, "-u" | "-g" | "-C" | "-p" | "-D" | "-U" | "-r" | "-t" | "-c") {
+            if matches!(word, "-u" | "-g" | "-C" | "-p" | "-D" | "-U" | "-r") {
+                i += 1;
+            // -t takes an argument for most wrappers, but for ionice it is a bare flag.
+            } else if word == "-t" && wrapper != "ionice" {
+                i += 1;
+            // -c takes an argument only for ionice; for exec/setsid/sudo it is a bare flag.
+            } else if word == "-c" && wrapper == "ionice" {
                 i += 1;
             // -S: for sudo it takes nothing, for env the command itself follows. Both: go on.
             } else if word == "-n" {
@@ -197,6 +204,7 @@ pub fn program(command: &str) -> String {
             "sudo" | "env" | "time" | "nice" | "command" | "exec" | "nohup" | "setsid"
                 | "stdbuf" | "ionice"
         ) {
+            wrapper = word;
             continue;
         }
         let trimmed = word.trim_end_matches('/');
@@ -301,6 +309,16 @@ mod tests {
     fn program_sudo_dash_s_no_arg() {
         assert_eq!(program("sudo -S make"), "make");
         assert_eq!(program("env -S make"), "make");
+    }
+
+    // review-fix: -c is a bare flag for exec and setsid, not ionice
+    #[test]
+    fn program_dash_c_bare_flag() {
+        assert_eq!(program("exec -c make"), "make");
+        assert_eq!(program("setsid -c make"), "make");
+        assert_eq!(program("sudo -c make"), "make");
+        assert_eq!(program("ionice -c 3 make"), "make");
+        assert_eq!(program("ionice -t -c 3 make"), "make");
     }
 
     #[test]

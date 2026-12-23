@@ -494,21 +494,16 @@ impl FocusSession {
             return LONG_BREAK_MESSAGE.to_string();
         }
         let last = self.last_break_msg.clone();
-        let choices: Vec<&str> = BREAK_MESSAGES
-            .iter()
-            .copied()
-            .filter(|m| *m != last)
-            .collect();
-        let choices = if choices.is_empty() {
-            BREAK_MESSAGES.to_vec()
-        } else {
-            choices
+        let pos = BREAK_MESSAGES.iter().position(|m| *m == last);
+        let start = match pos {
+            Some(p) => (p + 1) % BREAK_MESSAGES.len(),
+            None => 0,
         };
-        let mut idx: usize = 0;
-        if let Some(pos) = BREAK_MESSAGES.iter().position(|m| *m == last) {
-            idx = (pos + 1) % BREAK_MESSAGES.len();
+        let mut idx = start;
+        if BREAK_MESSAGES[idx] == last {
+            idx = (idx + 1) % BREAK_MESSAGES.len();
         }
-        let msg = choices[idx % choices.len()].to_string();
+        let msg = BREAK_MESSAGES[idx].to_string();
         self.last_break_msg = msg.clone();
         msg
     }
@@ -2335,5 +2330,17 @@ mod tests {
         assert_eq!(s.state(), "sprint");
         let evs = s.drain();
         assert!(evs.iter().any(|e| e.name == "welcome-back"));
+    }
+
+    // review-fix: break messages cycle through only half the list
+    #[test]
+    fn focus_pick_break_message_all_six_distinct() {
+        let c = Clocks::new();
+        let mut s = c.session(mk(1.0, &[]), tmpdir());
+        let mut seen: HashSet<String> = HashSet::new();
+        for _ in 0..BREAK_MESSAGES.len() {
+            seen.insert(s.pick_break_message(false));
+        }
+        assert_eq!(seen.len(), BREAK_MESSAGES.len());
     }
 }

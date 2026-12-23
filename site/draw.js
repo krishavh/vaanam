@@ -74,14 +74,32 @@
       return this;
     }
   };
+  /* The shut sides as numbers for the wheel (see kolam.frag): 3 bits for each dot, 10 dots in a number. */
+  Kolam.prototype.bits = function () {
+    var out = new Uint32Array(24), n = this.n, s = this;
+    this.sides.forEach(function (q, i) {
+      if (!s.shut[i]) return;
+      var d = q[0], k = q[1]; if (k >= n / 2) { d = s.next(d, k); k -= n / 2; }
+      var t = (s.dots[d][1] + 7) * 15 + s.dots[d][0] + 7; out[Math.floor(t / 10)] |= 1 << (t % 10 * 3 + k);
+    });
+    return { bits: out, k: this.kind === 'h' ? [6, this.r, 0] : this.kind === 's' ? [4, this.r + 1, .5] : [4, this.r, .2] };
+  };
+  /* The same short text as in the app: d4:20c0... */
+  Kolam.prototype.code = function () {
+    var h = '', w = 2 * this.r + 1;
+    for (var i = 0; i < this.shut.length; i += 4) { var v = 0; for (var j = 0; j < 4; j++) v = v * 2 + (this.shut[i + j] ? 1 : 0); h += v.toString(16); }
+    return (this.kind === 's' ? 's' + w + 'x' + w : this.kind + this.r) + ':' + h;
+  };
   function fromCode(c) {
-    var p = c.split(':'), k = new Kolam(p[0][0], +p[0].slice(1));
+    var p = c.split(':'), sq = /^s(\d)x\1$/.exec(p[0]), k = sq ? new Kolam('s', (+sq[1] - 1) / 2) : new Kolam(p[0][0], +p[0].slice(1));
     for (var i = 0; i < k.sides.length; i++) k.shut[i] = !!((parseInt(p[1][i >> 2], 16) >> (3 - (i & 3))) & 1);
     return k;
   }
 
   var NS = 'http://www.w3.org/2000/svg', TINT = ['#ffb347', '#ff6a4a', '#ff6f9f', '#45d3cb', '#93dc60', '#9c86ff'];
   function el(n, a, to) { var e = document.createElementNS(NS, n); for (var k in a) e.setAttribute(k, a[k]); if (to) to.append(e); return e; }
+
+  function valid(c) { return /^(d[1-5]|s(3x3|5x5|7x7)|h[1-3]):[0-9a-f]{1,40}$/.test(c) && fromCode(c).code().length === c.length; }
 
   function studio(o) {
     var svg = o.svg, k, mirror = true, calm = o.calm, focus = 0, lines = [];
@@ -145,6 +163,7 @@
     function load(n) { k = n; board(); put(true); }
     var api = {
       today: function () { load(fromCode(o.today)); },
+      code: function (c) { if (!valid(c)) return false; load(fromCode(c)); return true; },
       shape: function (kind, r) { load(new Kolam(kind, r).single()); },
       single: function () { load(new Kolam(k.kind, k.r).single()); },
       surprise: function () { load(new Kolam(k.kind, k.r).random(0.10 + 0.22 * Math.random(), Math.random() < 0.6)); },
@@ -160,5 +179,5 @@
     };
     return api;
   }
-  window.VaanamDraw = { Kolam: Kolam, fromCode: fromCode, studio: studio };
+  window.VaanamDraw = { Kolam: Kolam, fromCode: fromCode, valid: valid, studio: studio };
 })();

@@ -14,6 +14,8 @@
 //   six-sided      the same on a grid of triangles, with the symmetry of the hexagon
 //   lotus          rings of petals (poo kolam)
 //   knot           one endless line that winds several times around the middle
+//   rings          circles that go through each other
+//   star           straight lines, eight, ten or twelve points
 //   lines          parallel strokes around a square and its turned twin (padi kolam)
 //
 // u_time   the course of the designs     u_seed    another start each time     u_energy  brighter
@@ -50,6 +52,20 @@ float cross_(vec2 f, float s, float o, float r) {
     g_over = smoothstep(g_gap * 0.86, g_gap * 1.04, a); return b;
 }
 
+// ---- a kolam that somebody made -----------------------------------------------------------------
+// Now and then the heart is not made by a rule: it is the kolam of today, or your own one (its code is in the
+// config). u_ownk = (4 or 6 sides, 0 = none; size; shape; every how many designs), u_own = the shut sides:
+// 3 bits for each dot, 10 dots in a number, dots a, b = -7..7 row by row.
+bool g_own;
+bool ownshut(vec2 ab, int side) {
+    int n = int(u_ownk.x), h = n / 2;
+    if (side >= h) {                                       // the same side, seen from the other dot
+        side -= h; ab -= n == 4 ? (side == 0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0)) : (side == 0 ? vec2(1.0, 0.0) : side == 1 ? vec2(0.0, 1.0) : vec2(-1.0, 1.0));
+    }
+    int t = (int(ab.y) + 7) * 15 + int(ab.x) + 7, i = t / 10;
+    return ((u_own[i / 4][i % 4] >> uint((t % 10) * 3 + side)) & 1u) == 1u;
+}
+
 // ---- loops on a square grid -------------------------------------------------------------------
 bool in4(vec2 c, float R, float shape) {
     c = abs(c);
@@ -61,6 +77,7 @@ float side4(vec2 f, vec2 c, float R, float shape, float seed, float share) {
     vec2 q = abs(f), n = q.x > q.y ? vec2(sign(f.x), 0.0) : vec2(0.0, sign(f.y));
     bool shut = !in4(c + n, R, shape);
     if (!shut) { vec2 m = abs(c + 0.5 * n); m = vec2(min(m.x, m.y), max(m.x, m.y)); shut = h21(floor(m * 2.0 + 0.5) + seed * 17.0) < share; }
+    if (g_own) shut = !in4(c + n, R, shape) || ownshut(c, n.x > 0.5 ? 0 : n.y > 0.5 ? 1 : n.x < -0.5 ? 2 : 3);
     if (shut) { g_over = 1.0; return g_near = abs(length(q) - 0.35355339); }        // the line turns back
     // crossing: two lines meet at 90 degrees in the middle of the side
     float s = q.x > q.y ? (f.x > 0.0 ? 0.0 : PI) : (f.y > 0.0 ? PI * 0.5 : -PI * 0.5);
@@ -68,8 +85,9 @@ float side4(vec2 f, vec2 c, float R, float shape, float seed, float share) {
 }
 vec4 loops4(vec2 p, float seed) {
     float R = 3.0 + floor(3.0 * h11(seed + 1.0)), shape = h11(seed + 2.0), share = 0.09 + 0.20 * h11(seed + 3.0);
+    if (g_own) { R = u_ownk.y; shape = u_ownk.z; }
     float k = shape < 0.40 ? R + 0.62 : (R - 0.45) * 1.30;               // dots from the middle to the rim
-    if (h11(seed + 4.0) > 0.5) p *= rot(PI / 4.0);
+    if (h11(seed + 4.0) > 0.5 && !g_own) p *= rot(PI / 4.0);
     vec2 g = p * k, c0 = floor(g + 0.5); float d = 9.0, o = 9.0, w = 1.0, up = 1.0, near = 9.0; g_gap = WIDE * 2.5 * k;
     for (int i = 0; i < 6; i++) {
         vec2 c = c0 + (i == 5 ? sign(g - c0) : i == 0 ? vec2(0.0) : i == 1 ? vec2(1.0, 0.0) : i == 2 ? vec2(-1.0, 0.0) : i == 3 ? vec2(0.0, 1.0) : vec2(0.0, -1.0));
@@ -96,12 +114,14 @@ float side6(vec2 f, vec2 c, float R, float seed, float share) {
     if (!shut) {
         vec2 m = c + 0.5 * n; float w = abs(mod(atan(m.y, m.x) + TAU, PI / 3.0) - PI / 6.0);
         shut = h21(floor(length(m) * vec2(cos(w), sin(w)) * 8.0 + 0.5) + seed * 23.0) < share;
+        if (g_own) { float y = floor(c.y / 0.8660254 + 0.5); shut = ownshut(vec2(floor(c.x - 0.5 * y + 0.5), y), int(floor(mod(s + TAU, TAU) / (PI / 3.0) + 0.5)) % 6); }
     }
     if (shut) { g_over = 1.0; return g_near = abs(l - 0.4330127); }
     return cross_(f, s, PI / 6.0, 0.4330127);
 }
 vec4 loops6(vec2 p, float seed) {
-    float R = 2.0 + floor(2.99 * h11(seed + 1.0)), share = 0.06 + 0.19 * h11(seed + 3.0), k = R + 0.60;
+    float R = 2.0 + floor(2.99 * h11(seed + 1.0)), share = 0.06 + 0.19 * h11(seed + 3.0); if (g_own) R = u_ownk.y;
+    float k = R + 0.60;
     vec2 g = p * k, c0 = hexc(g); float d = 9.0, o = 9.0, w = 1.0, up = 1.0, near = 9.0; g_gap = WIDE * 2.5 * k;
     for (int i = 0; i < 7; i++) {
         vec2 c = c0; if (i > 0) { float a = float(i) * PI / 3.0; c += vec2(cos(a), sin(a)); }
@@ -175,13 +195,55 @@ vec4 lines(vec2 p, float seed) {
     return vec4(d, o, clamp(l, 0.0, 1.0), 0.0);
 }
 
+// ---- rings through each other --------------------------------------------------------------------------
+// a and b are the distances to the two nearest lines; first = the line of a is on top where they cross.
+float twine(float a, float b, bool first) {
+    g_near = a;
+    if (first || b > WIDE * 2.6) { g_over = 1.0; return a; }
+    if (b < WIDE * 1.5) { g_over = 1.0; return b; }
+    g_over = smoothstep(WIDE * 2.1, WIDE * 2.6, b); return a;
+}
+vec4 rings(vec2 p, float seed, float t) {
+    float N = 7.0 + floor(5.99 * h11(seed + 1.0)), l = length(p), at = 0.53, r = 0.455 + 0.012 * sin(t * 0.27);
+    if (l < 0.235) { p *= rot(t * -0.05); at = 0.118; r = 0.100; N = 6.0; }                        // a small flower of rings in the middle
+    float s = floor(atan(p.y, p.x) / TAU * N + 0.5), a = 9.0, b = 9.0, ia = 0.0, ib = 0.0, o = 9.0;
+    for (int i = -3; i <= 3; i++) {
+        float j = s + float(i), h = j * TAU / N; vec2 q = p - at * vec2(cos(h), sin(h));
+        float d = abs(length(q) - r); o = min(o, length(q));
+        if (d < a) { b = a; ib = ia; a = d; ia = float(i); } else if (d < b) { b = d; ib = float(i); }
+    }
+    bool outside = l > at * cos(abs(ia - ib) * PI / N);
+    float d = twine(a, b, (ia < ib) == outside);
+    return vec4(d, min(o, l), clamp(l, 0.0, 1.0), 0.0);
+}
+
+// ---- a star of straight lines ---------------------------------------------------------------------------
+vec4 star(vec2 p, float seed) {
+    float k = h11(seed + 1.0), N = k < 0.4 ? 8.0 : k < 0.7 ? 10.0 : 12.0, m = k < 0.7 ? 3.0 : 4.0, h = 0.96 * cos(m * PI / N), len = 0.96 * sin(m * PI / N);
+    float a = 9.0, b = 9.0, ia = 0.0, ib = 0.0, l = length(p);
+    for (int i = 0; i < 12; i++) {
+        if (float(i) >= N) break;
+        float g = float(i) * TAU / N; vec2 n = vec2(cos(g), sin(g));
+        float d = length(vec2(dot(p, n) - h, max(abs(dot(p, vec2(-n.y, n.x))) - len, 0.0)));
+        if (d < a) { b = a; ib = ia; a = d; ia = float(i); } else if (d < b) { b = d; ib = float(i); }
+    }
+    float e = mod(ib - ia, N); bool up = e < N * 0.5 ? mod(e, 2.0) < 0.5 : mod(N - e, 2.0) > 0.5;
+    float d = twine(a, b, up), th = atan(p.y, p.x), x = mod(th + (mod(m, 2.0) > 0.5 ? TAU / N : PI / N), TAU / N) - PI / N;
+    float o = min(l, length(vec2(l * cos(x) - h * 0.62, l * sin(x))));
+    float f = petal(p * rot(PI / N), N, 0.08, h * 0.80, 0.9 / N); if (f < d) { d = f; g_over = 1.0; g_near = f; }
+    return vec4(d, o, clamp(l, 0.0, 1.0), 0.0);
+}
+
 vec4 design(vec2 p, float n, float t) {
-    g_over = 1.0; g_near = -1.0;
-    float f = mod(n, 8.0);                                 // the loops are the heart: five of eight
-    if (f < 0.5 || (f > 2.5 && f < 3.5) || (f > 5.5 && f < 6.5)) return loops4(p, n * 3.7 + 1.0);
-    if ((f > 0.5 && f < 1.5) || (f > 4.5 && f < 5.5)) return loops6(p, n * 5.3 + 2.0);
-    if (f > 1.5 && f < 2.5) return lotus(p, n * 2.9 + 3.0, t);
-    if (f > 3.5 && f < 4.5) return knot(p, n * 4.1 + 4.0, t);
+    g_over = 1.0; g_near = -1.0; g_own = u_ownk.x > 3.5 && mod(n, u_ownk.w) < 0.5;
+    if (g_own) return u_ownk.x < 5.0 ? loops4(p, 1.0) : loops6(p, 2.0);
+    float f = floor(mod(n, 10.0) + 0.5);                   // the loops are the heart: five of ten
+    if (f < 0.5 || f == 3.0 || f == 6.0 || f > 9.5) return loops4(p, n * 3.7 + 1.0);
+    if (f == 1.0 || f == 8.0) return loops6(p, n * 5.3 + 2.0);
+    if (f == 2.0) return lotus(p, n * 2.9 + 3.0, t);
+    if (f == 4.0) return knot(p, n * 4.1 + 4.0, t);
+    if (f == 5.0) return rings(p, n * 3.3 + 6.0, t);
+    if (f == 7.0) return star(p, n * 2.3 + 7.0);
     return lines(p, n * 6.1 + 5.0);
 }
 vec3 tint(float n) {                                       // the powders: turmeric, kumkum, lotus, peacock, leaf, dusk
@@ -299,13 +361,11 @@ vec3 rim(vec2 q, float clock, float light, float e) {
     return col * light;
 }
 
-// The wheel: heart, braid and petals at three heights; each leans and turns in its own way.
-vec3 wheel(vec2 q, float T, float spin, float lean, float light, float e) {
+// Braid and petals of the wheel; with the heart they are at three heights, each leans and turns in its own way.
+vec3 wheel(vec2 q, vec2 w, float T, float spin, float light, float e) {
     if (length(q) > 1.6) return vec3(0.0);
-    vec2 w = lean * vec2(sin(T * 0.21), cos(T * 0.17));
     vec3 col = rim(disc(q, w * 1.25, -0.10) * rot(-spin * 0.55), T * 0.97 + 61.0, 0.62 * light, e);
     col += braid(disc(q, -w * 0.8, 0.00) * rot(spin * 0.80), T * 1.03 + 37.0, 0.86 * light, e);
-    col += kolam(disc(q, w, 0.10) / 0.660, T, -spin, light, e / 0.660);
     return col;
 }
 
@@ -324,13 +384,14 @@ void main() {
     vec2 mid = vec2(right - big - 0.060, 0.50) + vec2(0.010 * sin(T * 0.11), 0.008 * sin(T * 0.17));
 
     // far behind: one very large kolam, out of focus
-    vec2 far = (p - mid) * rot(T * 0.018) / 1.35; vec4 fs = loops6(far, floor(T / 90.0) + 3.0);
+    vec2 far = (p - mid) * rot(T * 0.018) / 1.35; g_own = false; vec4 fs = loops6(far, floor(T / 90.0) + 3.0);
     float fade = smoothstep(0.0, 0.08, fract(T / 90.0)) * smoothstep(1.0, 0.92, fract(T / 90.0));
     col += mix(u_c2, tint(floor(T / 90.0)), 0.5) * (1.0 - smoothstep(0.0, 0.030, fs.x)) * (1.0 - smoothstep(0.0, 0.5, fs.w)) * 0.085 * fade;
 
-    float R = big / 1.10; col += wheel((p - mid) / R, T, spin, 0.26, L, px / R);
-    // the small ones: other designs, their own time, quieter; they float slowly. They never touch each other, so
-    // only the nearest one is drawn at a pixel (the program stays short and starts fast).
+    float R = big / 1.10; vec2 lean = 0.26 * vec2(sin(T * 0.21), cos(T * 0.17));
+    col += wheel((p - mid) / R, lean, T, spin, L, px / R);
+    // The heart and the small ones: other designs, their own time, quieter; they float slowly. They never touch
+    // each other, so only the nearest one is drawn at a pixel (the program stays short and starts fast).
     float room = right - 2.0 * big - 0.05, lq = smoothstep(0.10, 0.34, room), sx = asp - 0.5 * u_side;
     vec4 k = vec4(0.40 * room + 0.012 * sin(T * 0.09), 0.215 + 0.014 * sin(T * 0.13), 0.150, 0.40 * lq * L), c = k;    // x, y, radius, light
     vec3 z = vec3(T * 0.86 + 71.0, -T * 0.13, 0.0);                                                              // clock, angle, how it leans
@@ -342,7 +403,9 @@ void main() {
         c = vec4(sx, 0.76 + 0.012 * sin(T * 0.12), 0.130, 0.45);
         if (length(p - c.xy) * k.z < length(p - k.xy) * c.z) { k = c; z = vec3(T * 0.97 + 290.0, -T * 0.12, 6.0); }
     }
-    col += kolam(disc((p - k.xy) / k.z, 0.34 * vec2(cos(T * 0.23 + z.z), sin(T * 0.19 + z.z)), 0.0), z.x, z.y, k.w, px / k.z);
+    vec2 q = disc((p - k.xy) / k.z, 0.34 * vec2(cos(T * 0.23 + z.z), sin(T * 0.19 + z.z)), 0.0);
+    if (length(p - mid) * k.z < length(p - k.xy) * R * 0.66) { q = disc((p - mid) / R, lean, 0.10) / 0.660; z = vec3(T, -spin, 0.0); k = vec4(mid, R * 0.660, L); }
+    col += kolam(q, z.x, z.y, k.w, px / k.z);
 
     // powder in the air, caught by the light
     for (int i = 0; i < 14; i++) {

@@ -55,6 +55,8 @@ impl Scanner {
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<(u64, Mark)> {
         let mut out = Vec::new();
         self.total = 0;
+        self.start_offset = 0;
+        self.esc_offset = 0;
         for &b in bytes {
             let pos = self.total;
             self.total += 1;
@@ -582,6 +584,22 @@ mod tests {
             assert_eq!(marks[0].0, 0);
             assert_eq!(marks[0].1, Mark::CommandEnd { status: Some(2) });
         }
+    }
+
+    // review-fix: stale OSC start offset across feed calls
+    #[test]
+    fn test_offset_relative_to_finishing_call() {
+        let mut s = Scanner::new();
+        let marks = s.feed(b"abc\x1b]133;A");
+        assert!(marks.is_empty());
+        let marks = s.feed(b"\x07");
+        assert_eq!(marks, vec![(0, Mark::PromptStart)]);
+
+        let mut s = Scanner::new();
+        let marks = s.feed(b"abc\x1b");
+        assert!(marks.is_empty());
+        let marks = s.feed(b"]133;A\x07");
+        assert_eq!(marks, vec![(0, Mark::PromptStart)]);
     }
 
     #[test]

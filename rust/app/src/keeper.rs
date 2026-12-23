@@ -336,10 +336,35 @@ fn decode_one(kind: u8, payload: &[u8]) -> Result<Msg, String> {
     }
 }
 
+#[allow(dead_code)] // keeper module not wired into the window yet
+fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(5 + payload.len());
+    out.push(kind);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// Encode output bytes as one or more Output frames, each within MAX_PAYLOAD.
+#[allow(dead_code)] // keeper module not wired into the window yet
+pub fn encode_output(id: &str, bytes: &[u8]) -> Vec<u8> {
+    let idlen = id.as_bytes().len().min(u16::MAX as usize);
+    let chunk_max = MAX_PAYLOAD.saturating_sub(2 + idlen);
+    if bytes.is_empty() || chunk_max == 0 {
+        return frame(K_OUTPUT, &raw_payload(id, bytes));
+    }
+    let mut out = Vec::new();
+    for chunk in bytes.chunks(chunk_max) {
+        out.extend_from_slice(&frame(K_OUTPUT, &raw_payload(id, chunk)));
+    }
+    out
+}
+
 /// Encode one message as a frame.
 #[allow(dead_code)] // keeper module not wired into the window yet
 pub fn encode(m: &Msg) -> Vec<u8> {
     let (kind, payload): (u8, Vec<u8>) = match m {
+        Msg::Output { id, bytes } => return encode_output(id, bytes),
         Msg::Hello { version } => (
             K_HELLO,
             json!({ "version": version }).to_string().into_bytes(),
@@ -398,7 +423,6 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             )
         }
         Msg::Replay { id, bytes } => (K_REPLAY, raw_payload(id, bytes)),
-        Msg::Output { id, bytes } => (K_OUTPUT, raw_payload(id, bytes)),
         Msg::Exited { id, status } => (
             K_EXITED,
             json!({ "id": id, "status": status })
@@ -410,11 +434,7 @@ pub fn encode(m: &Msg) -> Vec<u8> {
             json!({ "text": text }).to_string().into_bytes(),
         ),
     };
-    let mut out = Vec::with_capacity(5 + payload.len());
-    out.push(kind);
-    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-    out.extend_from_slice(&payload);
-    out
+    frame(kind, &payload)
 }
 
 /// Take complete frames from the front of `buf` (and remove them).
@@ -672,7 +692,9 @@ impl Table {
             }
             if !e.info.alive {
                 out.push(e.info.id.clone());
-            } else if idle_secs > 0 && now - e.info.last_output_at > idle_secs {
+            } else if idle_secs > 0
+                && now.saturating_sub(e.info.last_output_at) > idle_secs
+            {
                 out.push(e.info.id.clone());
             }
         }
@@ -1878,5 +1900,145 @@ mod tests {
         assert!(decode_all(&mut buf).is_err());
         // The bad frame is not consumed.
         assert_eq!(buf.len(), 5 + MAX_PAYLOAD + 1);
+    }
+
+    #[test]
+    fn table_expired_extreme_times_do_not_overflow() {
+        let mut t = Table::new(4);
+        let mut s = info("s1", 1);
+        s.last_output_at = i64::MAX;
+        assert!(t.add(s, 16).is_ok());
+        // now is far below last_output_at: the difference saturates.
+        assert!(t.expired(i64::MIN, 50).is_empty());
+
+        let mut t2 = Table::new(4);
+        let mut s2 = info("s2", 1);
+        s2.last_output_at = i64::MIN;
+        assert!(t2.add(s2, 16).is_ok());
+        // now is far above last_output_at: the difference saturates to i64::MAX.
+        assert_eq!(t2.expired(i64::MAX, 50), vec!["s2".to_string()]);
+    }
+
+    #[test]
+    fn encode_output_splits_large_payload() {
+        let id = "s1";
+        let total = 2 * 1024 * 1024 + 3;
+        let bytes: Vec<u8> = (0..total).map(|i| (i % 251) as u8).collect();
+        let m = Msg::Output {
+            id: id.into(),
+            bytes: bytes.clone(),
+        };
+        let mut buf = encode(&m);
+        let msgs = decode_all(&mut buf).expect("decode");
+        assert!(msgs.len() > 1);
+        let mut got = Vec::new();
+        for msg in msgs {
+            match msg {
+                Msg::Output { id: gid, bytes: gb } => {
+                    assert_eq!(gid, id);
+                    got.extend_from_slice(&gb);
+                }
+                other => panic!("unexpected message {:?}", other),
+            }
+        }
+        assert_eq!(got, bytes);
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn decode_json_list_non_object_is_rejected() {
+        let cases: Vec<&[u8]> = vec![b"[]", b"null", b"\"x\"", b"5", b"true"];
+        for payload in cases {
+            let mut buf = vec![K_LIST];
+            buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            buf.extend_from_slice(payload);
+            assert!(
+                decode_all(&mut buf).is_err(),
+                "K_LIST payload {:?} should be rejected",
+                std::str::from_utf8(payload).unwrap_or("<non-utf8>")
+            );
+        }
+    }
+
+    #[test]
+    fn decode_json_extra_fields_are_ignored() {
+        let cases: Vec<(u8, &[u8])> = vec![
+            (K_HELLO, b"{\"version\":1,\"extra\":true}"),
+            (K_LIST, b"{\"extra\":1}"),
+            (K_SPAWN, b"{\"id\":\"s1\",\"shell\":\"/bin/sh\",\"args\":[],\"cwd\":null,\"cols\":80,\"rows\":24,\"env\":[],\"extra\":1}"),
+            (K_ATTACH, b"{\"id\":\"s1\",\"cols\":80,\"rows\":24,\"extra\":1}"),
+            (K_DETACH, b"{\"id\":\"s1\",\"extra\":1}"),
+            (K_RESIZE, b"{\"id\":\"s1\",\"cols\":80,\"rows\":24,\"extra\":1}"),
+            (K_KILL, b"{\"id\":\"s1\",\"extra\":1}"),
+            (K_WELCOME, b"{\"version\":1,\"pid\":2,\"extra\":1}"),
+            (K_SESSIONS, b"{\"items\":[],\"extra\":1}"),
+            (K_EXITED, b"{\"id\":\"s1\",\"status\":0,\"extra\":1}"),
+            (K_ERROR, b"{\"text\":\"x\",\"extra\":1}"),
+        ];
+        for (kind, payload) in cases {
+            let mut buf = vec![kind];
+            buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            buf.extend_from_slice(payload);
+            let msgs = decode_all(&mut buf).expect("extra fields should be ignored");
+            assert_eq!(msgs.len(), 1, "kind {} should decode one message", kind);
+            assert!(buf.is_empty());
+        }
+    }
+
+    #[test]
+    fn decode_json_u32_max_accepted() {
+        let payload = b"{\"version\":4294967295}";
+        let mut buf = vec![K_HELLO];
+        buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(payload);
+        let msgs = decode_all(&mut buf).expect("u32::MAX version accepted");
+        assert_eq!(msgs, vec![Msg::Hello { version: u32::MAX }]);
+
+        let payload = b"{\"version\":1,\"pid\":4294967295}";
+        let mut buf = vec![K_WELCOME];
+        buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(payload);
+        let msgs = decode_all(&mut buf).expect("u32::MAX pid accepted");
+        assert_eq!(msgs, vec![Msg::Welcome { version: 1, pid: u32::MAX }]);
+
+        let payload = b"{\"items\":[{\"id\":\"s1\",\"pid\":4294967295,\"cwd\":null,\"title\":\"t\",\"cols\":65535,\"rows\":65535,\"attached\":false,\"started_at\":0,\"last_output_at\":0,\"alive\":true}]}";
+        let mut buf = vec![K_SESSIONS];
+        buf.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        buf.extend_from_slice(payload);
+        let msgs = decode_all(&mut buf).expect("u32::MAX pid and u16::MAX dims accepted");
+        match &msgs[0] {
+            Msg::Sessions { items } => {
+                assert_eq!(items[0].pid, u32::MAX);
+                assert_eq!(items[0].cols, u16::MAX);
+                assert_eq!(items[0].rows, u16::MAX);
+            }
+            other => panic!("unexpected message {:?}", other),
+        }
+    }
+
+    #[test]
+    fn socket_path_long_runtime_dir_falls_back() {
+        let long = format!("/run/user/{}", "x".repeat(120));
+        let p = socket_path(Some(&long), "/data", 1000);
+        assert_eq!(p, "/tmp/vaanam-1000/keeper.sock");
+    }
+
+    #[test]
+    fn decode_raw_empty_id_nonempty_bytes() {
+        let m = Msg::Input {
+            id: String::new(),
+            bytes: b"abc".to_vec(),
+        };
+        assert_eq!(rt(&m), m);
+        let m = Msg::Output {
+            id: String::new(),
+            bytes: vec![0u8, 255],
+        };
+        assert_eq!(rt(&m), m);
+        let m = Msg::Replay {
+            id: String::new(),
+            bytes: b"\x1b[0m".to_vec(),
+        };
+        assert_eq!(rt(&m), m);
     }
 }

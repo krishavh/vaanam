@@ -640,8 +640,8 @@ pub fn score(count: u32, age_seconds: Option<i64>, same_cwd_count: u32, fail_cou
         _ => 0.25,
     };
     let place = 1.0 + 2.0 * (same_cwd_count as f64) / (count.max(1) as f64);
-    let mut s = recency * place;
-    if fail_count * 2 > count {
+    let mut s = (1.0 + count as f64).ln() * recency * place;
+    if (fail_count as u64) * 2 > count as u64 {
         s *= 0.3;
     }
     s
@@ -916,7 +916,7 @@ impl Ranker {
                 .get("fail")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0)
-                .min(u32::MAX as u64) as u32;
+                .min(count as u64) as u32;
             let mut cwd_counts = HashMap::new();
             if let Some(obj) = item.get("cwd").and_then(|v| v.as_object()) {
                 for (k, v) in obj {
@@ -1157,14 +1157,41 @@ mod tests {
 
     #[test]
     fn ties_recent_then_shorter() {
+        // Counts are equal so the tie-break by length decides; the old test
+        // used a different count and only passed because count was ignored.
         let mut r = Ranker::new();
-        r.record("echo aaaa", None, 100, Some(true));
         r.record("echo aaaa", None, 200, Some(true));
         r.record("echo bb", None, 200, Some(true));
         let v = r.suggest("echo ", None, 200, 10);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], "echo bb");
         assert_eq!(v[1], "echo aaaa");
+    }
+
+    #[test]
+    fn count_factor_ranks_frequent_first() {
+        let mut r = Ranker::new();
+        for _ in 0..10 {
+            r.record("cargo build", Some("/a"), 1000, Some(true));
+        }
+        r.record("cargo bench", Some("/a"), 1000, Some(true));
+        let v = r.suggest("cargo b", Some("/a"), 1000, 10);
+        assert_eq!(v.first().map(|s| s.as_str()), Some("cargo build"));
+    }
+
+    #[test]
+    fn huge_fail_count_no_overflow() {
+        let mut r = Ranker::new();
+        r.record("cmd x", None, 100, Some(true));
+        let json = format!(
+            "{{\"entries\":[{{\"line\":\"cmd x\",\"count\":1,\"last\":100,\"ok\":0,\"fail\":{},\"cwd\":{{}}}}]}}",
+            u32::MAX
+        );
+        r.load_json(&json);
+        let v = r.suggest("cmd", None, 100, 10);
+        assert_eq!(v, vec!["cmd x".to_string()]);
+        let s = score(1, Some(0), 0, u32::MAX);
+        assert!(s > 0.0 && s.is_finite());
     }
 
     #[test]

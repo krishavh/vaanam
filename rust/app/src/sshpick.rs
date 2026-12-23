@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
@@ -46,7 +46,8 @@ fn ssh_dir() -> PathBuf {
 }
 
 fn is_glob_name(s: &str) -> bool {
-    s.contains('*') || s.contains('?') || s.contains('[')
+    // Only '*' and '?' are glob characters; '[' is literal, as in glob_match.
+    s.contains('*') || s.contains('?')
 }
 
 fn glob_match(pat: &str, name: &str) -> bool {
@@ -459,43 +460,46 @@ fn parse_json_strings(text: &str) -> Vec<String> {
                             }
                             k += 1;
                         }
-                        if (0xD800..=0xDBFF).contains(&v) && i + 1 < n && chars[i + 1] == '\\' {
-                            let save = i;
+                        if (0xD800..=0xDBFF).contains(&v) {
+                            // High surrogate: try to read a following \uXXXX low surrogate.
                             let mut j = i + 1;
-                            if j < n && chars[j] == '\\' {
-                                j += 1;
-                            }
-                            if j < n && chars[j] == 'u' {
-                                j += 1;
-                                let mut v2 = 0u32;
+                            let mut v2: Option<u32> = None;
+                            if j + 1 < n && chars[j] == '\\' && chars[j + 1] == 'u' {
+                                j += 2;
+                                let mut val = 0u32;
                                 let mut k2 = 0;
                                 while k2 < 4 && j < n {
                                     if let Some(d) = chars[j].to_digit(16) {
-                                        v2 = v2 * 16 + d;
+                                        val = val * 16 + d;
                                     }
                                     j += 1;
                                     k2 += 1;
                                 }
-                                if (0xDC00..=0xDFFF).contains(&v2) {
-                                    let cp = 0x10000 + ((v - 0xD800) << 10) + (v2 - 0xDC00);
+                                if k2 == 4 {
+                                    v2 = Some(val);
+                                }
+                            }
+                            if let Some(low) = v2 {
+                                if (0xDC00..=0xDFFF).contains(&low) {
+                                    let cp = 0x10000 + ((v - 0xD800) << 10) + (low - 0xDC00);
                                     if let Some(ch) = char::from_u32(cp) {
                                         s.push(ch);
+                                    } else {
+                                        s.push('\u{FFFD}');
                                     }
                                     i = j - 1;
                                 } else {
-                                    i = save;
-                                    if let Some(ch) = char::from_u32(v) {
-                                        s.push(ch);
-                                    }
+                                    s.push('\u{FFFD}');
                                 }
                             } else {
-                                i = save;
-                                if let Some(ch) = char::from_u32(v) {
-                                    s.push(ch);
-                                }
+                                s.push('\u{FFFD}');
                             }
+                        } else if (0xDC00..=0xDFFF).contains(&v) {
+                            s.push('\u{FFFD}');
                         } else if let Some(ch) = char::from_u32(v) {
                             s.push(ch);
+                        } else {
+                            s.push('\u{FFFD}');
                         }
                     }
                     other => s.push(other),
@@ -610,6 +614,7 @@ pub struct SshPick {
     row_widgets: RefCell<Vec<gtk4::Widget>>,
     pick_cb: PickCb,
     closed_cb: ClosedCb,
+    self_weak: Weak<SshPick>,
 }
 
 fn css_text(accent: &str) -> String {
@@ -679,74 +684,88 @@ impl SshPick {
             );
         }
 
-        let ov = Rc::new(SshPick {
-            root,
-            entry: entry.clone(),
-            list,
-            scroll,
-            open: Rc::new(RefCell::new(false)),
-            accent: RefCell::new("#7fe0c0".to_string()),
-            css,
-            hosts: RefCell::new(Vec::new()),
-            visible: RefCell::new(Vec::new()),
-            selected: RefCell::new(None),
-            row_widgets: RefCell::new(Vec::new()),
-            pick_cb: Rc::new(RefCell::new(None)),
-            closed_cb: Rc::new(RefCell::new(None)),
+        let ov = Rc::new_cyclic(|weak| {
+            let weak = weak.clone();
+            let pick = SshPick {
+                root,
+                entry: entry.clone(),
+                list,
+                scroll,
+                open: Rc::new(RefCell::new(false)),
+                accent: RefCell::new("#7fe0c0".to_string()),
+                css,
+                hosts: RefCell::new(Vec::new()),
+                visible: RefCell::new(Vec::new()),
+                selected: RefCell::new(None),
+                row_widgets: RefCell::new(Vec::new()),
+                pick_cb: Rc::new(RefCell::new(None)),
+                closed_cb: Rc::new(RefCell::new(None)),
+                self_weak: weak.clone(),
+            };
+
+            {
+                let w = weak.clone();
+                entry.connect_changed(move |e| {
+                    if let Some(p) = w.upgrade() {
+                        let text = e.text().to_string();
+                        p.rebuild(&text);
+                    }
+                });
+            }
+
+            {
+                let w = weak.clone();
+                let key_ctl = gtk4::EventControllerKey::new();
+                key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+                key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+                    let p = match w.upgrade() {
+                        Some(p) => p,
+                        None => return glib::Propagation::Proceed,
+                    };
+                    if keyval == gtk4::gdk::Key::Escape {
+                        p.close();
+                        return glib::Propagation::Stop;
+                    }
+                    if keyval == gtk4::gdk::Key::Down
+                        || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                            && keyval == gtk4::gdk::Key::n)
+                    {
+                        p.move_selection(1);
+                        return glib::Propagation::Stop;
+                    }
+                    if keyval == gtk4::gdk::Key::Up
+                        || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                            && keyval == gtk4::gdk::Key::p)
+                    {
+                        p.move_selection(-1);
+                        return glib::Propagation::Stop;
+                    }
+                    if keyval == gtk4::gdk::Key::Return
+                        || keyval == gtk4::gdk::Key::KP_Enter
+                        || keyval == gtk4::gdk::Key::ISO_Enter
+                    {
+                        p.activate_selected();
+                        return glib::Propagation::Stop;
+                    }
+                    glib::Propagation::Proceed
+                });
+                entry.add_controller(key_ctl);
+            }
+
+            {
+                let w = weak.clone();
+                entry.connect_activate(move |_e| {
+                    if let Some(p) = w.upgrade() {
+                        if !p.is_open() {
+                            return;
+                        }
+                        p.activate_selected();
+                    }
+                });
+            }
+
+            pick
         });
-
-        {
-            let ov_c = ov.clone();
-            entry.connect_changed(move |e| {
-                let text = e.text().to_string();
-                ov_c.rebuild(&text);
-            });
-        }
-
-        {
-            let ov_c = ov.clone();
-            let key_ctl = gtk4::EventControllerKey::new();
-            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
-                if keyval == gtk4::gdk::Key::Escape {
-                    ov_c.close();
-                    return glib::Propagation::Stop;
-                }
-                if keyval == gtk4::gdk::Key::Down
-                    || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-                        && keyval == gtk4::gdk::Key::n)
-                {
-                    ov_c.move_selection(1);
-                    return glib::Propagation::Stop;
-                }
-                if keyval == gtk4::gdk::Key::Up
-                    || (mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
-                        && keyval == gtk4::gdk::Key::p)
-                {
-                    ov_c.move_selection(-1);
-                    return glib::Propagation::Stop;
-                }
-                if keyval == gtk4::gdk::Key::Return
-                    || keyval == gtk4::gdk::Key::KP_Enter
-                    || keyval == gtk4::gdk::Key::ISO_Enter
-                {
-                    ov_c.activate_selected();
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
-            });
-            entry.add_controller(key_ctl);
-        }
-
-        {
-            let ov_c = ov.clone();
-            entry.connect_activate(move |_e| {
-                if !ov_c.is_open() {
-                    return;
-                }
-                ov_c.activate_selected();
-            });
-        }
 
         ov
     }
@@ -992,22 +1011,22 @@ impl SshPick {
         btn.set_child(Some(&content));
 
         let alias = host.alias.clone();
-        let pick_cb = self.pick_cb.clone();
-        let closed_cb = self.closed_cb.clone();
-        let root = self.root.clone();
-        let open = self.open.clone();
-        let entry = self.entry.clone();
+        let weak = self.self_weak.clone();
         btn.connect_clicked(move |_| {
-            *open.borrow_mut() = false;
-            root.set_visible(false);
-            if !entry.text().is_empty() {
-                entry.set_text("");
+            let pick = match weak.upgrade() {
+                Some(p) => p,
+                None => return,
+            };
+            *pick.open.borrow_mut() = false;
+            pick.root.set_visible(false);
+            if !pick.entry.text().is_empty() {
+                pick.entry.set_text("");
             }
-            let cb = pick_cb.borrow().clone();
+            let cb = pick.pick_cb.borrow().clone();
             if let Some(f) = cb {
                 f(&alias);
             }
-            let c = closed_cb.borrow().clone();
+            let c = pick.closed_cb.borrow().clone();
             if let Some(g) = c {
                 g();
             }
@@ -1309,6 +1328,14 @@ Host a
     }
 
     #[test]
+    fn parse_json_strings_surrogate_edges() {
+        assert_eq!(parse_json_strings("[\"\\uD83Dx\"]"), vec!["\u{FFFD}x"]);
+        assert_eq!(parse_json_strings("[\"\\uD83D\\u0041\"]"), vec!["\u{FFFD}A"]);
+        assert_eq!(parse_json_strings("[\"\\uD83D\"]"), vec!["\u{FFFD}"]);
+        assert_eq!(parse_json_strings("[\"\\uDC00\"]"), vec!["\u{FFFD}"]);
+    }
+
+    #[test]
     fn recent_aliases_missing_and_wrong_types() {
         let dir = temp_dir("recent_missing");
         assert!(recent_aliases(&dir).is_empty());
@@ -1472,6 +1499,50 @@ Host a
         assert_eq!(names, vec!["main", "included"]);
         assert_eq!(hosts[1].hostname, "192.0.2.5");
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expand_glob_literal_bracket_name() {
+        let dir = temp_dir("expand_glob_bracket");
+        let literal = dir.join("a[bc]");
+        assert_eq!(expand_glob(&literal), vec![literal.clone()]);
+        fs::write(&literal, "").unwrap();
+        assert_eq!(expand_glob(&literal), vec![literal.clone()]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ssh_command_control_chars_and_alias_charset() {
+        assert_eq!(
+            ssh_command("ssh", "pi@box:22"),
+            Some("ssh pi@box:22".to_string())
+        );
+        assert_eq!(
+            ssh_command("ssh\u{0001}-p", "pi4"),
+            Some("ssh -p pi4".to_string())
+        );
+        assert_eq!(ssh_command("ssh", "a;b"), None);
+    }
+
+    #[test]
+    fn load_hosts_include_inside_match_and_duplicate_alias() {
+        let dir = temp_dir("load_hosts_match_include");
+        fs::write(
+            dir.join("inc.conf"),
+            "Host included\n    HostName 192.0.2.5\nHost main\n    HostName 192.0.2.9\n",
+        )
+        .unwrap();
+        fs::write(
+            dir.join("main.conf"),
+            "Host main\n    HostName 192.0.2.1\nMatch host foo\n    Include inc.conf\n",
+        )
+        .unwrap();
+        let hosts = load_hosts(Some(&dir.join("main.conf")));
+        let names: Vec<&str> = hosts.iter().map(|h| h.alias.as_str()).collect();
+        assert_eq!(names, vec!["main", "included"]);
+        assert_eq!(hosts[0].hostname, "192.0.2.1");
+        assert_eq!(hosts[1].hostname, "192.0.2.5");
         let _ = fs::remove_dir_all(&dir);
     }
 }

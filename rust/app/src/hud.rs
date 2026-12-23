@@ -40,6 +40,9 @@ fn fmt_pct(v: f32) -> String {
 }
 
 fn short_path(path: &str, home: &str, max_chars: usize) -> String {
+    if max_chars == 0 {
+        return String::new();
+    }
     let mut p = path.to_string();
     if !home.is_empty() {
         if p == home {
@@ -1197,8 +1200,8 @@ mod tests {
         assert_eq!(short_path("/abc", "", 2), "\u{2026}c");
     }
 
+    // review-fix: short_path returns one char when max_chars is 0
     #[test]
-    #[ignore = "BUG: short_path returns 1 char when max_chars is 0"]
     fn short_path_max_chars_zero() {
         let s = short_path("/abc", "", 0);
         assert_eq!(s.chars().count(), 0);

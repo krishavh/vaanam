@@ -2,7 +2,7 @@
 //! The top row of the app is the drag handle; the window buttons are an overlay child.
 
 use std::cell::{Cell, RefCell};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gtk4::glib::prelude::*;
 use gtk4::prelude::*;
@@ -93,6 +93,7 @@ pub struct Frame {
     group_hovered: Rc<Cell<bool>>,
     hovered: Rc<Cell<Option<usize>>>,
     provider: CssProvider,
+    weak_self: Weak<Frame>,
     _titlebar: Option<gtk4::Box>,
 }
 
@@ -121,7 +122,7 @@ impl Frame {
         let group_hovered = Rc::new(Cell::new(false));
         let hovered = Rc::new(Cell::new(None));
 
-        let frame = Rc::new(Frame {
+        let frame = Rc::new_cyclic(|weak| Frame {
             own: !system_bar,
             system_bar,
             controls,
@@ -135,6 +136,7 @@ impl Frame {
             group_hovered: group_hovered.clone(),
             hovered: hovered.clone(),
             provider,
+            weak_self: weak.clone(),
             _titlebar: None,
         });
 
@@ -153,7 +155,7 @@ impl Frame {
         overlay.set_overflow(gtk4::Overflow::Hidden);
 
         // The hidden titlebar is kept alive by the window; store it for clarity.
-        let frame = Rc::new(Frame {
+        let frame = Rc::new_cyclic(|weak| Frame {
             own: true,
             system_bar: false,
             controls: frame.controls.clone(),
@@ -167,6 +169,7 @@ impl Frame {
             group_hovered: group_hovered.clone(),
             hovered: hovered.clone(),
             provider: frame.provider.clone(),
+            weak_self: weak.clone(),
             _titlebar: Some(bar),
         });
 
@@ -434,7 +437,7 @@ impl Frame {
 
         let motion = EventControllerMotion::new();
         let h_enter = self.hovered.clone();
-        let weak_enter = Rc::downgrade(&self.rc_self());
+        let weak_enter = self.weak_self.clone();
         motion.connect_enter(move |_c, _x, _y| {
             h_enter.set(Some(idx));
             if let Some(f) = weak_enter.upgrade() {
@@ -442,7 +445,7 @@ impl Frame {
             }
         });
         let h_leave = self.hovered.clone();
-        let weak_leave = Rc::downgrade(&self.rc_self());
+        let weak_leave = self.weak_self.clone();
         motion.connect_leave(move |_c| {
             if h_leave.get() == Some(idx) {
                 h_leave.set(None);
@@ -455,7 +458,7 @@ impl Frame {
 
         let click = GestureClick::new();
         click.set_button(1);
-        let weak_click = Rc::downgrade(&self.rc_self());
+        let weak_click = self.weak_self.clone();
         click.connect_released(move |_g, _n, _x, _y| {
             if let Some(f) = weak_click.upgrade() {
                 f.fire_button(btn);
@@ -464,15 +467,6 @@ impl Frame {
         area.add_controller(click);
 
         area
-    }
-
-    fn rc_self(&self) -> Rc<Self> {
-        // This is only used to create weak references for closures created inside methods.
-        // The Frame is always owned by an Rc in the window; this helper is replaced by
-        // the actual Rc in `new` through the `self` pointer identity.
-        // Safety: we never dereference the pointer; we only need a stable address for Weak.
-        // The caller must ensure the Frame lives in an Rc.
-        unsafe { Rc::from_raw(self as *const Self) }
     }
 
     fn fire_button(&self, btn: Btn) {

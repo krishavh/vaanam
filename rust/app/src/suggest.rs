@@ -931,27 +931,27 @@ impl SuggestEngine {
         if self.hosts.is_empty() {
             return None;
         }
+        if self.hosts.contains(&last) && first != "scp" {
+            let text = format!("{} ", typed);
+            let hint = self.hint_for(&text);
+            return Some(Suggestion {
+                text,
+                suffix: " ".to_string(),
+                source: Source::Host,
+                hint,
+            });
+        }
         let cands: Vec<&String> = self
             .hosts
             .iter()
-            .filter(|h| h.starts_with(&last) && h.len() > last.len())
+            .filter(|h| h.starts_with(&last))
             .collect();
         if cands.is_empty() {
-            if self.hosts.contains(&last) && first != "scp" {
-                let text = format!("{} ", typed);
-                let hint = self.hint_for(&text);
-                return Some(Suggestion {
-                    text,
-                    suffix: " ".to_string(),
-                    source: Source::Host,
-                    hint,
-                });
-            }
             return None;
         }
         let comp = if cands.len() == 1 {
             let mut c = cands[0].clone();
-            if first != "scp" {
+            if first != "scp" && c == last {
                 c.push(' ');
             }
             c
@@ -981,13 +981,8 @@ impl SuggestEngine {
         let first = first_word(typed);
         let table = cmdtable();
         let entry = table.get(&first)?;
-        let rest = if typed.contains(' ') {
-            let idx = first.len() + 1;
-            if idx <= typed.len() {
-                &typed[idx..]
-            } else {
-                ""
-            }
+        let rest = if typed.len() > first.len() {
+            typed[first.len()..].trim_start()
         } else {
             ""
         };
@@ -997,12 +992,12 @@ impl SuggestEngine {
             if subs.is_empty() {
                 return None;
             }
-            let sub = &subs[0];
+            let sub = subs[0].trim_end();
             let text = format!("{} {}", first, sub);
             if text.len() <= typed.len() {
                 return None;
             }
-            let suffix = text[typed.len()..].to_string();
+            let suffix = sub.to_string();
             let hint = self.describe(&first).unwrap_or_default();
             return Some(Suggestion {
                 text,
@@ -1014,8 +1009,8 @@ impl SuggestEngine {
         if rest.starts_with('-') {
             for f in flags {
                 if f.starts_with(rest) && f.len() > rest.len() {
-                    let text = format!("{} {}", first, f);
-                    let suffix = text[typed.len()..].to_string();
+                    let text = format!("{} {}", first, f.trim_end());
+                    let suffix = f[rest.len()..].trim_end().to_string();
                     let hint = self.describe(&first).unwrap_or_default();
                     return Some(Suggestion {
                         text,
@@ -1029,8 +1024,8 @@ impl SuggestEngine {
         }
         for s in subs {
             if s.starts_with(rest) && s.len() > rest.len() {
-                let text = format!("{} {}", first, s);
-                let suffix = text[typed.len()..].to_string();
+                let text = format!("{} {}", first, s.trim_end());
+                let suffix = s[rest.len()..].trim_end().to_string();
                 let hint = self.describe(&first).unwrap_or_default();
                 return Some(Suggestion {
                     text,
@@ -1180,7 +1175,18 @@ impl SuggestEngine {
         if text.len() <= typed.len() {
             return None;
         }
-        let suffix = text[typed.len()..].to_string();
+        let suffix = if ci {
+            let typed_chars = name_part_raw.chars().count();
+            let skip_bytes: usize = comp
+                .chars()
+                .take(typed_chars)
+                .map(|c| c.len_utf8())
+                .sum();
+            let skip_bytes = skip_bytes.min(comp.len());
+            comp[skip_bytes..].to_string()
+        } else {
+            text[typed.len()..].to_string()
+        };
         let hint = self.hint_for(&text);
         Some(Suggestion {
             text,
@@ -1250,7 +1256,11 @@ impl SuggestEngine {
             }
             let s = s?;
             let text = format!("{}{}", prefix, s.text);
-            let suffix = text[typed.len()..].to_string();
+            let suffix = if s.text.starts_with(&rest) {
+                s.text[rest.len()..].to_string()
+            } else {
+                s.suffix.clone()
+            };
             return Some(Suggestion {
                 text,
                 suffix,
@@ -1398,6 +1408,7 @@ mod tests {
         assert_eq!(r.text, "git push origin main");
         assert_eq!(r.source, Source::History);
         assert_eq!(r.suffix, r.text["git p".len()..]);
+        assert_eq!(format!("git p{}", r.suffix), r.text);
 
         let r = e.suggest("git s", Some(work), false).expect("git s");
         assert_eq!(r.text, "git status");
@@ -1417,6 +1428,7 @@ mod tests {
         let r = e.suggest("gr", Some(work), false).expect("gr");
         assert_eq!(r.text, "grep");
         assert_eq!(r.source, Source::Command);
+        assert_eq!(format!("gr{}", r.suffix), r.text);
 
         let r = e.suggest("g", Some(work), false);
         assert!(r.is_none() || r.map(|s| s.source) != Some(Source::Command));
@@ -1431,10 +1443,20 @@ mod tests {
         assert_eq!(r.source, Source::Sub);
         assert!(r.text.starts_with("systemctl re"));
         assert!(!r.hint.is_empty());
+        assert_eq!(format!("systemctl re{}", r.suffix), r.text);
+
+        let r = e
+            .suggest("systemctl  re", Some(work), false)
+            .expect("systemctl double space re");
+        assert_eq!(r.source, Source::Sub);
+        assert_eq!(r.text, "systemctl restart");
+        assert_eq!(r.suffix, "start");
+        assert_eq!(format!("systemctl  re{}", r.suffix), "systemctl  restart");
 
         let r = e.suggest("sudo systemctl re", Some(work), false)
             .expect("sudo systemctl re");
         assert!(r.text.starts_with("sudo systemctl re"));
+        assert_eq!(format!("sudo systemctl re{}", r.suffix), r.text);
     }
 
     #[test]
@@ -1450,10 +1472,14 @@ mod tests {
             .rule_path_with("cat rea", Some(work), true)
             .expect("cat rea ci");
         assert_eq!(r.text, "cat README.md");
+        assert_eq!(r.suffix, "DME.md");
+        assert_eq!(format!("cat rea{}", r.suffix), "cat reaDME.md");
         let r2 = e
             .rule_path_with("cat REA", Some(work), true)
             .expect("cat REA ci");
         assert_eq!(r2.text, "cat README.md");
+        assert_eq!(r2.suffix, "DME.md");
+        assert_eq!(format!("cat REA{}", r2.suffix), r2.text);
         let r3 = e
             .rule_path_with("cat readme.md", Some(work), true);
         assert!(r3.is_none());
@@ -1466,6 +1492,24 @@ mod tests {
             .rule_path_with("cat re", Some(work), false)
             .expect("cat re cs");
         assert_eq!(r5.text, "cat reports/");
+        assert_eq!(format!("cat re{}", r5.suffix), r5.text);
+    }
+
+    #[test]
+    fn path_rules_ci_suffix_after_typed_chars() {
+        let fx = setup();
+        let e = engine(&fx);
+        let work = fx.work.to_str().unwrap();
+
+        // A folder part before the name (Linux itself cannot find a folder with other case).
+        std::fs::create_dir_all(fx.work.join("docs")).expect("mkdir docs");
+        std::fs::write(fx.work.join("docs/README.md"), "x\n").expect("write docs readme");
+        let r = e
+            .rule_path_with("cat docs/rea", Some(work), true)
+            .expect("cat docs/rea ci");
+        assert_eq!(r.text, "cat docs/README.md");
+        assert_eq!(r.suffix, "DME.md");
+        assert_eq!(format!("cat docs/rea{}", r.suffix), "cat docs/reaDME.md");
     }
 
     #[test]
@@ -1499,18 +1543,28 @@ mod tests {
         let work = fx.work.to_str().unwrap();
         let r = e.suggest("cat RE", Some(work), false).expect("cat RE");
         assert_eq!(r.text, "cat README.md");
+        assert_eq!(format!("cat RE{}", r.suffix), r.text);
+
+        let r = e.suggest("cat rea", Some(work), false);
+        if let Some(s) = r {
+            assert_eq!(format!("cat rea{}", s.suffix), s.text);
+        }
 
         let r = e.suggest("cd re", Some(work), false).expect("cd re");
         assert_eq!(r.text, "cd reports/");
+        assert_eq!(format!("cd re{}", r.suffix), r.text);
 
         let r = e.suggest("cat my", Some(work), false).expect("cat my");
         assert_eq!(r.text, "cat my\\ file.txt");
+        assert_eq!(format!("cat my{}", r.suffix), r.text);
 
         let r = e.suggest("cat my\\ fi", Some(work), false).expect("cat my\\ fi");
         assert_eq!(r.text, "cat my\\ file.txt");
+        assert_eq!(format!("cat my\\ fi{}", r.suffix), r.text);
 
         let r = e.suggest("ls .h", Some(work), false).expect("ls .h");
         assert_eq!(r.text, "ls .hidden");
+        assert_eq!(format!("ls .h{}", r.suffix), r.text);
 
         assert!(e.suggest("cat zz", Some(work), false).is_none());
         assert!(e.suggest("cat RE", Some(work), true).is_none());
@@ -1540,6 +1594,36 @@ mod tests {
         }
         let r = e.suggest("cat xy", Some(work), false).expect("cat xy");
         assert_eq!(r.text, "cat xylophone.txt");
+        assert_eq!(format!("cat xy{}", r.suffix), r.text);
+    }
+
+    // review-fix: exact host name also a prefix of another host
+    #[test]
+    fn host_exact_name_not_renamed() {
+        let fx = setup();
+        let mut e = engine(&fx);
+        let work = fx.work.to_str().unwrap();
+        e.hosts = vec!["nova".to_string(), "nova1".to_string()];
+        let r = e.suggest("ssh nova", Some(work), false).expect("ssh nova");
+        assert_eq!(r.text, "ssh nova ");
+        assert_eq!(r.source, Source::Host);
+        assert_eq!(r.suffix, " ");
+        assert_eq!(format!("ssh nova{}", r.suffix), r.text);
+    }
+
+    // review-fix: tab separator in subcommand line mis-slices rest
+    #[test]
+    fn sub_rule_tab_separator() {
+        let fx = setup();
+        let mut e = engine(&fx);
+        let work = fx.work.to_str().unwrap();
+        let r = e
+            .suggest("systemctl\tre", Some(work), false)
+            .expect("systemctl tab re");
+        assert_eq!(r.source, Source::Sub);
+        assert_eq!(r.text, "systemctl restart");
+        assert_eq!(r.suffix, "start");
+        assert_eq!(format!("systemctl\tre{}", r.suffix), "systemctl\trestart");
     }
 
     #[test]
@@ -1555,10 +1639,12 @@ mod tests {
         let r = e.suggest("ssh or", Some(work), false).expect("ssh or");
         assert!(r.text.starts_with("ssh orion"));
         assert_eq!(r.source, Source::Host);
+        assert_eq!(format!("ssh or{}", r.suffix), r.text);
 
         let r = e.suggest("ssh nov", Some(work), false).expect("ssh nov");
         assert_eq!(r.text, "ssh nova");
         assert_eq!(r.source, Source::Host);
+        assert_eq!(format!("ssh nov{}", r.suffix), r.text);
 
         let r = e.suggest("ssh bad", Some(work), false);
         if let Some(s) = r {
@@ -1623,6 +1709,7 @@ mod tests {
         let work = fx.work.to_str().unwrap();
         let r = e.suggest("echo newest", Some(work), false).expect("echo newest");
         assert_eq!(r.text, "echo newestline");
+        assert_eq!(format!("echo newest{}", r.suffix), r.text);
     }
 
     #[test]
@@ -1714,6 +1801,7 @@ mod tests {
         assert_eq!(strip_prefixes("sudo  ls"), ("sudo  ".to_string(), "ls".to_string()));
         assert_eq!(strip_prefixes("sudo"), (String::new(), "sudo".to_string()));
         assert_eq!(strip_prefixes("sudo "), ("sudo ".to_string(), String::new()));
+        assert_eq!(strip_prefixes("sudo\t"), ("sudo\t".to_string(), String::new()));
         assert_eq!(strip_prefixes("sudox ls"), (String::new(), "sudox ls".to_string()));
         assert_eq!(strip_prefixes("env sudo ls"), ("env sudo ".to_string(), "ls".to_string()));
     }

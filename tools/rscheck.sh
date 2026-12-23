@@ -5,6 +5,8 @@
 cd "$(dirname "$0")/.." || exit 2
 B="$PWD/rust/app/target/release/vaanam-rs"
 [ -x "$B" ] || { echo "no binary: build rust/app first"; exit 2; }
+# About 10 minutes of windows that open and close: only when you say so, or on a private headless screen.
+case "${WAYLAND_DISPLAY:-}" in wayland-[0-9]*) [ -n "${RSCHECK_HERE:-}" ] || { echo "This opens about 100 windows on YOUR screen. Run it with RSCHECK_HERE=1, or see docs/TESTING.md for a private screen."; exit 2; };; esac
 # macOS has no `timeout` command: use the one of coreutils, else perl.
 command -v timeout >/dev/null 2>&1 || timeout(){ if command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi; }
 T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
@@ -79,7 +81,8 @@ o=$(R "$B" --no-sky --exec "exit 3" --seconds 2); chk early-exit "$o" "child exi
 o=$(R "$B" --nl "install codex"); chk nl-install "$o" "npm install -g @openai/codex"
 o=$(R "$B" --nl "ls -la"); chk nl-not-a-request "$o" "NL none"
 o=$(VAANAM_ROUTER=off R "$B" --nl "what is eating my disk"); chk model-off "$o" "NL none"
-if R "$B" --self-test | grep -q "^MODEL on"; then o=$(R "$B" --nl "what is eating my disk"); chk model "$o" "NL source=model"; else echo "note: on-device model not found, model check skipped"; fi
+# Read all of it first: `grep -q` would close the pipe while the program still writes.
+o=$(R "$B" --self-test); if echo "$o" | grep -q "^MODEL on"; then o=$(R "$B" --nl "what is eating my disk"); chk model "$o" "NL source=model"; else echo "note: on-device model not found, model check skipped"; fi
 o=$(VAANAM_TEST_OS=macos R "$B" --nl "who is using port 8080"); chk mac-nl "$o" "lsof -nP -iTCP:8080"
 o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;panes?;combo:Cmd+Shift+D;panes?;combo:Cmd+];panes?;combo:Alt+Right;quit")
 chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> ghost-word"

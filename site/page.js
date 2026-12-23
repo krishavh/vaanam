@@ -22,12 +22,13 @@
     }
   }) : null;
   main.addEventListener('animationend', function (e) { if (e.animationName === 'tremble') main.classList.remove('tremble'); });
+  if (!sky) root.classList.add('nogl');
   if (sky) {
     root.classList.add('gl'); $('skies').hidden = false; if (calm) $('hint').textContent = 'Click the wheel for a new one.';
     wheel = VaanamWheel.create(sky, {
-      calm: calm, first: 19,
+      calm: calm, first: 163, still: function () { return paused; },
       ondesign: function (c) { wheel && (wheel.colour = c); if (sky.current === 'wheel') setAccent(c); },
-      onspin: function () { $('hint').style.opacity = 0; if (paused) sky.wheelDraw && sky.wheelDraw(); }
+      onspin: function () { $('hint').style.opacity = 0; }
     });
     wheel.active = function () { return sky.current === 'wheel' && !paused && !calm && wheel.state.l > .5; };
     if (matchMedia('(pointer: fine)').matches && !calm) dust = VaanamWheel.powder($('dust'), wheel, function () { return accent; });
@@ -88,9 +89,28 @@
     svg: $('board'), calm: calm, today: VaanamDays[Math.max(0, Math.round((new Date().setHours(12, 0, 0, 0) - new Date(2026, 11, 20, 12)) / 864e5)) % VaanamDays.length],
     onlines: function (n) { $('count').textContent = n === 1 ? 'One single line, without an end.' : n + ' lines. Each has its own colour.'; }
   });
-  studio.today();
+  var linked = /^#k=(.+)$/.exec(location.hash);
+  if (!(linked && studio.code(decodeURIComponent(linked[1])))) studio.today();
   (function () {                               // the sign at the top is a kolam too; the page draws it while you scroll
     var k = VaanamDraw.fromCode('d2:' + '0000'), m = $('mark'); k.single(); m.setAttribute('d', k.path(k.lines()[0])); var l = m.getTotalLength(); m.style.strokeDasharray = l; m.style.setProperty('--pl', l);
+  })();
+  /* the days around today */
+  (function () {
+    var today = Math.max(0, Math.round((new Date().setHours(12, 0, 0, 0) - new Date(2026, 11, 20, 12)) / 864e5)), T = ['#ffb95c', '#ff7d5e', '#ff7fab', '#58d9d2', '#a2e274', '#a996ff'], n = innerWidth < 700 ? 13 : 24;
+    var rows = [document.createElement('div'), document.createElement('div')];
+    rows.forEach(function (r, w) {
+      r.className = 'row';
+      for (var i = 0; i < n; i++) {
+        var d = today + (w ? n + i : i), code = VaanamDays[d]; if (!code) continue;
+        var k = VaanamDraw.fromCode(code), R = k.r + .7, b = document.createElement('button'), c = T[d % 6], date = new Date(2026, 11, 20 + d, 12);
+        b.type = 'button'; b.className = 'day1' + (d === today ? ' now' : ''); b.tabIndex = -1; b.dataset.code = code; b.style.setProperty('--c', c);
+        b.innerHTML = '<svg viewBox="' + [-R, -R, 2 * R, 2 * R].join(' ') + '" stroke="' + c + '"><path transform="scale(1 -1)" d="' + k.path(k.lines()[0]) + '"/></svg>';
+        b.append(d === today ? 'today' : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })); r.append(b); b.firstChild.style.animationDelay = -i * 3.7 + 's';
+      }
+      $('ribbon').append(r);
+    });
+    $('ribbon').onclick = function (e) { var b = e.target.closest('.day1'); if (!b) return; shapes(null); studio.code(b.dataset.code); $('draw').scrollIntoView({ behavior: calm ? 'auto' : 'smooth', block: 'center' }); };
+    $('days').hidden = false;
   })();
   function shapes(b) { [].forEach.call($('shape').children, function (x) { x.setAttribute('aria-pressed', String(x === b)); }); }
   [].forEach.call($('shape').children, function (b) { b.onclick = function () { shapes(b); studio.shape(b.dataset.k, +b.dataset.r); }; });
@@ -99,6 +119,28 @@
   $('d-any').onclick = function () { studio.surprise(); if (wheel) wheel.spin(-1.5); };
   $('d-day').onclick = function () { shapes(null); studio.today(); };
   $('d-mirror').onclick = function () { var on = this.getAttribute('aria-pressed') !== 'true'; this.setAttribute('aria-pressed', String(on)); this.textContent = 'Mirror: ' + (on ? 'on' : 'off'); studio.mirror(on); };
+  /* Your kolam becomes the heart of the wheel, and the page steps back to look at it. */
+  var aloneTimer = 0;
+  function alone(on) {
+    clearTimeout(aloneTimer); if (!wheel) return;
+    root.classList.toggle('alone', on); wheel.show(on); main.inert = on; if (on) { $('back').focus({ preventScroll: true }); aloneTimer = setTimeout(function () { alone(false); }, 16000); } else $('d-wheel').focus({ preventScroll: true });
+  }
+  $('d-wheel').onclick = function () {
+    if (!sky) return; pinned = false; $('follow').hidden = true; if (paused && !calm) setPaused(false);
+    sky.own(studio.kolam.bits(), 1); alone(true); if (sky.current !== 'wheel') sky.show('wheel');
+  };
+  $('d-wheel').hidden = !sky; $('back').onclick = function () { alone(false); };
+  addEventListener('keydown', function (e) { if (e.key === 'Escape' && root.classList.contains('alone')) alone(false); });
+  addEventListener('wheel', function () { if (root.classList.contains('alone')) alone(false); }, { passive: true });
+  addEventListener('touchmove', function () { if (root.classList.contains('alone')) alone(false); }, { passive: true });
+  $('d-link').onclick = function () {
+    var b = this, u = location.origin + location.pathname + '#k=' + studio.kolam.code();
+    history.replaceState(null, '', u); navigator.clipboard.writeText(u).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy link'; }, 1400); }).catch(function () {});
+  };
+  $('d-code').onclick = function () {
+    var b = this; navigator.clipboard.writeText(studio.kolam.code()).then(function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy code'; }, 1400); }).catch(function () {});
+  };
+  if (linked && VaanamDraw.valid(decodeURIComponent(linked[1])) && sky && !calm) { sky.own(studio.kolam.bits(), 1); }
   $('d-save').onclick = function () {
     var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([studio.svg()], { type: 'image/svg+xml' })); a.download = 'my-kolam.svg'; a.click();
     setTimeout(function () { URL.revokeObjectURL(a.href); }, 4000);
@@ -106,7 +148,7 @@
 
   /* ---- films ---- */
   var F = [
-    ['kolam', 'Kolam, the default sky', 'Open the window and it starts to draw. The wheel turns behind your text, the wind takes it, and a new one begins.', '', '0:27'],
+    ['kolam', 'Kolam, the default sky', 'Open the window and it starts to draw. The wheel turns behind your text, the wind takes it, and a new one begins.', '', '0:22'],
     ['meteor', 'Meteor over the garden', 'The Ursid sky. Every few minutes a fireball bursts, lights up the palms, and the window trembles for a moment.', '', '0:18'],
     ['fixit', 'Fix-it', 'A command fails. The repaired one stands there in grey. Tab takes it, and nothing runs before you press Enter.', 'Tab', '0:16'],
     ['english', 'Say it in plain English', 'Write what you want. Vaanam puts the command on the line, and you decide.', 'Ctrl+Enter', '0:20'],
@@ -166,6 +208,7 @@
   var demo = VaanamTry.create({
     out: $('t-out'), input: $('t-in'), ghost: $('t-ghost'), tip: $('t-tip'), calm: calm,
     spin: function () { if (wheel) wheel.spin(8); },
+    typed: function () { if (wheel) wheel.spin(.35); },
     kolam: function () { pinned = false; $('follow').hidden = true; if (!sky) return; if (sky.current === 'wheel') wheel.fresh(); else sky.show(wanted); },
     sky: function (n) { if (!sky || !sky.list.some(function (s) { return s.name === n; })) return false; pinned = true; $('follow').hidden = false; sky.show(n); return true; }
   });

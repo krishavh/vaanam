@@ -12,6 +12,14 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.8.0
+
+- Kolam is the default sky, drawn new: a heart, a braid and a ring of petals that turn against each other. Lines go
+  over and under. It turns faster while you type and while output runs (`reactive`).
+- The kolam of today comes into the wheel now and then, or your own one. See [Skies and kolam](#skies-and-kolam).
+- No "config reloaded" message any more when you only change the sky.
+- Many repairs from a review of the whole program. The list is in the release notes.
+
 ## New in 0.7.0
 
 - Settings window: one place for look, text, helpers, window and privacy. See [Settings window](#settings-window).
@@ -159,6 +167,15 @@ Double click a tab to give it a name of your own. An empty name gives the automa
 Nine new skies from Tamil poems sit beside Kolam: Karthigai (oil lamps), Kurinji (honey light over blue flowers), Mullai (jasmine vine after rain), Marutham (lotus of light on water), Neithal (a crab draws on the beach, the wave takes it), Paalai (glowing cracks), Margazhi (rice flour before dawn), Koodal (a finger in moonlit sand), Vizha (festival street).
 
 Kolam of the day (Ctrl+Alt+O, Cmd+Shift+O): each day has its own kolam in the side panel. Each command draws a part of its line. Your usual number of commands completes it (30 to 160, from your last days; 40 at the start). Click it or press the key: the big view with the last 28 days. S saves a picture, SVG too. The day starts at 04:00. Off: `"kolam_day": false`.
+
+**Your own kolam.** Draw one at [vaanam.genwhy.ai](https://vaanam.genwhy.ai/#draw), press *Copy code* and put the text into Settings, Look, *Your own
+kolam* (config: `"my_kolam": "d3:1a90438c4"`). It is then every second design in the heart of the wheel. Without a code
+the kolam of today is every fourth design; with `"kolam_day": false` there is none.
+
+**Speed.** Settings, Look, *How fast the kolam turns* (`kolam_turn`): 1 is normal, 0 stands still, 5 is the fastest.
+
+The code is short: a letter for the shape (`d3` diamond of radius 3, `s5x5` square, `h2` six sides), then one bit for each
+gap between two dots: 1 = the line turns back, 0 = the lines cross.
 
 ## One bar and snippets
 
@@ -534,6 +551,8 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `day_stars` (Rust window) | `true` |
 | `sky_stars` (Rust window) | `true` |
 | `kolam_day` (Rust window) | `true` |
+| `my_kolam` (Rust window) | empty (the kolam of today) |
+| `kolam_turn` (Rust window) | 1.0 (0 to 5) |
 | `recap` (Rust window) | `true` |
 | `one_bar` (Rust window) | `true` |
 | `badges` (Rust window) | `true` |

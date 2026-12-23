@@ -338,10 +338,169 @@ fn trim_quotes(s: &str) -> &str {
     })
 }
 
+/// Remove one pair of matching single or double quotes around a token.
+fn unquote(tok: &str) -> &str {
+    let b = tok.as_bytes();
+    if b.len() >= 2 {
+        let first = b[0];
+        let last = b[b.len() - 1];
+        if (first == b'\'' && last == b'\'') || (first == b'"' && last == b'"') {
+            return &tok[1..tok.len() - 1];
+        }
+    }
+    tok
+}
+
+/// Split a shell line into byte spans, keeping quoted runs as one token.
+fn token_spans(line: &str) -> Vec<(usize, usize)> {
+    let bytes = line.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut quote: u8 = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            if quote != 0 {
+                if c == quote {
+                    quote = 0;
+                }
+                i += 1;
+            } else if c == b'\'' || c == b'"' {
+                quote = c;
+                i += 1;
+            } else if c.is_ascii_whitespace() {
+                break;
+            } else {
+                i += 1;
+            }
+        }
+        spans.push((start, i));
+    }
+    spans
+}
+
+/// Replace the token at `idx` (as found by `token_spans`) with `new`.
+fn replace_token(line: &str, idx: usize, new: &str) -> Option<String> {
+    let spans = token_spans(line);
+    let (s, e) = *spans.get(idx)?;
+    let mut out = String::with_capacity(line.len() + new.len());
+    out.push_str(&line[..s]);
+    out.push_str(new);
+    out.push_str(&line[e..]);
+    Some(out)
+}
+
+/// Find the token whose unquoted text equals `path`.
+fn find_token(line: &str, path: &str) -> Option<usize> {
+    let spans = token_spans(line);
+    for (i, (s, e)) in spans.iter().enumerate() {
+        if unquote(&line[*s..*e]) == path {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Find the token that equals `path` or starts with `path/`.
+fn find_token_prefix(line: &str, path: &str) -> Option<usize> {
+    let spans = token_spans(line);
+    let slash = format!("{}/", path);
+    for (i, (s, e)) in spans.iter().enumerate() {
+        let tok = unquote(&line[*s..*e]);
+        if tok == path || tok.starts_with(&slash) {
+            return Some(i);
+        }
+    }
+    None
+}
+
+/// Wrap `s` in single quotes when it is not a plain safe token.
+fn shell_quote(s: &str) -> String {
+    if safe_token(s) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('\'');
+    for ch in s.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// First quoted or whitespace-delimited argument in `rest`.
+fn first_arg(rest: &str) -> Option<String> {
+    let t = rest.trim_start();
+    if t.is_empty() {
+        return None;
+    }
+    let bytes = t.as_bytes();
+    let c = bytes[0];
+    if c == b'\'' || c == b'"' {
+        let mut j = 1;
+        while j < bytes.len() && bytes[j] != c {
+            j += 1;
+        }
+        if j < bytes.len() {
+            let inner = &t[1..j];
+            if !inner.is_empty() {
+                return Some(inner.to_string());
+            }
+        }
+        return None;
+    }
+    let tok = t.split_whitespace().next()?;
+    let tok = trim_quotes(tok);
+    if tok.is_empty() {
+        None
+    } else {
+        Some(tok.to_string())
+    }
+}
+
+/// First single- or double-quoted run in `before`, if any.
+fn quoted_path(before: &str) -> Option<String> {
+    let bytes = before.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let c = bytes[i];
+        if c == b'\'' || c == b'"' {
+            let start = i + 1;
+            let mut j = start;
+            while j < bytes.len() && bytes[j] != c {
+                j += 1;
+            }
+            if j < bytes.len() {
+                let inner = &before[start..j];
+                if !inner.is_empty() {
+                    return Some(inner.to_string());
+                }
+            }
+            return None;
+        }
+        i += 1;
+    }
+    None
+}
+
 fn extract_path_from_msg(out: &str) -> Option<String> {
     for l in out.lines() {
         if let Some(p) = l.find("No such file or directory") {
             let before = l[..p].trim_end_matches(|c: char| c == ':' || c.is_whitespace());
+            if let Some(q) = quoted_path(before) {
+                return Some(q);
+            }
             let tok = before.split_whitespace().last()?;
             let tok = trim_quotes(tok);
             if !tok.is_empty() {
@@ -350,10 +509,8 @@ fn extract_path_from_msg(out: &str) -> Option<String> {
         }
         if let Some(p) = l.find("no such file or directory:") {
             let rest = l[p + "no such file or directory:".len()..].trim();
-            let tok = rest.split_whitespace().next()?;
-            let tok = trim_quotes(tok);
-            if !tok.is_empty() {
-                return Some(tok.to_string());
+            if let Some(a) = first_arg(rest) {
+                return Some(a);
             }
         }
     }
@@ -393,8 +550,73 @@ fn port_from_line(line: &str) -> Option<String> {
     None
 }
 
-fn port_from_output(out: &str) -> Option<String> {
-    let bytes = out.as_bytes();
+/// Read a port number starting at byte `start` of `s`.
+fn port_at(s: &str, start: usize) -> Option<String> {
+    let bytes = s.as_bytes();
+    let mut j = start;
+    while j < bytes.len() && bytes[j].is_ascii_digit() {
+        j += 1;
+    }
+    if j == start {
+        return None;
+    }
+    port_ok(&s[start..j])
+}
+
+/// True when `:digits` at `colon..digits_end` is part of a time like `HH:MM`.
+fn is_time_at(line: &str, colon: usize, digits_end: usize) -> bool {
+    let bytes = line.as_bytes();
+    if colon < 2 {
+        return false;
+    }
+    if !bytes[colon - 1].is_ascii_digit() || !bytes[colon - 2].is_ascii_digit() {
+        return false;
+    }
+    if digits_end - (colon + 1) != 2 {
+        return false;
+    }
+    if colon >= 3 && bytes[colon - 3].is_ascii_digit() {
+        return false;
+    }
+    true
+}
+
+fn port_after_triple_colon(line: &str) -> Option<String> {
+    let mut start = 0usize;
+    while let Some(p) = line[start..].find(":::") {
+        let idx = start + p + 3;
+        if let Some(port) = port_at(line, idx) {
+            return Some(port);
+        }
+        start = idx;
+    }
+    None
+}
+
+fn port_after_keyword(line: &str, kw: &str) -> Option<String> {
+    let lower = line.to_ascii_lowercase();
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    while let Some(p) = lower[start..].find(kw) {
+        let idx = start + p;
+        if kw == "port" && idx > 0 && bytes[idx - 1].is_ascii_alphanumeric() {
+            start = idx + kw.len();
+            continue;
+        }
+        let mut j = idx + kw.len();
+        while j < bytes.len() && (bytes[j] == b' ' || bytes[j] == b':') {
+            j += 1;
+        }
+        if let Some(port) = port_at(line, j) {
+            return Some(port);
+        }
+        start = idx + kw.len();
+    }
+    None
+}
+
+fn port_after_colon(line: &str) -> Option<String> {
+    let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b':' {
@@ -402,27 +624,37 @@ fn port_from_output(out: &str) -> Option<String> {
             while j < bytes.len() && bytes[j].is_ascii_digit() {
                 j += 1;
             }
-            if let Some(p) = port_ok(&out[i + 1..j]) {
-                return Some(p);
+            if j > i + 1 && !is_time_at(line, i, j) {
+                if let Some(p) = port_ok(&line[i + 1..j]) {
+                    return Some(p);
+                }
             }
         }
         i += 1;
     }
-    let lower = out.to_ascii_lowercase();
-    let mut start = 0usize;
-    while let Some(p) = lower[start..].find("port") {
-        let mut j = start + p + 4;
-        while j < bytes.len() && !bytes[j].is_ascii_digit() {
-            j += 1;
+    None
+}
+
+fn port_from_output(out: &str) -> Option<String> {
+    for l in out.lines() {
+        if let Some(p) = port_after_triple_colon(l) {
+            return Some(p);
         }
-        let mut k = j;
-        while k < bytes.len() && bytes[k].is_ascii_digit() {
-            k += 1;
+    }
+    for l in out.lines() {
+        if let Some(p) = port_after_keyword(l, "address already in use") {
+            return Some(p);
         }
-        if let Some(port) = port_ok(&out[j..k]) {
-            return Some(port);
+    }
+    for l in out.lines() {
+        if let Some(p) = port_after_keyword(l, "port") {
+            return Some(p);
         }
-        start = start + p + 4;
+    }
+    for l in out.lines() {
+        if let Some(p) = port_after_colon(l) {
+            return Some(p);
+        }
     }
     None
 }
@@ -734,15 +966,11 @@ fn rule4(c: &Ctx, line: &str) -> Option<Fix> {
         if line.contains(" -p ") || line.contains(" --parents") {
             return None;
         }
-        let idx = words
-            .iter()
-            .position(|w| trim_quotes(w) == path)
-            .or_else(|| {
-                let slash = format!("{}/", path);
-                words.iter().position(|w| trim_quotes(w).starts_with(&slash))
-            })?;
-        let orig = words[idx];
-        let cmd = replace_word(line, idx, &format!("-p {}", orig))?;
+        let idx = find_token_prefix(line, &path)?;
+        let spans = token_spans(line);
+        let (s, e) = *spans.get(idx)?;
+        let orig = &line[s..e];
+        let cmd = replace_token(line, idx, &format!("-p {}", orig))?;
         return Some(Fix { command: cmd, why: "create the folder".to_string() });
     }
     if prog == "touch" {
@@ -751,7 +979,7 @@ fn rule4(c: &Ctx, line: &str) -> Option<Fix> {
         if dir.is_empty() {
             return None;
         }
-        let cmd = format!("mkdir -p {} && {}", dir, line);
+        let cmd = format!("mkdir -p {} && {}", shell_quote(dir), line);
         return Some(Fix { command: cmd, why: "create the folder".to_string() });
     }
     if !matches!(prog, "cat" | "cd" | "less" | "vim" | "ls") {
@@ -762,8 +990,8 @@ fn rule4(c: &Ctx, line: &str) -> Option<Fix> {
     if prog == "cd" && fixed.contains('.') && !fixed.starts_with('.') {
         return None;
     }
-    let idx = words.iter().position(|w| *w == path)?;
-    let cmd = replace_word(line, idx, &fixed)?;
+    let idx = find_token(line, &path)?;
+    let cmd = replace_token(line, idx, &shell_quote(&fixed))?;
     Some(Fix { command: cmd, why: "fix the path".to_string() })
 }
 
@@ -1335,6 +1563,55 @@ mod tests {
         let out = "mkdir: cannot create directory 'a/b/c': No such file or directory\n";
         let r = run("mkdir 'a/b/c'", 1, out, false, &[], &[], &cmds(&["mkdir"]));
         assert_eq!(r.as_deref(), Some("mkdir -p 'a/b/c'"));
+    }
+
+    #[test]
+    fn mkdir_quoted_path_with_space() {
+        let out = "mkdir: cannot create directory 'a b/c': No such file or directory\n";
+        let r = run("mkdir 'a b/c'", 1, out, false, &[], &[], &cmds(&["mkdir"]));
+        assert_eq!(r.as_deref(), Some("mkdir -p 'a b/c'"));
+    }
+
+    #[test]
+    fn touch_quoted_path_with_space() {
+        let out = "touch: cannot touch 'a b/c.txt': No such file or directory\n";
+        let r = run("touch 'a b/c.txt'", 1, out, false, &[], &[], &cmds(&["touch"]));
+        assert_eq!(r.as_deref(), Some("mkdir -p 'a b' && touch 'a b/c.txt'"));
+    }
+
+    #[test]
+    fn cat_fixed_name_with_space_is_quoted() {
+        let out = "cat: readme.txt: No such file or directory\n";
+        let r = run("cat readme.txt", 1, out, false, &names(&["read me.txt"]), &[], &cmds(&["cat"]));
+        assert_eq!(r.as_deref(), Some("cat 'read me.txt'"));
+    }
+
+    #[test]
+    fn cat_quoted_typo_is_found() {
+        let out = "cat: redme.txt: No such file or directory\n";
+        let r = run("cat \"redme.txt\"", 1, out, false, &names(&["readme.txt"]), &[], &cmds(&["cat"]));
+        assert_eq!(r.as_deref(), Some("cat readme.txt"));
+    }
+
+    #[test]
+    fn cat_single_quoted_typo_is_found() {
+        let out = "cat: redme.txt: No such file or directory\n";
+        let r = run("cat 'redme.txt'", 1, out, false, &names(&["readme.txt"]), &[], &cmds(&["cat"]));
+        assert_eq!(r.as_deref(), Some("cat readme.txt"));
+    }
+
+    #[test]
+    fn port_ignores_timestamp() {
+        let out = "2024-01-01T12:34:56Z Error: listen EADDRINUSE: address already in use :::3000\n";
+        let r = run("node server.js", 1, out, false, &[], &[], &cmds(&["node"]));
+        assert_eq!(r.as_deref(), Some("ss -ltnp 'sport = :3000'"));
+    }
+
+    #[test]
+    fn port_from_time_only_is_none() {
+        let out = "2024-01-01T12:34:56Z Address already in use\n";
+        let r = run("node server.js", 1, out, false, &[], &[], &cmds(&["node"]));
+        assert_eq!(r, None);
     }
 
     #[test]

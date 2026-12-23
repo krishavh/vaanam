@@ -132,6 +132,13 @@ fn mac_key(k: &str) -> &str {
     k
 }
 
+fn has_mac_mod(mods: &[String], m: &str) -> bool {
+    if mods.iter().any(|x| x == m) {
+        return true;
+    }
+    m == "Cmd" && mods.iter().any(|x| x == "Super" || x == "Meta")
+}
+
 fn pretty_alt(alt: &str, mac: bool) -> String {
     if !mac {
         return alt.to_string();
@@ -144,7 +151,7 @@ fn pretty_alt(alt: &str, mac: bool) -> String {
     let mods = &tokens[..tokens.len() - 1];
     let mut out = String::new();
     for m in MAC_ORDER {
-        if mods.iter().any(|x| x == m) {
+        if has_mac_mod(mods, m) {
             out.push_str(mac_mod(m));
         }
     }
@@ -177,7 +184,7 @@ pub fn caps(keys: &str, mac: bool) -> Vec<Vec<String>> {
             let mods = &tokens[..tokens.len() - 1];
             let mut row: Vec<String> = Vec::new();
             for m in MAC_ORDER {
-                if mods.iter().any(|x| x == m) {
+                if has_mac_mod(mods, m) {
                     row.push(mac_mod(m).to_string());
                 }
             }
@@ -596,5 +603,21 @@ mod tests {
     fn mac_delete_pretty() {
         assert_eq!(pretty("Delete", true), "\u{2326}");
         assert_eq!(pretty("Delete", false), "Delete");
+    }
+
+    // review-fix: Super and Meta modifiers dropped on macOS in pretty and caps
+    #[test]
+    fn mac_super_meta_keep_cmd_glyph() {
+        assert_eq!(pretty("Super+T", true), "\u{2318}T");
+        assert_eq!(pretty("Meta+T", true), "\u{2318}T");
+        assert_eq!(pretty("Cmd+Super+T", true), "\u{2318}T");
+        assert_eq!(
+            caps("Meta+T", true),
+            vec![vec!["\u{2318}".to_string(), "T".to_string()]]
+        );
+        assert_eq!(
+            caps("Super+Shift+T", true),
+            vec![vec!["\u{21e7}".to_string(), "\u{2318}".to_string(), "T".to_string()]]
+        );
     }
 }

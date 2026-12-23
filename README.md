@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
 ```
 
 It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
-`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.7.0_amd64.deb`.
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.8.0_amd64.deb`.
 
 **Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
@@ -45,7 +45,7 @@ git clone https://github.com/krishavh/vaanam && cd vaanam && ./install-mac.sh
 ```
 
 Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. The skies, windows and
-keys that are new in 0.7.0 are not tested on a Mac yet.
+keys that are new since 0.7.0 are not tested on a Mac yet.
 
 ## What you see
 
@@ -59,7 +59,7 @@ keys that are new in 0.7.0 are not tested on a Mac yet.
 
 ![Twelve of the kolams](site/img/kolams.webp)
 
-*Twelve of them, from four minutes of the default sky.*
+*Twelve hearts of the default sky.*
 
 The sky steps back by itself where text is, so everything stays readable.
 

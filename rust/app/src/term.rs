@@ -201,12 +201,14 @@ unsafe extern "C" fn spawn_cb(
             .map(|e| e.message().to_string())
             .unwrap_or_else(|| "unknown error".to_string());
         eprintln!("vaanam-rs: spawn failed: {}", msg);
-        SPAWN_INFO.with(|m| {
-            if let Some(info) = m.borrow_mut().get_mut(&ctx.key) {
-                info.failed = true;
-            }
-        });
-        let text = format!("[vaanam] spawn failed: {}\r\n", msg);
+        let argv = SPAWN_INFO
+            .with(|m| m.borrow_mut().remove(&ctx.key))
+            .map(|info| info.argv)
+            .unwrap_or_default();
+        let text = format!(
+            "[vaanam] the shell could not start: {}. Command: {}\r\n[vaanam] close this tab with Ctrl+Shift+W\r\n",
+            msg, argv
+        );
         ctx.term.feed(text.as_bytes());
         return;
     }
@@ -405,8 +407,28 @@ fn refresh_badges_now(
     badges.set(list, mark);
 }
 
+/// Cut trailing punctuation from a link. A closing bracket stays when the
+/// link itself contains the matching opening bracket, as in Wikipedia links.
 fn trim_link(s: &str) -> &str {
-    s.trim_end_matches(|c| matches!(c, '.' | ',' | ')' | ';' | ':'))
+    let mut end = s.len();
+    loop {
+        let rest = &s[..end];
+        let c = match rest.chars().next_back() {
+            Some(c) => c,
+            None => break,
+        };
+        let cut = match c {
+            '.' | ',' | ';' | ':' | '\'' | '"' => true,
+            ')' => rest.matches(')').count() > rest.matches('(').count(),
+            ']' => rest.matches(']').count() > rest.matches('[').count(),
+            _ => false,
+        };
+        if !cut {
+            break;
+        }
+        end -= c.len_utf8();
+    }
+    &s[..end]
 }
 
 fn open_uri(term: &vte4::Terminal, uri: &str) {
@@ -445,10 +467,6 @@ pub fn link_at_text(text: &str) -> Vec<String> {
     out
 }
 
-fn trim_link_end(s: &str) -> &str {
-    s.trim_end_matches(|c| matches!(c, '.' | ',' | ')' | ']' | '\'' | '"'))
-}
-
 /// Return the last URL in a block of text, with trailing punctuation cut off.
 pub fn last_link_in(text: &str) -> Option<String> {
     let re = match regex::Regex::new(URL_PATTERN) {
@@ -460,7 +478,7 @@ pub fn last_link_in(text: &str) -> Option<String> {
     };
     let mut last: Option<String> = None;
     for m in re.find_iter(text) {
-        let s = trim_link_end(m.as_str());
+        let s = trim_link(m.as_str());
         if !s.is_empty() {
             last = Some(s.to_string());
         }
@@ -2300,7 +2318,7 @@ impl Term {
 #[cfg(test)]
 mod tests {
     use super::{
-        hex_val, is_modifier_key, percent_decode, shell_argv, trim_link, trim_link_end,
+        hex_val, is_modifier_key, percent_decode, shell_argv, trim_link,
         uri_to_path,
     };
     use crate::decide::{self, Verdict};
@@ -2451,15 +2469,42 @@ mod tests {
     }
 
     #[test]
-    fn trim_link_end_punctuation() {
-        assert_eq!(trim_link_end(""), "");
-        assert_eq!(trim_link_end("...)]'\""), "");
-        assert_eq!(trim_link_end("https://x.test/a]"), "https://x.test/a");
-        assert_eq!(trim_link_end("https://x.test/a'"), "https://x.test/a");
-        assert_eq!(trim_link_end("https://x.test/a\""), "https://x.test/a");
-        assert_eq!(trim_link_end("https://x.test/a)"), "https://x.test/a");
-        assert_eq!(trim_link_end("https://x.test/a,"), "https://x.test/a");
-        assert_eq!(trim_link_end("https://x.test/a."), "https://x.test/a");
+    fn trim_link_table() {
+        let cases: &[(&str, &str)] = &[
+            ("", ""),
+            ("...))):::", ""),
+            ("https://x.test/a.", "https://x.test/a"),
+            ("https://x.test/a,", "https://x.test/a"),
+            ("https://x.test/a;", "https://x.test/a"),
+            ("https://x.test/a:", "https://x.test/a"),
+            ("https://x.test/a)", "https://x.test/a"),
+            ("https://x.test/a]", "https://x.test/a"),
+            ("https://x.test/a'", "https://x.test/a"),
+            ("https://x.test/a\"", "https://x.test/a"),
+            (
+                "https://en.wikipedia.org/wiki/A_(b)",
+                "https://en.wikipedia.org/wiki/A_(b)",
+            ),
+            ("https://x.test/a_(b))", "https://x.test/a_(b)"),
+        ];
+        for (input, want) in cases {
+            assert_eq!(trim_link(input), *want, "input: {:?}", input);
+        }
+    }
+
+    #[test]
+    fn link_at_text_trim_cases() {
+        assert_eq!(super::link_at_text("(https://a.b/c)"), vec!["https://a.b/c"]);
+        assert_eq!(super::link_at_text("https://a.b/c."), vec!["https://a.b/c"]);
+        assert_eq!(
+            super::link_at_text("https://en.wikipedia.org/wiki/A_(b)"),
+            vec!["https://en.wikipedia.org/wiki/A_(b)"]
+        );
+        assert_eq!(super::link_at_text("<https://a.b>"), vec!["https://a.b"]);
+        assert_eq!(
+            super::link_at_text("https://a.b/?x=1,"),
+            vec!["https://a.b/?x=1"]
+        );
     }
 
     #[test]
@@ -2648,7 +2693,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG: link_at_text does not trim trailing ']'"]
     fn link_at_text_trailing_bracket() {
         let got = super::link_at_text("[https://example.com/x]");
         assert_eq!(got, vec!["https://example.com/x"]);
@@ -2684,7 +2728,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "BUG: last_link_in does not trim trailing ';' or ':'"]
     fn last_link_in_trailing_colon() {
         assert_eq!(
             super::last_link_in("see https://x.test/a:").as_deref(),

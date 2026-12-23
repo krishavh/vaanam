@@ -26,21 +26,23 @@
   function create(o) {
     var out = o.out, inp = o.input, ghost = o.ghost, tip = o.tip, repair = '', armed = '', busy = 0, own = false, step = 0, inView = false, run = 0;
     function rest() { var v = inp.value; if (!v) return repair; var k = KNOWN.find(function (c) { return c !== v && c.indexOf(v) === 0; }); return k ? k.slice(v.length) : ''; }
+    var before = '';
     function look() {
+      if (inp.value !== before) { before = inp.value; if (o.typed) o.typed(); }      // every key turns the wheel a little, like in the app
       var v = inp.value, r = rest(), say = !r && SAY.find(function (s) { return s[0].test(v); });
       ghost.firstChild.textContent = v; ghost.lastChild.textContent = r;
-      tip.textContent = armed && armed === v ? 'This deletes files. Press Enter again if you mean it.' : r ? (v ? 'Tab takes the grey text' : 'Tab takes the repaired command') : say ? 'Enter turns your words into a command' : '';
+      tip.textContent = armed && armed === v ? 'Stop: this deletes your home folder. Press Enter again if you mean it.' : r ? (v ? 'Tab takes the grey text' : 'Tab takes the repaired command') : say ? 'Ctrl+Enter turns your words into a command' : '';
     }
     function print(cls, text) { if (!text) return; var p = document.createElement('div'); p.className = cls; p.textContent = text; out.append(p); while (out.children.length > 40) out.firstChild.remove(); out.scrollTop = 1e6; }
     function enter() {
       var v = inp.value.trim(); if (!v) return;
       var say = SAY.find(function (s) { return s[0].test(v); });
       if (say && !(v in ANSWER)) { inp.value = say[1]; armed = ''; look(); tip.textContent = 'Read it. Enter runs it.'; return; }
-      if (/^(sudo\s+)?rm\b/.test(v) && armed !== v) { armed = v; look(); return; }
+      if (/^(sudo\s+)?rm\s+-\w*\s+(~|\/|\*)\/?$/.test(v) && armed !== v) { armed = v; look(); return; }
       print('cmd', v); inp.value = ''; repair = '';
       if (/^(sudo\s+)?rm\b/.test(v)) print('', 'Not here. This is only a page.');
       else if (v === 'clear') out.replaceChildren();
-      else if (v === 'help') print('', 'Try: gti status, what is using port 8080, rm -rf src, spin, kolam, sky neithal');
+      else if (v === 'help') print('', 'Try: gti status, what is using port 8080, rm -rf ~, spin, kolam, sky neithal');
       else if (v === 'spin') { o.spin(); print('', 'Round and round.'); }
       else if (v === 'kolam') { o.kolam(); print('', 'A new one begins.'); }
       else if (/^sky\s+\w+/.test(v)) print('', o.sky(v.split(/\s+/)[1].toLowerCase()) ? 'The whole page is under it now. Type kolam to come back.' : 'No sky with this name. Try: sky neithal');
@@ -62,7 +64,7 @@
     function take() { if (!own) { own = true; run++; inp.value = ''; repair = ''; look(); } }
     inp.addEventListener('focus', take);
     /* It plays by itself until you touch it. */
-    var SHOW = [['gti status', 1], ['what is using port 8080', 0, 1], ['cargo b', 2], ['rm -rf src', 3], ['git l', 2]];
+    var SHOW = [['gti status', 1], ['what is using port 8080', 0, 1], ['cargo b', 2], ['rm -rf ~', 3], ['git l', 2]];
     function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
     function type(s, my, then) {
       var i = 0; return (function next() { if (my !== run) return Promise.reject(0); inp.value = s.slice(0, ++i); look(); return i < s.length ? wait(45 + Math.random() * 70).then(next) : wait(then || 700); })();

@@ -28,12 +28,13 @@
   ].map(function (t) { return { name: t[0], label: t[1], accent: t[2], c1: t[3], c2: t[4], c3: t[5], bg: t[6] }; });
 
   var HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' +
-    'uniform float u_time; uniform vec2 u_res; uniform float u_energy; uniform float u_spin; uniform vec3 u_c1; uniform vec3 u_c2; uniform vec3 u_c3; uniform vec3 u_bg;\n' +
+    'uniform float u_time; uniform vec2 u_res; uniform float u_energy; uniform float u_spin; uniform uvec4 u_own[6]; uniform vec4 u_ownk; uniform vec3 u_c1; uniform vec3 u_c2; uniform vec3 u_c3; uniform vec3 u_bg;\n' +
     'uniform vec2 u_cursor; uniform float u_seed; uniform float u_daytime; uniform float u_moonage; uniform vec4 u_fireball;\n' +
     'uniform sampler2D u_mask; uniform vec2 u_mask_size; uniform float u_side;\nout vec4 fragColor;\n';
   var VERT = '#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}';
   var JOIN = '#version 300 es\nprecision highp float;\nuniform sampler2D a; uniform sampler2D b; uniform vec2 r; out vec4 o;\n' +
     'void main(){vec2 u=gl_FragCoord.xy/r;o=vec4(texture(a,u).rgb,texture(b,u).r);}';
+  var OWN = ['own[0]', 'ownk'];                      // a kolam that you made
   var W = ['at', 'rot', 'turn', 'show', 'clock', 'dive', 'mouse'];          // only the wheel has these
   var U = ['time', 'res', 'energy', 'c1', 'c2', 'c3', 'bg', 'cursor', 'seed', 'daytime', 'moonage', 'fireball', 'mask', 'mask_size', 'side'];
   var FLIGHT = 1.2, FIRE_END = 14;
@@ -56,7 +57,7 @@
     var now = null, cur = null, time = 40, last = 0, drawn = 0, slow = 0, frames = 0;
     var seed = Math.random() * 10, cursor = [.2, .8];
     var fire = { age: -1, s: 1, z: 0, hit: false };
-    var size = { w: 0, h: 0 }, wheel = null, rate = 14, snap = opts.snap || null, snapRun = null;
+    var size = { w: 0, h: 0 }, wheel = null, rate = 14, own = null, snap = opts.snap || null, snapRun = null;
 
     function setup() {
       par = gl.getExtension('KHR_parallel_shader_compile');
@@ -102,7 +103,7 @@
       // the wheel = the designs of kolam.frag + the camera of wheel.frag
       var src = name === 'wheel' ? Promise.all([text('kolam'), text('wheel')]).then(function (a) { return a[0].split('void main()')[0] + a[1]; }) : text(name);
       var job = src.then(function (s) { return ready(link(HEAD + s)); }).then(function (p) {
-        var at = {}; U.concat(name === 'wheel' ? W : []).forEach(function (u) { at[u] = gl.getUniformLocation(p, 'u_' + u); });
+        var at = {}; U.concat(name === 'wheel' ? W.concat(OWN) : name === 'kolam' ? OWN : []).forEach(function (u) { at[u] = gl.getUniformLocation(p, 'u_' + u); });
         // one invisible pixel now: some drivers finish their work only at the first drawing, and then the page would stop for a moment
         if (cur) {
           var t = texture(gl.NEAREST), f = gl.createFramebuffer(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
@@ -183,6 +184,7 @@
       gl.uniform2f(a.cursor, cursor[0], cursor[1]); gl.uniform1f(a.seed, seed); gl.uniform1f(a.side, 0);
       gl.uniform1f(a.daytime, dayNow()); gl.uniform1f(a.moonage, moonNow());
       gl.uniform4f(a.fireball, fire.age, fire.s, fire.z, FLIGHT);
+      if (a.ownk) { gl.uniform4fv(a.ownk, own ? own.k : [0, 0, 0, 1]); gl.uniform4uiv(a['own[0]'], own ? own.bits : new Uint32Array(24)); }
       if (t.name === 'wheel' && wheel) {
         gl.uniform4fv(a.at, wheel.at); gl.uniformMatrix3fv(a.rot, false, wheel.rot); gl.uniform4fv(a.turn, wheel.turn);
         gl.uniform4fv(a.show, wheel.show); gl.uniform4fv(a.clock, wheel.clock); gl.uniform4fv(a.dive, wheel.dive); gl.uniform2fv(a.mouse, cursor);
@@ -259,6 +261,7 @@
       },
       pointer: function (x, y) { cursor = [x, 1 - y]; },
       wheel: function (w) { wheel = w; if (paused) draw(); },
+      own: function (o, every) { own = o && { bits: o.bits, k: o.k.concat(every || 1) }; },
       rate: function (ms) { if (ms !== rate) { rate = ms; slow = frames = 0; } },
       setPaused: function (p) { paused = !!p; poke(); }
     };

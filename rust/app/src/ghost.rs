@@ -152,7 +152,7 @@ fn cut_suffix(suffix: &str, room: usize) -> Option<String> {
     if room < 2 {
         return None;
     }
-    let units: usize = suffix.chars().map(|c| c.len_utf16()).sum();
+    let units: usize = suffix.chars().count();
     if units <= room {
         return Some(suffix.to_string());
     }
@@ -1494,12 +1494,23 @@ mod tests {
         assert_eq!(cut_suffix("abcd", 3).as_deref(), Some("ab\u{2026}"));
         assert_eq!(cut_suffix("\u{65E5}\u{672C}\u{8A9E}", 3).as_deref(), Some("\u{65E5}\u{672C}\u{8A9E}"));
         assert_eq!(cut_suffix("\u{65E5}\u{672C}\u{8A9E}", 2).as_deref(), Some("\u{65E5}\u{2026}"));
-        assert_eq!(cut_suffix("\u{1F642}\u{1F642}", 2).as_deref(), Some("\u{1F642}\u{2026}"));
+        assert_eq!(cut_suffix("\u{1F642}\u{1F642}", 2).as_deref(), Some("\u{1F642}\u{1F642}"));
         assert_eq!(cut_suffix("e\u{0301}x", 2).as_deref(), Some("e\u{2026}"));
         assert_eq!(cut_suffix("e\u{0301}x", 3).as_deref(), Some("e\u{0301}x"));
         assert_eq!(cut_suffix("abc", usize::MAX).as_deref(), Some("abc"));
         assert_eq!(cut_suffix("a\u{2026}", 2).as_deref(), Some("a\u{2026}"));
         assert_eq!(cut_suffix("abc", 2).as_deref(), Some("a\u{2026}"));
+    }
+
+    // review-fix: cut_suffix counts UTF-16 units but cuts by chars
+    #[test]
+    fn cut_suffix_room_is_chars() {
+        let out = cut_suffix("\u{1F642}\u{1F642}", 2).expect("fits");
+        assert_eq!(out.chars().count(), 2);
+        assert_eq!(out, "\u{1F642}\u{1F642}");
+        let out = cut_suffix("\u{1F642}\u{1F642}\u{1F642}", 2).expect("cut");
+        assert_eq!(out.chars().count(), 2);
+        assert!(out.ends_with(ELLIPSIS));
     }
 
     #[test]

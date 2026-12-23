@@ -194,6 +194,7 @@ pub struct ModelRouter {
     inner: Arc<Mutex<Inner>>,
     idle: Arc<(Mutex<IdleState>, Condvar)>,
     watcher: Mutex<Option<thread::JoinHandle<()>>>,
+    ask_lock: Mutex<()>,
 }
 
 fn lock_inner(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
@@ -460,6 +461,7 @@ impl ModelRouter {
             inner: Arc::clone(&inner),
             idle: Arc::clone(&idle),
             watcher: Mutex::new(None),
+            ask_lock: Mutex::new(()),
         };
         let inner_w = Arc::clone(&inner);
         let idle_w = Arc::clone(&idle);
@@ -494,6 +496,12 @@ impl ModelRouter {
         if cleaned.trim().is_empty() {
             return None;
         }
+        // One ask at a time: the helper has one stdin/stdout pair, so a second ask
+        // would read the first answer. A mutex is simpler than refusing.
+        let _ask_guard = match self.ask_lock.lock() {
+            Ok(g) => g,
+            Err(p) => p.into_inner(),
+        };
         {
             let (lock, cv) = &*self.idle;
             let mut st = lock_idle(lock);
@@ -523,8 +531,10 @@ impl ModelRouter {
             kill_child(&mut inner, Duration::ZERO);
             return None;
         }
+        let rx = inner.rx.take();
+        drop(inner);
         let deadline = Instant::now() + timeout;
-        let line = match inner.rx.as_ref() {
+        let line = match rx.as_ref() {
             Some(rx) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 match rx.recv_timeout(remaining) {
@@ -534,6 +544,15 @@ impl ModelRouter {
             }
             None => None,
         };
+        let mut inner = lock_inner(&self.inner);
+        if inner.closed {
+            return None;
+        }
+        if let Some(rx) = rx {
+            if inner.child.is_some() {
+                inner.rx = Some(rx);
+            }
+        }
         let line = match line {
             Some(l) => l,
             None => {
@@ -639,6 +658,15 @@ pub fn shared(mode: &str, idle_minutes: f64) -> Option<&'static ModelRouter> {
         Some(&*router)
     });
     *slot
+}
+
+/// Close the shared router if one was made. Safe to call more than once.
+pub fn shutdown() {
+    if let Some(slot) = SHARED.get() {
+        if let Some(router) = *slot {
+            router.close();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1116,5 +1144,55 @@ done\n";
         assert!(line.contains("answers=3"), "{}", line);
         assert!(line.contains("starts=1"), "{}", line);
         router.close();
+    }
+
+    #[test]
+    fn stats_line_does_not_wait_for_ask() {
+        let dir = temp_dir("statsduringask");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+exec sleep 30\n";
+        let bin = write_script(&dir, "slow-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = Arc::new(ModelRouter::new(bin, model, 600.0));
+        let r2 = Arc::clone(&router);
+        let handle = std::thread::spawn(move || r2.ask("hello", Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(100));
+        let start = Instant::now();
+        let line = router.stats_line();
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "stats_line took {:?}",
+            elapsed
+        );
+        assert!(line.contains("asks=1"), "{}", line);
+        router.close();
+        let ans = handle.join().unwrap_or(None);
+        assert!(ans.is_none());
+    }
+
+    #[test]
+    fn close_ends_waiting_ask() {
+        let dir = temp_dir("closewait");
+        let script = "#!/bin/sh\n\
+printf '{\"ready\":true}\\n'\n\
+exec sleep 30\n";
+        let bin = write_script(&dir, "slow-router", script);
+        let model = dir.join("model");
+        let _ = fs::create_dir_all(&model);
+        let router = Arc::new(ModelRouter::new(bin, model, 600.0));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let r2 = Arc::clone(&router);
+        let handle = std::thread::spawn(move || {
+            let ans = r2.ask("hello", Duration::from_secs(10));
+            let _ = tx.send(ans.is_none());
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        router.close();
+        let got = rx.recv_timeout(Duration::from_secs(2));
+        assert_eq!(got, Ok(true));
+        let _ = handle.join();
     }
 }

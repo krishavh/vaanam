@@ -945,9 +945,25 @@ pub(crate) fn run_script_step(
                     if let Some(c) = ex.pop.current() {
                         println!("POP take={}", c.text);
                     }
-                    ex.pop.hide();
+                    crate::extras::complete_key(
+                        state,
+                        gtk4::gdk::Key::Return,
+                        false,
+                        false,
+                        false,
+                        false,
+                    );
                 }
-                "Esc" => ex.pop.hide(),
+                "Esc" => {
+                    crate::extras::complete_key(
+                        state,
+                        gtk4::gdk::Key::Escape,
+                        false,
+                        false,
+                        false,
+                        false,
+                    );
+                }
                 _ => println!("SCRIPT bad step {}", step),
             }
         }
@@ -1026,6 +1042,40 @@ pub(crate) fn schedule_script(
         schedule_script(steps.clone(), idx.clone(), state.clone(), next_delay);
         glib::ControlFlow::Break
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    fn contains_in_rs(dir: &Path, needle: &str) -> bool {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    if contains_in_rs(&p, needle) {
+                        return true;
+                    }
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+                    if let Ok(text) = std::fs::read_to_string(&p) {
+                        if text.contains(needle) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn help_names_pop_key_down() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        assert!(
+            contains_in_rs(&src, "pop:key:Down"),
+            "script help text must name pop:key:Down"
+        );
+    }
 }
 
 pub(crate) fn run_script(

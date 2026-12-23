@@ -48,6 +48,7 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.restore_lines != new.restore_lines { out.push("restore_lines"); }
     if old.coach != new.coach { out.push("coach"); }
     if old.kolam_day != new.kolam_day { out.push("kolam_day"); }
+    if old.my_kolam != new.my_kolam { out.push("my_kolam"); }
     if old.sky_moments != new.sky_moments { out.push("sky_moments"); }
     if old.day_stars != new.day_stars { out.push("day_stars"); }
     if old.next_step != new.next_step { out.push("next_step"); }
@@ -66,6 +67,7 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.sticky != new.sticky { out.push("sticky"); }
     if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
     if old.expected_time != new.expected_time { out.push("expected_time"); }
+    if old.kolam_turn != new.kolam_turn { out.push("kolam_turn"); }
     out
 }
 
@@ -137,7 +139,7 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
     if changed.contains(&"confirm_close") {
         state.borrow_mut().confirm_close = new_rc.confirm_close;
     }
-    if changed.contains(&"kolam_day") {
+    if changed.contains(&"kolam_day") || changed.contains(&"my_kolam") {
         crate::kolamglue::refresh(state);
     }
     if changed.contains(&"sky_stars") {
@@ -152,15 +154,16 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         if changed.contains(&"dim") { sky.set_dim(new_rc.dim); }
         if changed.contains(&"reactive") { sky.set_reactive(new_rc.reactive); }
         if changed.contains(&"cursor_trail") { sky.set_trail(new_rc.cursor_trail); }
+        if changed.contains(&"kolam_turn") { sky.set_turn(new_rc.kolam_turn as f32); }
     }
     let live = [
         "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
         "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
         "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
-        "mac_text_keys", "kolam_day", "sky_moments", "day_stars", "next_step", "fix_it",
+        "mac_text_keys", "kolam_day", "my_kolam", "sky_moments", "day_stars", "next_step", "fix_it",
         "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
         "reading_light", "meteor_every", "meteor_shake", "sticky",
-        "cursor_trail", "expected_time",
+        "cursor_trail", "expected_time", "kolam_turn",
     ];
     let restart: Vec<&str> = changed
         .iter()
@@ -176,5 +179,20 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
             &format!("CONFIG RELOADED \u{00b7} RESTART FOR: {}", keys),
             2500,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config;
+
+    #[test]
+    fn diff_reports_my_kolam() {
+        let a = config::Config::default();
+        let mut b = config::Config::default();
+        b.my_kolam = "d3:1a90438c4".to_string();
+        let d = config_diff(&a, &b);
+        assert!(d.contains(&"my_kolam"));
     }
 }

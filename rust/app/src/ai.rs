@@ -1358,6 +1358,39 @@ mod tests {
         assert_eq!(buf2, "short\n");
     }
 
+    // review-fix: resolve_model runs in worker thread, not caller
+    #[test]
+    fn explain_returns_before_model_lookup() {
+        let dir = temp_dir("slowmodel-explain");
+        let script = write_script(
+            &dir,
+            "fake.sh",
+            "#!/bin/sh\ncfg=$(cat)\ncase \"$cfg\" in\n  *\"/models\"*) sleep 2; printf '{\"data\":[{\"id\":\"m1\"}]}' ;;\n  *) printf 'data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\\n'; printf 'data: [DONE]\\n' ;;\nesac\n",
+        );
+        let mut s = settings("http://127.0.0.1:9/v1");
+        s.model = String::new();
+        let client = AiClient::with_program(s, &script);
+        let (tx, rx) = mpsc::channel::<Result<String, String>>();
+        let start = std::time::Instant::now();
+        let _req = client.explain(
+            "boom",
+            &ctx(),
+            Box::new(|_piece| {}),
+            Box::new(move |res| {
+                let _ = tx.send(res);
+            }),
+        );
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(200),
+            "explain blocked for {:?}",
+            elapsed
+        );
+        let done = rx.recv_timeout(Duration::from_secs(6)).expect("done");
+        assert_eq!(done, Ok("ok".to_string()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn explain_messages_structure_and_truncation() {
         let mut c = ctx();

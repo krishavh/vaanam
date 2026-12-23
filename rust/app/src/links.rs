@@ -206,7 +206,10 @@ pub fn find(line: &str) -> Vec<Link> {
     let mut i = 0;
     let bytes = line.as_bytes();
     while i < bytes.len() {
-        let ch = line[i..].chars().next().unwrap();
+        let ch = match line[i..].chars().next() {
+            Some(c) => c,
+            None => break,
+        };
         if !is_path_char(ch) {
             i += ch.len_utf8();
             continue;
@@ -214,7 +217,10 @@ pub fn find(line: &str) -> Vec<Link> {
         let start = i;
         let mut j = i;
         while j < bytes.len() {
-            let c = line[j..].chars().next().unwrap();
+            let c = match line[j..].chars().next() {
+                Some(c) => c,
+                None => break,
+            };
             if is_path_char(c) {
                 j += c.len_utf8();
             } else {
@@ -222,9 +228,15 @@ pub fn find(line: &str) -> Vec<Link> {
             }
         }
         let mut end = j;
-        // Trim trailing dots (sentence punctuation).
-        while end > start && line[start..end].ends_with('.') {
-            end -= 1;
+        // Keep a final "." or ".." path part; only sentence dots are cut.
+        let last_part = match line[start..end].rfind('/') {
+            Some(i) => &line[start + i + 1..end],
+            None => &line[start..end],
+        };
+        if last_part != "." && last_part != ".." {
+            while end > start && line[start..end].ends_with('.') {
+                end -= 1;
+            }
         }
         if end > start {
             let path = &line[start..end];
@@ -651,6 +663,42 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].target, "foo.rs");
         assert_eq!(&"see foo.rs."[links[0].start..links[0].end], "foo.rs");
+    }
+
+    #[test]
+    fn test_path_dotdot_kept() {
+        let links = find("cd src/..");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "src/..");
+        assert_eq!(&"cd src/.."[links[0].start..links[0].end], "src/..");
+    }
+
+    #[test]
+    fn test_parent_dotdot_kept() {
+        let links = find("../..");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "../..");
+    }
+
+    #[test]
+    fn test_path_dot_kept() {
+        let links = find("cd src/.");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "src/.");
+    }
+
+    #[test]
+    fn test_trailing_dots_trimmed() {
+        let links = find("foo.rs...");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "foo.rs");
+    }
+
+    #[test]
+    fn test_sentence_dot_trimmed() {
+        let links = find("see foo.rs.");
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].target, "foo.rs");
     }
 
     #[test]

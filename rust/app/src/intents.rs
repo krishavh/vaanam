@@ -216,33 +216,60 @@ fn char_len(s: &str) -> usize {
 }
 
 fn matching_chars(a: &[char], b: &[char]) -> usize {
-    let (mut best_len, mut best_i, mut best_j) = (0usize, 0usize, 0usize);
-    let mut prev = vec![0usize; b.len() + 1];
-    for i in 0..a.len() {
-        let mut cur = vec![0usize; b.len() + 1];
-        for j in 0..b.len() {
-            if a[i] == b[j] {
-                cur[j + 1] = prev[j] + 1;
-                if cur[j + 1] > best_len {
-                    best_len = cur[j + 1];
-                    best_i = i + 1 - best_len;
-                    best_j = j + 1 - best_len;
+    // Iterative: find the longest common substring, then repeat on the
+    // remaining left and right parts with an explicit work stack. This keeps
+    // the recursion depth at O(1) and the memory bounded for long inputs.
+    let mut stack: Vec<(usize, usize, usize, usize)> = vec![(0, a.len(), 0, b.len())];
+    let mut total = 0usize;
+    while let Some((a0, a1, b0, b1)) = stack.pop() {
+        if a0 >= a1 || b0 >= b1 {
+            continue;
+        }
+        let alen = a1 - a0;
+        let blen = b1 - b0;
+        let mut prev = vec![0usize; blen + 1];
+        let mut cur = vec![0usize; blen + 1];
+        let (mut best_len, mut best_i, mut best_j) = (0usize, 0usize, 0usize);
+        for i in 0..alen {
+            cur[0] = 0;
+            for j in 0..blen {
+                if a[a0 + i] == b[b0 + j] {
+                    let v = prev[j] + 1;
+                    cur[j + 1] = v;
+                    if v > best_len {
+                        best_len = v;
+                        best_i = i + 1 - v;
+                        best_j = j + 1 - v;
+                    }
+                } else {
+                    cur[j + 1] = 0;
                 }
             }
+            std::mem::swap(&mut prev, &mut cur);
         }
-        prev = cur;
+        if best_len == 0 {
+            continue;
+        }
+        total += best_len;
+        let li = a0 + best_i;
+        let lj = b0 + best_j;
+        if li > a0 && lj > b0 {
+            stack.push((a0, li, b0, lj));
+        }
+        let ri = li + best_len;
+        let rj = lj + best_len;
+        if ri < a1 && rj < b1 {
+            stack.push((ri, a1, rj, b1));
+        }
     }
-    if best_len == 0 {
-        return 0;
-    }
-    let left = matching_chars(&a[..best_i], &b[..best_j]);
-    let right = matching_chars(&a[best_i + best_len..], &b[best_j + best_len..]);
-    best_len + left + right
+    total
 }
 
+const RATIO_MAX_CHARS: usize = 200;
+
 fn ratio(a: &str, b: &str) -> f64 {
-    let ac: Vec<char> = a.chars().collect();
-    let bc: Vec<char> = b.chars().collect();
+    let ac: Vec<char> = a.chars().take(RATIO_MAX_CHARS).collect();
+    let bc: Vec<char> = b.chars().take(RATIO_MAX_CHARS).collect();
     let total = ac.len() + bc.len();
     if total == 0 {
         return 1.0;
@@ -1679,5 +1706,21 @@ mod tests {
         assert!((ratio("abc", "") - 0.0).abs() < 1e-9);
         assert!((ratio("a", "a") - 1.0).abs() < 1e-9);
         assert!((ratio("a", "b") - 0.0).abs() < 1e-9);
+    }
+
+    // review-fix: matching_chars recurses per matched char and overflows stack
+    #[test]
+    fn ratio_long_inputs_do_not_overflow() {
+        let a = "aX".repeat(4000);
+        let b = "aY".repeat(4000);
+        let r = ratio(&a, &b);
+        assert!(r > 0.0 && r < 1.0);
+        let same = "a".repeat(20000);
+        assert!((ratio(&same, &same) - 1.0).abs() < 1e-9);
+        let start = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = ratio(&same, &same);
+        }
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
     }
 }

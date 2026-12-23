@@ -295,6 +295,11 @@ fn toml_string_value(line: &str) -> Option<(&str, String)> {
     }
     let eq = t.find('=')?;
     let key = t[..eq].trim();
+    let key = key
+        .strip_prefix('"')
+        .and_then(|k| k.strip_suffix('"'))
+        .or_else(|| key.strip_prefix('\'').and_then(|k| k.strip_suffix('\'')))
+        .unwrap_or(key);
     let val = t[eq + 1..].trim();
     let s = parse_quoted(val)?;
     Some((key, s))
@@ -532,6 +537,16 @@ fn git_info(texts: &[(&str, &str)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // review-fix: quoted TOML keys are never matched, name lost
+    #[test]
+    fn quoted_toml_key() {
+        let p = scan(
+            &["Cargo.toml"],
+            &[("Cargo.toml", "[package]\n\"name\" = \"x\"\n")],
+        );
+        assert_eq!(p.name.as_deref(), Some("x"));
+    }
 
     #[test]
     fn rust_project() {

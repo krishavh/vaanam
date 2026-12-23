@@ -45,6 +45,7 @@ pub struct Config {
     pub coach: bool,
     pub voice: crate::voice::VoiceConfig,
     pub kolam_day: bool,
+    pub my_kolam: String,
     pub sky_moments: bool,
     pub day_stars: bool,
     pub next_step: bool,
@@ -63,6 +64,7 @@ pub struct Config {
     pub sticky: bool,
     pub cursor_trail: bool,
     pub expected_time: bool,
+    pub kolam_turn: f64,
 }
 
 #[derive(Clone)]
@@ -138,6 +140,7 @@ impl Default for Config {
             coach: true,
             voice: crate::voice::VoiceConfig::defaults(crate::os::is_mac()),
             kolam_day: true,
+            my_kolam: String::new(),
             sky_moments: true,
             day_stars: true,
             next_step: true,
@@ -156,6 +159,7 @@ impl Default for Config {
             sticky: true,
             cursor_trail: true,
             expected_time: true,
+            kolam_turn: 1.0,
         }
     }
 }
@@ -382,6 +386,14 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "kolam_day") {
         cfg.kolam_day = v;
     }
+    if let Some(v) = get_str(m, "my_kolam") {
+        let t = v.trim();
+        cfg.my_kolam = if t.chars().count() > 200 {
+            String::new()
+        } else {
+            t.to_string()
+        };
+    }
     if let Some(v) = get_bool(m, "sky_moments") {
         cfg.sky_moments = v;
     }
@@ -441,6 +453,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "expected_time") {
         cfg.expected_time = v;
+    }
+    if let Some(v) = get_f64(m, "kolam_turn") {
+        cfg.kolam_turn = v.max(0.0).min(5.0);
     }
 }
 
@@ -849,6 +864,24 @@ mod tests {
     }
 
     #[test]
+    fn my_kolam_parse_and_trim() {
+        let d = tmp_dir("mykolam");
+        let c = load_from(&d);
+        assert_eq!(c.my_kolam, "");
+        let _ = fs::write(d.join("config.json"), r#"{"my_kolam":"  d3:1a90438c4  "}"#);
+        let c = load_from(&d);
+        assert_eq!(c.my_kolam, "d3:1a90438c4");
+        let long = "a".repeat(201);
+        let _ = fs::write(
+            d.join("config.json"),
+            serde_json::json!({"my_kolam": long}).to_string(),
+        );
+        let c = load_from(&d);
+        assert_eq!(c.my_kolam, "");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn flow_keys_default_and_parse() {
         let d = tmp_dir("flowkeys");
         let c = load_from(&d);
@@ -945,6 +978,21 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
+    // review-fix: save_theme wipes a config file it cannot parse
+    #[test]
+    fn save_theme_keeps_file_with_trailing_comma() {
+        let d = tmp_dir("savetrail");
+        let original = r#"{"theme":"sky","fps":60,"ai":{"api_key":"secret"},}"#;
+        let _ = fs::write(d.join("config.json"), original);
+        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("VAANAM_CONFIG_DIR", &d);
+        save_theme("nebula");
+        let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
+        assert_eq!(text, original);
+        std::env::remove_var("VAANAM_CONFIG_DIR");
+        let _ = fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn meteor_defaults_and_parse() {
         let d = tmp_dir("meteor");
@@ -975,6 +1023,23 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"prompt":123}"#);
         let c = load_from(&d);
         assert_eq!(c.prompt, "own");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn kolam_turn_default_and_clamp() {
+        let d = tmp_dir("kolamturn");
+        let c = load_from(&d);
+        assert!((c.kolam_turn - 1.0).abs() < 1e-6);
+        let _ = fs::write(d.join("config.json"), r#"{"kolam_turn":-1}"#);
+        let c = load_from(&d);
+        assert_eq!(c.kolam_turn, 0.0);
+        let _ = fs::write(d.join("config.json"), r#"{"kolam_turn":9}"#);
+        let c = load_from(&d);
+        assert_eq!(c.kolam_turn, 5.0);
+        let _ = fs::write(d.join("config.json"), r#"{"kolam_turn":2.5}"#);
+        let c = load_from(&d);
+        assert!((c.kolam_turn - 2.5).abs() < 1e-6);
         let _ = fs::remove_dir_all(&d);
     }
 

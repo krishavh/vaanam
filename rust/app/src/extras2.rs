@@ -167,35 +167,6 @@ pub fn snippet_entries() -> Vec<omni::Entry> {
     out
 }
 
-fn first_blank_index(text: &str) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'{' {
-            if i > 0 && bytes[i - 1] == b'$' {
-                i += 1;
-                continue;
-            }
-            if i + 1 < bytes.len() && bytes[i + 1] == b'{' {
-                i += 2;
-                continue;
-            }
-            let mut j = i + 1;
-            if j < bytes.len() && (bytes[j].is_ascii_alphabetic() || bytes[j] == b'_') {
-                j += 1;
-                while j < bytes.len() && (bytes[j].is_ascii_alphanumeric() || bytes[j] == b'_') {
-                    j += 1;
-                }
-                if j < bytes.len() && (bytes[j] == b'}' || bytes[j] == b':') {
-                    return Some(i);
-                }
-            }
-        }
-        i += 1;
-    }
-    None
-}
-
 pub fn take_snippet(state: &Rc<RefCell<State>>, text: &str) {
     let term = match active_term(state) {
         Some(t) => t,
@@ -207,22 +178,11 @@ pub fn take_snippet(state: &Rc<RefCell<State>>, text: &str) {
         crate::focus_focus_terminal(state);
         return;
     }
-    if let Some(idx) = first_blank_index(text) {
-        let prefix = &text[..idx];
-        let rest = &text[idx..];
-        let simple = !rest.contains('\n') && rest.chars().count() <= 200;
-        if simple {
-            term.set_prompt_text(prefix);
-            term.ghost().set_offer(Some(crate::ghost::Offer {
-                command: rest.to_string(),
-                hint: "\u{21e5} fill".to_string(),
-                fix: false,
-            }));
-        } else {
-            term.set_prompt_text(text);
-        }
-    } else {
-        term.set_prompt_text(text);
+    let (clean, names) = snippets::open_line(text);
+    term.set_prompt_text(&clean);
+    if !names.is_empty() {
+        let msg = format!("FILL IN: {}", names.join(", "));
+        toast(state, &msg, 3000);
     }
     crate::focus_focus_terminal(state);
 }
@@ -235,11 +195,16 @@ pub fn save_snippet(state: &Rc<RefCell<State>>) {
             return;
         }
     };
-    let line = match term.log().last() {
-        Some(r) => r.line.clone(),
-        None => {
-            toast(state, "NO COMMAND TO SAVE", 2500);
-            return;
+    let prompt = term.ghost().typed().unwrap_or_default();
+    let line = if !prompt.trim().is_empty() {
+        prompt
+    } else {
+        match term.log().last() {
+            Some(r) => r.line.clone(),
+            None => {
+                toast(state, "NO COMMAND TO SAVE", 2500);
+                return;
+            }
         }
     };
     if crate::history::is_secret_line(&line) {
@@ -275,9 +240,7 @@ pub fn open_lens(state: &Rc<RefCell<State>>) {
         }
     };
     let selection = term
-        .widget()
-        .text_selected(vte4::Format::Text)
-        .map(|s| s.to_string())
+        .selection_text()
         .filter(|s| !s.trim().is_empty());
     let output = match selection {
         Some(s) => s,
@@ -310,20 +273,6 @@ pub fn open_lens(state: &Rc<RefCell<State>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn first_blank_finds_simple() {
-        assert_eq!(first_blank_index("echo {name}"), Some(5));
-        assert_eq!(first_blank_index("echo {name:def}"), Some(5));
-        assert_eq!(first_blank_index("echo {{x}}"), None);
-        assert_eq!(first_blank_index("echo ${HOME}"), None);
-        assert_eq!(first_blank_index("echo {1..5}"), None);
-    }
-
-    #[test]
-    fn first_blank_skips_double_brace() {
-        assert_eq!(first_blank_index("{{a}} {b}"), Some(6));
-    }
 
     #[test]
     fn project_tasks_empty_cwd() {

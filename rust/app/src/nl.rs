@@ -3,8 +3,11 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::io::Read;
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
 use std::sync::OnceLock;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -460,6 +463,65 @@ fn pattern_cmd(pat: &Pattern, mac: bool) -> Option<&str> {
     }
 }
 
+const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
+
+fn run_command(argv: &[&str], timeout: f64) -> (i32, String) {
+    if argv.is_empty() {
+        return (1, String::new());
+    }
+    let mut cmd = Command::new(argv[0]);
+    for a in &argv[1..] {
+        cmd.arg(a);
+    }
+    cmd.env("LC_ALL", "C");
+    cmd.stdin(Stdio::null());
+    cmd.stderr(Stdio::null());
+    cmd.stdout(Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => return (1, String::new()),
+    };
+    let stdout = child.stdout.take();
+    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    if let Some(mut out) = stdout {
+        // The reader may block if a grandchild keeps the pipe open, so never join it.
+        let _ = thread::Builder::new()
+            .name("nl-run-reader".to_string())
+            .spawn(move || {
+                let mut buf = Vec::new();
+                let mut limited = (&mut out).take(MAX_OUTPUT);
+                let _ = limited.read_to_end(&mut buf);
+                let _ = tx.send(buf);
+            });
+    } else {
+        let _ = tx.send(Vec::new());
+    }
+    let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return (1, String::new());
+                }
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(_) => return (1, String::new()),
+        }
+    };
+    let left = deadline.saturating_duration_since(Instant::now());
+    let wait = left + Duration::from_millis(200);
+    let bytes = match rx.recv_timeout(wait) {
+        Ok(b) => b,
+        Err(_) => Vec::new(),
+    };
+    let code = status.code().unwrap_or(1);
+    let stdout = String::from_utf8_lossy(&bytes).to_string();
+    (code, stdout)
+}
+
 // ------------------------------------------------------------------ shortcut_request
 
 fn shortcut_topic_regexes() -> &'static [Regex] {
@@ -561,46 +623,7 @@ impl Router {
             }
             None
         });
-        let run: RunFn = Box::new(|argv: &[&str], timeout: f64| {
-            if argv.is_empty() {
-                return (1, String::new());
-            }
-            let mut cmd = Command::new(argv[0]);
-            for a in &argv[1..] {
-                cmd.arg(a);
-            }
-            cmd.env("LC_ALL", "C");
-            cmd.stdin(Stdio::null());
-            cmd.stderr(Stdio::null());
-            cmd.stdout(Stdio::piped());
-            let mut child = match cmd.spawn() {
-                Ok(c) => c,
-                Err(_) => return (1, String::new()),
-            };
-            let deadline = Instant::now() + Duration::from_secs_f64(timeout.max(0.0));
-            loop {
-                match child.try_wait() {
-                    Ok(Some(_)) => break,
-                    Ok(None) => {
-                        if Instant::now() >= deadline {
-                            let _ = child.kill();
-                            let _ = child.wait();
-                            return (1, String::new());
-                        }
-                        std::thread::sleep(Duration::from_millis(20));
-                    }
-                    Err(_) => return (1, String::new()),
-                }
-            }
-            match child.wait_with_output() {
-                Ok(out) => {
-                    let code = out.status.code().unwrap_or(1);
-                    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-                    (code, stdout)
-                }
-                Err(_) => (1, String::new()),
-            }
-        });
+        let run: RunFn = Box::new(run_command);
         Router {
             which,
             run,
@@ -1358,58 +1381,58 @@ impl Router {
 
 fn name_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9._+-]{0,40}$").unwrap())
+    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9._+-]{0,40}$").expect("valid regex"))
 }
 
 fn check_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$").unwrap())
+    R.get_or_init(|| Regex::new(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$").expect("valid regex"))
 }
 
 fn pkg_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9.+-]{1,40}$").unwrap())
+    R.get_or_init(|| Regex::new(r"^[a-z0-9][a-z0-9.+-]{1,40}$").expect("valid regex"))
 }
 
 fn port_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^\d{1,5}$").unwrap())
+    R.get_or_init(|| Regex::new(r"^\d{1,5}$").expect("valid regex"))
 }
 
 fn install_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"^(install|setup|set up|get|add) (me )?(the )?(?P<name>.+?)( cli| app| on this machine| for me| please)*$").unwrap()
+        Regex::new(r"^(install|setup|set up|get|add) (me )?(the )?(?P<name>.+?)( cli| app| on this machine| for me| please)*$").expect("valid regex")
     })
 }
 
 fn uninstall_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"^(uninstall|remove|delete|get rid of) (me )?(the )?(?P<name>.+?)( cli| app| from this machine| for me| please)*$").unwrap()
+        Regex::new(r"^(uninstall|remove|delete|get rid of) (me )?(the )?(?P<name>.+?)( cli| app| from this machine| for me| please)*$").expect("valid regex")
     })
 }
 
 fn update_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
     R.get_or_init(|| {
-        Regex::new(r"^(update|upgrade) (me )?(the )?(?P<name>.+?)( cli| app| please)*$").unwrap()
+        Regex::new(r"^(update|upgrade) (me )?(the )?(?P<name>.+?)( cli| app| please)*$").expect("valid regex")
     })
 }
 
 fn is_installed_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^is (?P<name>.+?) installed$").unwrap())
+    R.get_or_init(|| Regex::new(r"^is (?P<name>.+?) installed$").expect("valid regex"))
 }
 
 fn do_i_have_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^do i have (?P<name>.+)$").unwrap())
+    R.get_or_init(|| Regex::new(r"^do i have (?P<name>.+)$").expect("valid regex"))
 }
 
 fn where_is_re() -> &'static Regex {
     static R: OnceLock<Regex> = OnceLock::new();
-    R.get_or_init(|| Regex::new(r"^where(?:'s| is) (?P<name>.+)$").unwrap())
+    R.get_or_init(|| Regex::new(r"^where(?:'s| is) (?P<name>.+)$").expect("valid regex"))
 }
 
 fn check_group(k: &str, v: &str) -> Option<String> {
@@ -2055,5 +2078,23 @@ mod tests {
         let r = Router::with(which, run, true);
         let a = r.uninstall_lookup("htop").unwrap();
         assert_eq!(a.command, "brew uninstall htop");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_run_command_large_output() {
+        let (code, out) = run_command(&["sh", "-c", "head -c 200000 /dev/zero"], 5.0);
+        assert_eq!(code, 0);
+        assert_eq!(out.len(), 200000);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn t_run_command_timeout() {
+        let start = Instant::now();
+        let (code, _out) = run_command(&["sh", "-c", "sleep 5"], 0.3);
+        let elapsed = start.elapsed();
+        assert_eq!(code, 1);
+        assert!(elapsed < Duration::from_secs(2), "took {:?}", elapsed);
     }
 }

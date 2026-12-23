@@ -141,6 +141,8 @@ const SCENE_UNIFORMS: &str = r#"uniform float u_time;
 uniform vec2  u_res;
 uniform float u_energy;
 uniform float u_spin;
+uniform uvec4 u_own[6];
+uniform vec4  u_ownk;
 uniform vec3  u_c1;
 uniform vec3  u_c2;
 uniform vec3  u_c3;
@@ -266,6 +268,8 @@ pub struct Sky {
     energy_target: Cell<f32>,
     energy_shown: Cell<f32>,
     spin: Cell<f32>,
+    turn_rate: Cell<f32>,
+    own: Cell<([u32; 24], [f32; 4])>,
     cursor_set: Cell<[f32; 2]>,
     cursor_shown: Cell<[f32; 2]>,
     par_set: Cell<[f32; 2]>,
@@ -323,6 +327,8 @@ pub struct Sky {
     last_rate: Cell<u32>,
     pacing_dirty: Cell<bool>,
     still: Cell<bool>,
+    target_retry_at: Cell<Option<Instant>>,
+    target_error_printed: Cell<bool>,
     weak_self: RefCell<Option<Weak<Sky>>>,
 
     tick_id: Cell<Option<gtk4::TickCallbackId>>,
@@ -397,6 +403,8 @@ impl Sky {
             energy_target: Cell::new(0.0),
             energy_shown: Cell::new(0.0),
             spin: Cell::new(0.0),
+            turn_rate: Cell::new(1.0),
+            own: Cell::new(([0u32; 24], [0.0f32; 4])),
             cursor_set: Cell::new([0.5, 0.5]),
             cursor_shown: Cell::new([0.5, 0.5]),
             par_set: Cell::new([0.0, 0.0]),
@@ -456,6 +464,8 @@ impl Sky {
             last_rate: Cell::new(0),
             pacing_dirty: Cell::new(false),
             still: Cell::new(false),
+            target_retry_at: Cell::new(None),
+            target_error_printed: Cell::new(false),
             tick_id: Cell::new(None),
             timer_id: Cell::new(None),
             mac_vis_timer: Cell::new(None),
@@ -671,9 +681,12 @@ impl Sky {
 
     pub fn set_veil(&self, rect: [f32; 4], strength: f32) {
         let s = strength.clamp(0.0, 1.0);
-        self.veil_strength_set.set(s);
-        self.veil_rect_set.set(rect);
-        self.note_activity();
+        // Called once a second: only a change is activity, or the sky never gets calm.
+        let new_strength = self.veil_strength_set.replace(s) != s;
+        let new_rect = self.veil_rect_set.replace(rect) != rect;
+        if new_strength || new_rect {
+            self.note_activity();
+        }
     }
 
     pub fn veil_line(&self) -> String {
@@ -681,16 +694,16 @@ impl Sky {
     }
 
     pub fn set_panel_glass(&self, rect_px: Option<[f32; 4]>) {
-        match rect_px {
-            Some(r) => {
-                self.panel_glass_rect.set(Some(r));
-                self.panel_glass_target.set(1.0);
-            }
-            None => {
-                self.panel_glass_target.set(0.0);
-            }
+        // Called 5 times a second: only a change is activity, or the sky never gets calm.
+        let new_rect = match rect_px {
+            Some(r) => self.panel_glass_rect.replace(Some(r)) != Some(r),
+            None => false,
+        };
+        let target = if rect_px.is_some() { 1.0 } else { 0.0 };
+        let new_target = self.panel_glass_target.replace(target) != target;
+        if new_rect || new_target {
+            self.note_activity();
         }
-        self.note_activity();
     }
 
     pub fn set_progress(&self, p: Option<f32>) {
@@ -850,6 +863,14 @@ impl Sky {
         self.dim_override.set(dim);
     }
 
+    pub fn set_own(&self, own: Option<([u32; 24], [f32; 4])>) {
+        match own {
+            Some(v) => self.own.set(v),
+            None => self.own.set(([0u32; 24], [0.0f32; 4])),
+        }
+        self.note_activity();
+    }
+
     fn moon_age_now(&self) -> f32 {
         if let Ok(v) = std::env::var("VAANAM_MOON_AGE") {
             if let Ok(f) = v.parse::<f32>() {
@@ -879,6 +900,16 @@ impl Sky {
 
     pub fn set_reactive(&self, on: bool) {
         self.reactive.set(on);
+    }
+
+    /// How fast the kolam turns: 1 = as now, 0 = stands still, 3 = three times as fast.
+    pub fn set_turn(&self, rate: f32) {
+        let r = if rate.is_nan() {
+            1.0
+        } else {
+            rate.clamp(0.0, 5.0)
+        };
+        self.turn_rate.set(r);
     }
 
     pub fn set_trail(&self, on: bool) {
@@ -1370,6 +1401,7 @@ impl Sky {
     fn on_tick(self: &Rc<Self>, _widget: &GLArea, frame_clock: &gdk::FrameClock) -> glib::ControlFlow {
         if !self.visible_hint.get() || self.is_suspended() {
             self.tick_id.set(None);
+            self.apply_pacing();
             return glib::ControlFlow::Break;
         }
         let frame_time = frame_clock.frame_time() as i64;
@@ -1389,14 +1421,16 @@ impl Sky {
         if self.pacing_dirty.replace(false) {
             let target = self.current_target_fps();
             if self.target_fps.get() != target {
+                self.tick_id.set(None);
                 self.apply_pacing();
-                return glib::ControlFlow::Continue;
+                return glib::ControlFlow::Break;
             }
         }
         let target = self.current_target_fps();
         if self.target_fps.get() != target {
+            self.tick_id.set(None);
             self.apply_pacing();
-            return glib::ControlFlow::Continue;
+            return glib::ControlFlow::Break;
         }
         self.ticks.set(self.ticks.get() + 1);
         let (due, new_next) = frame_step(
@@ -1425,6 +1459,7 @@ impl Sky {
     fn on_timer(self: &Rc<Self>) -> glib::ControlFlow {
         if !self.visible_hint.get() || self.is_suspended() {
             self.timer_id.set(None);
+            self.apply_pacing();
             return glib::ControlFlow::Break;
         }
         self.pacing_dirty.set(false);
@@ -1445,7 +1480,8 @@ impl Sky {
     // ------------------------------------------------------------------ state
 
     fn advance(&self, dt: f32) {
-        self.time.set(self.time.get() + dt * (1.0 + 0.08 * self.energy_shown.get()));
+        let dt_time = dt * (1.0 + 0.08 * self.energy_shown.get());
+        self.time.set(self.time.get() + dt_time);
 
         let mut et = self.energy_target.get();
         et *= 0.5f32.powf(dt / 2.0);
@@ -1462,10 +1498,18 @@ impl Sky {
             self.energy_shown.set(et);
         }
 
-        if self.reactive.get() {
-            let sp = next_spin(self.spin.get(), dt, self.energy_shown.get());
-            self.spin.set(sp);
-        }
+        let spin_energy = if self.reactive.get() {
+            self.energy_shown.get()
+        } else {
+            0.0
+        };
+        let sp = next_spin(
+            self.spin.get(),
+            dt_time,
+            spin_energy,
+            self.turn_rate.get(),
+        );
+        self.spin.set(sp);
 
         if dt > 0.0 {
             let kc = 1.0 - (-dt / 0.12).exp();
@@ -1810,12 +1854,31 @@ impl Sky {
             }
         };
 
-        if st.fbo.is_none() || st.fbo_w != ow || st.fbo_h != oh {
-            create_target(st, ow, oh);
-            eprintln!(
-                "vaanam-rs: sky offscreen {}x{} window {}x{} scale {}",
-                ow, oh, w, h, scale
-            );
+        let size_changed = st.fbo_w != ow || st.fbo_h != oh;
+        if st.fbo.is_none() || size_changed {
+            let retry = if size_changed {
+                true
+            } else {
+                match self.target_retry_at.get() {
+                    None => true,
+                    Some(t) => t.elapsed().as_secs_f64() >= 2.0,
+                }
+            };
+            if retry {
+                if create_target(st, ow, oh) {
+                    self.target_retry_at.set(None);
+                    self.target_error_printed.set(false);
+                    eprintln!(
+                        "vaanam-rs: sky offscreen {}x{} window {}x{} scale {}",
+                        ow, oh, w, h, scale
+                    );
+                } else {
+                    self.target_retry_at.set(Some(Instant::now()));
+                    if !self.target_error_printed.replace(true) {
+                        eprintln!("vaanam-rs: sky offscreen target failed; drawing background only");
+                    }
+                }
+            }
         }
 
         if !self.printed_info.get() {
@@ -1829,6 +1892,25 @@ impl Sky {
                 if es { "GLES" } else { "GL" },
                 st.fbo_fmt
             );
+        }
+
+        if st.fbo.is_none() {
+            area.attach_buffers();
+            unsafe {
+                st.gl.viewport(0, 0, w, h);
+                st.gl.disable(glow::BLEND);
+                st.gl.disable(glow::DEPTH_TEST);
+                st.gl.disable(glow::SCISSOR_TEST);
+                st.gl.clear_color(bg[0], bg[1], bg[2], 1.0);
+                st.gl.clear(glow::COLOR_BUFFER_BIT);
+            }
+            self.first_frame_done.set(true);
+            self.frames.set(self.frames.get() + 1);
+            if self.first_frame_ms.get().is_none() {
+                self.first_frame_ms
+                    .set(Some(self.start.elapsed().as_millis() as u64));
+            }
+            return Ok(());
         }
 
         // ---- pass 1: scene into offscreen ----
@@ -1857,6 +1939,18 @@ impl Sky {
                     set_uniform_2f(&st.gl, &mut st.locs, prog, "u_res", ow as f32, oh as f32);
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_energy", energy);
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_spin", self.spin.get());
+                    let (own_bits, own_k) = self.own.get();
+                    set_uniform_4f(
+                        &st.gl,
+                        &mut st.locs,
+                        prog,
+                        "u_ownk",
+                        own_k[0],
+                        own_k[1],
+                        own_k[2],
+                        own_k[3],
+                    );
+                    set_uniform_4u_slice(&st.gl, &mut st.locs, prog, "u_own[0]", &own_bits);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c1", c1[0], c1[1], c1[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c2", c2[0], c2[1], c2[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c3", c3[0], c3[1], c3[2]);
@@ -2207,15 +2301,25 @@ const SPIN_GAIN: f32 = 2.4;
 const SPIN_MAX: f32 = std::f32::consts::TAU * 64.0;
 
 /// Advance the kolam spin by one step. Negative or non-finite energy counts as 0.
-fn next_spin(spin: f32, dt: f32, energy: f32) -> f32 {
+/// `rate` scales the shader's own turn (0.105 rad/s) and the energy spin; the
+/// range wraps at both ends of -SPIN_MAX..SPIN_MAX.
+fn next_spin(spin: f32, dt: f32, energy: f32, rate: f32) -> f32 {
     let e = if energy.is_finite() && energy > 0.0 {
         energy
     } else {
         0.0
     };
-    let mut s = spin + dt * SPIN_GAIN * e;
+    let r = if rate.is_finite() {
+        rate.clamp(0.0, 5.0)
+    } else {
+        1.0
+    };
+    let mut s = spin + dt * ((r - 1.0) * 0.105 + SPIN_GAIN * e * r.min(1.0));
+    let span = 2.0 * SPIN_MAX;
     if s >= SPIN_MAX {
-        s -= SPIN_MAX;
+        s -= span;
+    } else if s < -SPIN_MAX {
+        s += span;
     }
     s
 }
@@ -2450,7 +2554,7 @@ fn upload_plate(gl: &glow::Context, p: &crate::plates::Plate) -> Option<glow::Te
     }
 }
 
-fn create_target(st: &mut GlState, w: i32, h: i32) {
+fn create_target(st: &mut GlState, w: i32, h: i32) -> bool {
     let gl = &st.gl;
     unsafe {
         if let Some(fbo) = st.fbo.take() {
@@ -2459,11 +2563,14 @@ fn create_target(st: &mut GlState, w: i32, h: i32) {
         if let Some(tex) = st.tex.take() {
             gl.delete_texture(tex);
         }
+        st.fbo_w = w;
+        st.fbo_h = h;
+        st.fbo_fmt = "none";
         let tex = match gl.create_texture() {
             Ok(t) => t,
             Err(e) => {
                 eprintln!("vaanam-rs: create texture: {:?}", e);
-                return;
+                return false;
             }
         };
         gl.bind_texture(glow::TEXTURE_2D, Some(tex));
@@ -2487,7 +2594,8 @@ fn create_target(st: &mut GlState, w: i32, h: i32) {
             Err(e) => {
                 eprintln!("vaanam-rs: create framebuffer: {:?}", e);
                 gl.delete_texture(tex);
-                return;
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                return false;
             }
         };
         gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fbo));
@@ -2520,15 +2628,19 @@ fn create_target(st: &mut GlState, w: i32, h: i32) {
                     "vaanam-rs: offscreen framebuffer incomplete (0x{:x})",
                     status2
                 );
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+                gl.bind_texture(glow::TEXTURE_2D, None);
+                gl.delete_framebuffer(fbo);
+                gl.delete_texture(tex);
+                return false;
             }
         }
         gl.bind_framebuffer(glow::FRAMEBUFFER, None);
         gl.bind_texture(glow::TEXTURE_2D, None);
         st.tex = Some(tex);
         st.fbo = Some(fbo);
-        st.fbo_w = w;
-        st.fbo_h = h;
         st.fbo_fmt = fmt;
+        true
     }
 }
 
@@ -2622,6 +2734,18 @@ fn set_uniform_4fv(
 ) {
     if let Some(l) = loc(locs, gl, prog, name) {
         unsafe { gl.uniform_4_f32_slice(Some(&l), vals); }
+    }
+}
+
+fn set_uniform_4u_slice(
+    gl: &glow::Context,
+    locs: &mut HashMap<(glow::Program, String), Option<glow::UniformLocation>>,
+    prog: glow::Program,
+    name: &str,
+    vals: &[u32],
+) {
+    if let Some(l) = loc(locs, gl, prog, name) {
+        unsafe { gl.uniform_4_u32_slice(Some(&l), vals); }
     }
 }
 
@@ -2720,6 +2844,21 @@ mod tests {
     }
 
     #[test]
+    fn frame_step_far_past_resyncs_to_now() {
+        let (due, next) = frame_step(Some(0), 10_000_000, 30, 33333);
+        assert!(due);
+        assert_eq!(next, Some(10_000_000 + 33333));
+    }
+
+    #[test]
+    fn frame_step_slack_clamped_at_8000() {
+        let (due, _) = frame_step(Some(100_000), 92_000, 30, 100_000);
+        assert!(due);
+        let (due2, _) = frame_step(Some(100_000), 91_999, 30, 100_000);
+        assert!(!due2);
+    }
+
+    #[test]
     fn frame_step_gap_draws_once() {
         let (due, next) = frame_step(None, 0, 30, 16667);
         assert!(due);
@@ -2781,6 +2920,9 @@ mod tests {
         assert_eq!(pacing_kind(12.0, 30), "timer");
         assert_eq!(pacing_kind(15.0, 30), "timer");
         assert_eq!(pacing_kind(60.0, 30), "clock");
+        assert_eq!(pacing_kind(60.0, 60), "clock");
+        assert_eq!(pacing_kind(59.0, 60), "timer");
+        assert_eq!(pacing_kind(1.0, 60), "timer");
     }
 
     #[test]
@@ -2828,6 +2970,17 @@ mod tests {
     }
 
     #[test]
+    fn moon_step_zero_dt_returns_target() {
+        assert_eq!(moon_step(0.5, 0.1, 0.0), 0.1);
+    }
+
+    #[test]
+    fn moon_step_small_backwards_is_rate_limited() {
+        let next = moon_step(0.5, 0.31, 0.1);
+        assert!(next > 0.31 && next < 0.5, "next={}", next);
+    }
+
+    #[test]
     fn alpha_step_rises_and_falls() {
         let a = alpha_step(0.0, true, 0.1);
         assert!(a > 0.0 && a < 1.0);
@@ -2847,14 +3000,44 @@ mod tests {
 
     #[test]
     fn next_spin_rules() {
-        assert_eq!(next_spin(1.0, 0.1, 0.0), 1.0);
-        let s = next_spin(0.0, 0.1, 0.5);
+        assert_eq!(next_spin(1.0, 0.1, 0.0, 1.0), 1.0);
+        let s = next_spin(0.0, 0.1, 0.5, 1.0);
         assert!((s - 0.12).abs() < 1e-5, "s={}", s);
-        let w = next_spin(SPIN_MAX - 0.01, 0.1, 0.5);
-        assert!(w >= 0.0 && w < SPIN_MAX, "w={}", w);
-        assert!((w - 0.11).abs() < 1e-3, "w={}", w);
-        assert_eq!(next_spin(1.0, 0.1, -0.5), 1.0);
-        assert_eq!(next_spin(1.0, 0.1, f32::NAN), 1.0);
+        let w = next_spin(SPIN_MAX - 0.01, 0.1, 0.5, 1.0);
+        assert!(w >= -SPIN_MAX && w < SPIN_MAX, "w={}", w);
+        assert!((w - (-SPIN_MAX + 0.11)).abs() < 1e-3, "w={}", w);
+        assert_eq!(next_spin(1.0, 0.1, -0.5, 1.0), 1.0);
+        assert_eq!(next_spin(1.0, 0.1, f32::NAN, 1.0), 1.0);
+    }
+
+    #[test]
+    fn next_spin_rate_zero_stands_still() {
+        let mut s = 0.0f32;
+        for _ in 0..100 {
+            s = next_spin(s, 0.1, 0.0, 0.0);
+        }
+        assert!((s - (-0.105 * 10.0)).abs() < 1e-3, "s={}", s);
+    }
+
+    #[test]
+    fn next_spin_negative_wrap() {
+        let w = next_spin(-SPIN_MAX + 0.01, 0.1, 0.0, 0.0);
+        assert!(w > SPIN_MAX - 0.01 && w < SPIN_MAX, "w={}", w);
+    }
+
+    #[test]
+    fn next_spin_rate_above_one_caps_energy_factor() {
+        let s = next_spin(0.0, 0.1, 0.5, 3.0);
+        assert!((s - 0.141).abs() < 1e-3, "s={}", s);
+    }
+
+    #[test]
+    fn next_spin_rate_one_no_energy_unchanged() {
+        let mut s = 0.37f32;
+        for _ in 0..50 {
+            s = next_spin(s, 0.1, 0.0, 1.0);
+        }
+        assert!((s - 0.37).abs() < 1e-6, "s={}", s);
     }
 
     #[test]
@@ -2867,6 +3050,7 @@ mod tests {
         let mid = trail_strength_for(0.15);
         assert!(mid > 0.35 && mid < 1.0);
         assert!((trail_strength_for(0.25) - 1.0).abs() < 1e-6);
+        assert!(trail_strength_for(0.249) < 1.0);
         assert_eq!(trail_strength_for(0.9), 1.0);
     }
 
@@ -2913,6 +3097,8 @@ mod tests {
         let aspect_out = w as f64 / h as f64;
         assert!((aspect_in - aspect_out).abs() / aspect_in < 0.01);
         assert_eq!(offscreen_size(10, 10, 0.5, 420_000), (16, 16));
+        assert_eq!(offscreen_size(100, 100, 0.0, 420_000), (16, 16));
+        assert_eq!(offscreen_size(100, 100, 1.0, 100), (16, 16));
     }
 
     #[test]

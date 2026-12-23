@@ -19,7 +19,7 @@
 
   function create(sky, o) {
     var S = {}, V = {}, turn = [0, 0, 0, 0], boost = 0, wind = 0, windTo = 0, dive = 0, diveTo = 0, mouse = [.5, .5], lean = [0, 0];
-    var clock = [17 * o.first + .1, 29 * 3 + .1, 37 * 2 + .1], design = -1, marks = [], lastY = scrollY, awake = performance.now(), dragging = null, w = { at: [], rot: [], turn: turn, show: [], clock: [], dive: [] };
+    var clock = [17 * o.first + .1, 29 * 3 + .1, 37 * 2 + .1], design = -1, marks = [], lastY = scrollY, awake = performance.now(), dragging = null, stage = null, w = { at: [], rot: [], turn: turn, show: [], clock: [], dive: [] };
     NAMES.forEach(function (n) { S[n] = KEYS.hero[n]; V[n] = 0; });
     if (o.calm) clock = [17 * o.first + 9, 29 * 3 + 9, 37 * 2 + 9];
 
@@ -49,10 +49,19 @@
       var a = Math.cos(p), b = Math.sin(p), c = Math.cos(y), d = Math.sin(y);
       return [c, 0, -d, b * d, a, b * c, a * d, -b, a * c];
     }
+    /* Your kolam alone on the stage: from the middle, large. */
+    var STAGE = { x: 0, y: .035, r: .39, l: 1, p: -.34, w: .30, g: 0, h: 1, b: 1, c: 1, f: 1 };
+    function show(on) {
+      stage = on; if (!on) { if (o.still()) { jump(); frame(0); } return; }
+      clock[0] = 17 * (Math.floor(clock[0] / 17) + 1) + .1; clock[1] = 29 * (Math.floor(clock[1] / 29) + 1) + .1; clock[2] = 37 * (Math.floor(clock[2] / 37) + 1) + .1; boost += 1.2;
+      if (o.still()) { NAMES.forEach(function (n) { S[n] = STAGE[n]; }); clock = [clock[0] + 9, clock[1] + 9, clock[2] + 9]; frame(0); }
+    }
+    function jump() { measure(); var q = target(); NAMES.forEach(function (n) { S[n] = q[n]; }); dive = diveTo; wind = windTo; }
     function frame(dt) {
       if (sky.current !== 'wheel' && !o.always) return;
       if (!marks.length) measure();
-      var q = target(), k = o.calm ? 1 : 1 - Math.exp(-dt * 5.5);
+      var q = target(); if (stage) { NAMES.forEach(function (n) { q[n] = STAGE[n]; }); if (asp() < .95) q.r = .42 * asp(); diveTo = windTo = 0; dive = 0; }
+      var k = o.calm ? 1 : 1 - Math.exp(-dt * 5.5);
       NAMES.forEach(function (n) { S[n] += (q[n] - S[n]) * (dt ? k : o.calm ? 1 : 0); });
       wind += (windTo - wind) * k; dive += (diveTo - dive) * k;
       lean[0] += ((mouse[1] - .5) * .50 - lean[0]) * k * .6; lean[1] += ((mouse[0] - .5) * .60 - lean[1]) * k * .6;
@@ -76,6 +85,7 @@
     function inside(x, y) { var m = middle(); return sky.current === 'wheel' && S.l > .5 && Math.hypot(x - m[0], y - m[1]) < Math.min(S.r, .6) * innerHeight * 1.1; }
     /* The wind takes the heart now, and the next design begins. */
     function fresh() {
+      if (o.still()) { clock[0] += 17; frame(0); return; }
       var n = Math.floor(clock[0] / 17), t = clock[0] - 17 * n; if (t < 13.6 && t > 1) clock[0] = 17 * n + 13.6;
     }
     function free(e) { return !e.target.closest('a,button,input,video,pre,summary,.glass,.stage,[role=button]'); }
@@ -101,7 +111,7 @@
     addEventListener('resize', measure); addEventListener('load', measure);
     if (window.ResizeObserver) new ResizeObserver(measure).observe(document.body);
 
-    return { frame: frame, fresh: fresh, middle: middle, inside: inside, spin: function (v) { boost += v; }, get state() { return S; }, get turn() { return turn; }, get radius() { return S.r * innerHeight; }, get clock() { return clock; }, jump: function () { measure(); var q = target(); NAMES.forEach(function (n) { S[n] = q[n]; }); dive = diveTo; wind = windTo; } };
+    return { frame: frame, fresh: fresh, show: show, middle: middle, inside: inside, spin: function (v) { boost += v; }, get state() { return S; }, get turn() { return turn; }, get radius() { return S.r * innerHeight; }, get clock() { return clock; }, jump: jump };
   }
 
   /* The pointer draws too: every move is repeated around the middle of the wheel, and fades like powder. */

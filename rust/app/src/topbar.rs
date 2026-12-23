@@ -223,8 +223,10 @@ fn draw_kolam(cr: &cairo::Context, w: i32, h: i32, hover: bool, on: bool, accent
     }
     cr.select_font_face("Ubuntu", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(12.0);
-    cr.move_to(33.0, cy + 4.2);
-    let _ = cr.show_text("Kolam");
+    if w >= 70.0 {
+        cr.move_to(33.0, cy + 4.2);
+        let _ = cr.show_text("Kolam");
+    }
 }
 
 fn draw_button(
@@ -449,5 +451,39 @@ mod tests {
     fn tooltips() {
         assert!(tooltip_for("next-sky", false).starts_with("Next sky"));
         assert_eq!(tooltip_for("nope", false), "");
+    }
+
+    // review-fix: kolam word clipped on narrow widget
+    #[test]
+    fn kolam_word_skipped_when_narrow() {
+        let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 60, 30).unwrap();
+        {
+            let cr = cairo::Context::new(&surface).unwrap();
+            draw_kolam(&cr, 60, 30, false, false, [1.0, 1.0, 1.0]);
+        }
+        surface.flush();
+        let stride = surface.stride() as usize;
+        let mut right_col_ink = 0usize;
+        surface
+            .with_data(|data| {
+                for y in 0..30usize {
+                    let off = y * stride + 59 * 4;
+                    if data[off] != 0
+                        || data[off + 1] != 0
+                        || data[off + 2] != 0
+                        || data[off + 3] != 0
+                    {
+                        right_col_ink += 1;
+                    }
+                }
+            })
+            .unwrap();
+        // The loop stroke touches the right edge at one row only; a clipped word
+        // would paint many rows in the last column.
+        assert!(
+            right_col_ink <= 3,
+            "word drawn past the right edge on a narrow widget ({} ink rows)",
+            right_col_ink
+        );
     }
 }

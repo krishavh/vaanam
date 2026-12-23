@@ -75,6 +75,102 @@ fn last_chars(text: &str, n: usize) -> String {
     chars.into_iter().collect()
 }
 
+/// Escape plain text so an HTML parser keeps it as text, and keep line ends.
+fn escape_html(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\n' => out.push_str("<br>"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// True when a shell word has no unquoted metacharacter.
+fn is_safe_word(s: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    for ch in s.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == '$' || ch == '`' {
+                return false;
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            '&' | '?' | ';' | '$' | '`' | '(' | ')' | '|' | '<' | '>' | '*' | '[' | ']' | '{'
+            | '}' | '~' | '#' | '!' | '\n' | ' ' | '\t' => return false,
+            _ => {}
+        }
+    }
+    !in_single && !in_double && !escaped
+}
+
+/// Wrap text in single quotes, escaping a quote as `'\''`.
+fn single_quote(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('\'');
+    for ch in text.chars() {
+        if ch == '\'' {
+            out.push_str("'\\''");
+        } else {
+            out.push(ch);
+        }
+    }
+    out.push('\'');
+    out
+}
+
+/// One shell word that the shell reads back as `text`.
+fn shell_word(text: &str) -> String {
+    if let Some(q) = complete::quote_word(text) {
+        if is_safe_word(&q) {
+            return q;
+        }
+    }
+    single_quote(text)
+}
+
+/// One shell word for a path: a leading `~/` stays outside the quotes so the shell
+/// expands the home folder. A tilde anywhere else is quoted like any other text.
+fn shell_path_word(text: &str) -> String {
+    if text == "~" {
+        return "~".to_string();
+    }
+    if let Some(rest) = text.strip_prefix("~/") {
+        if rest.is_empty() {
+            return "~/".to_string();
+        }
+        if is_safe_word(rest) {
+            return format!("~/{}", rest);
+        }
+        return format!("~/{}", shell_word(rest));
+    }
+    shell_word(text)
+}
+
 fn hex_rgb_f64(hex: &str) -> [f64; 3] {
     let h = hex.trim().trim_start_matches('#');
     if h.len() != 6 {
@@ -146,21 +242,27 @@ pub fn wire_settings(state: &Rc<RefCell<State>>) {
 
     let sv = state.borrow().settings.clone();
     {
-        let st = state.clone();
+        let weak = Rc::downgrade(state);
         sv.connect_change(move |key, value| {
-            on_settings_change(&st, key, value);
+            if let Some(st) = weak.upgrade() {
+                on_settings_change(&st, key, value);
+            }
         });
     }
     {
-        let st = state.clone();
+        let weak = Rc::downgrade(state);
         sv.connect_closed(move || {
-            crate::focus_focus_terminal(&st);
+            if let Some(st) = weak.upgrade() {
+                crate::focus_focus_terminal(&st);
+            }
         });
     }
     {
-        let st = state.clone();
+        let weak = Rc::downgrade(state);
         extras.pop.connect_take(move |cand| {
-            take_completion(&st, cand);
+            if let Some(st) = weak.upgrade() {
+                take_completion(&st, cand);
+            }
         });
     }
 }
@@ -385,16 +487,14 @@ pub fn grab_key(state: &Rc<RefCell<State>>, keyval: gdk::Key, shift: bool) -> bo
                         }
                     };
                     if shift {
-                        let text = if matches!(hit.kind, grab::Kind::Path) {
-                            complete::quote_word(&hit.text)
+                        let text = if matches!(&hit.kind, grab::Kind::Path) {
+                            shell_path_word(&hit.text)
                         } else {
-                            Some(hit.text.clone())
+                            shell_word(&hit.text)
                         };
                         close_grab(state);
-                        if let Some(text) = text {
-                            if let Some(term) = active_term(state) {
-                                term.feed_text(&text);
-                            }
+                        if let Some(term) = active_term(state) {
+                            term.feed_text(&text);
                         }
                     } else {
                         copy_text(state, &hit.text);
@@ -447,6 +547,7 @@ fn detach_pop(state: &Rc<RefCell<State>>) {
         term.root().remove_overlay(pop.widget());
     }
     extras.pop_replace.set(0);
+    extras.pop_gen.set(extras.pop_gen.get().wrapping_add(1));
 }
 
 fn close_pop(state: &Rc<RefCell<State>>) {
@@ -546,31 +647,43 @@ pub fn complete_open(state: &Rc<RefCell<State>>) -> bool {
     complete_open_inner(state, false)
 }
 
+/// How to turn `typed_word` into `insert`: characters to delete, then text to type.
+/// Keeps the longest common beginning so only the differing part is replaced.
+fn completion_edit(typed_word: &str, insert: &str) -> (usize, String) {
+    let tw: Vec<char> = typed_word.chars().collect();
+    let ins: Vec<char> = insert.chars().collect();
+    let mut common = 0usize;
+    while common < tw.len() && common < ins.len() && tw[common] == ins[common] {
+        common += 1;
+    }
+    let del = tw.len() - common;
+    let text: String = ins[common..].iter().collect();
+    (del, text)
+}
+
 fn apply_completion(state: &Rc<RefCell<State>>, term: &Rc<Term>, replace: usize, cand: &complete::Cand) {
     let typed = term.ghost().typed().unwrap_or_default();
     let typed_word = last_chars(&typed, replace);
-    let insert = cand.insert.clone();
-    let rest = if insert.starts_with(&typed_word) {
-        insert[typed_word.len()..].to_string()
-    } else {
-        insert.clone()
-    };
-    if replace > 0 {
-        let dels = "\x7f".repeat(replace);
+    let (del, text) = completion_edit(&typed_word, &cand.insert);
+    if del > 0 {
+        let dels = "\x7f".repeat(del);
         term.feed_text(&dels);
     }
-    if !rest.is_empty() {
-        term.feed_text(&rest);
+    if !text.is_empty() {
+        term.feed_text(&text);
     }
+    close_pop(state);
     if cand.insert.ends_with('/') {
+        let gen = state.borrow().extras.pop_gen.get();
         let st = state.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
+            if st.borrow().extras.pop_gen.get() != gen {
+                return;
+            }
             if !complete_open_inner(&st, true) {
                 close_pop(&st);
             }
         });
-    } else {
-        close_pop(state);
     }
 }
 
@@ -653,8 +766,12 @@ pub fn complete_key(
         .map(|c| !c.is_control())
         .unwrap_or(false);
     if keyval == gdk::Key::BackSpace || printable {
+        let gen = extras.pop_gen.get();
         let st = state.clone();
         glib::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
+            if st.borrow().extras.pop_gen.get() != gen {
+                return;
+            }
             if !complete_open_inner(&st, true) {
                 close_pop(&st);
             }
@@ -737,14 +854,14 @@ pub fn postcard(state: &Rc<RefCell<State>>) {
     let rows = term.last_rows();
     let cols = term.widget().column_count();
     let html = if let Some(sel) = selection.clone() {
-        sel
+        escape_html(&sel)
     } else if let Some((first, last)) = rows {
         let (text, _) = term
             .widget()
             .text_range_format(vte4::Format::Html, first, 0, last, cols);
         text.map(|s| s.to_string()).unwrap_or_default()
     } else {
-        term.last_output().unwrap_or_default()
+        escape_html(&term.last_output().unwrap_or_default())
     };
     if html.trim().is_empty() {
         toast(state, "NO OUTPUT TO PICTURE", 2500);
@@ -930,7 +1047,147 @@ pub fn sticky_line(state: &Rc<RefCell<State>>) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::full_path;
+    use super::{
+        completion_edit, cut_chars, escape_html, full_path, hex_rgb_f64, is_safe_word, last_chars,
+        shell_path_word, shell_word, single_quote, sky_label,
+    };
+
+    fn unquote(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars().peekable();
+        while let Some(ch) = chars.next() {
+            match ch {
+                '\'' => {
+                    while let Some(c) = chars.next() {
+                        if c == '\'' {
+                            break;
+                        }
+                        out.push(c);
+                    }
+                }
+                '"' => {
+                    while let Some(c) = chars.next() {
+                        if c == '"' {
+                            break;
+                        }
+                        if c == '\\' {
+                            if let Some(n) = chars.next() {
+                                out.push(n);
+                            }
+                        } else {
+                            out.push(c);
+                        }
+                    }
+                }
+                '\\' => {
+                    if let Some(n) = chars.next() {
+                        out.push(n);
+                    }
+                }
+                _ => out.push(ch),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn shell_words_are_one_safe_word() {
+        let cases = [
+            "https://example.com/a?b=1&c=2",
+            "a;b",
+            "$(rm -rf /)",
+            "`id`",
+            "plain",
+            "with space",
+            "it's",
+            "a|b",
+            "a>b",
+            "a<b",
+            "a*b",
+            "a[b]",
+            "a{b}",
+            "a~b",
+            "a#b",
+            "a!b",
+            "line1\nline2",
+        ];
+        for text in cases {
+            let w = shell_word(text);
+            assert!(is_safe_word(&w), "unsafe word for {:?}: {}", text, w);
+            assert_eq!(unquote(&w), text, "wrong text for {:?}: {}", text, w);
+        }
+    }
+
+    #[test]
+    fn path_words_keep_the_home_tilde() {
+        assert_eq!(shell_path_word("~/notes.txt"), "~/notes.txt");
+        assert_eq!(shell_path_word("~"), "~");
+        assert_eq!(shell_path_word("~/"), "~/");
+        let w = shell_path_word("~/my docs/x");
+        assert!(w.starts_with("~/"), "no home prefix: {}", w);
+        assert!(is_safe_word(&w[2..]), "rest is not one safe word: {}", w);
+        assert_eq!(unquote(&w[2..]), "my docs/x");
+        let w = shell_path_word("a~b");
+        assert!(is_safe_word(&w), "tilde in the middle must be quoted: {}", w);
+        assert_eq!(unquote(&w), "a~b");
+        let w = shell_path_word("https://example.com/~user/a?b=1&c=2");
+        assert!(is_safe_word(&w), "url must stay one word: {}", w);
+        assert_eq!(unquote(&w), "https://example.com/~user/a?b=1&c=2");
+    }
+
+    #[test]
+    fn plain_text_is_escaped() {
+        assert_eq!(escape_html("a < b & c"), "a &lt; b &amp; c");
+        assert_eq!(escape_html("line1\nline2"), "line1<br>line2");
+        assert_eq!(escape_html("x > y"), "x &gt; y");
+    }
+
+    #[test]
+    fn single_quotes_are_escaped() {
+        assert_eq!(single_quote("plain"), "'plain'");
+        assert_eq!(single_quote("it's"), "'it'\\''s'");
+        assert_eq!(single_quote(""), "''");
+    }
+
+    #[test]
+    fn safe_words_are_recognized() {
+        assert!(is_safe_word("plain"));
+        assert!(is_safe_word("'a b'"));
+        assert!(is_safe_word("\"a b\""));
+        assert!(!is_safe_word("a b"));
+        assert!(!is_safe_word("a&b"));
+        assert!(!is_safe_word("'unterminated"));
+        assert!(!is_safe_word("a\\"));
+    }
+
+    #[test]
+    fn cut_and_last_chars_keep_bounds() {
+        assert_eq!(cut_chars("abcdef", 3), "abc");
+        assert_eq!(cut_chars("ab", 5), "ab");
+        assert_eq!(cut_chars("", 3), "");
+        assert_eq!(last_chars("abcdef", 2), "ef");
+        assert_eq!(last_chars("ab", 5), "ab");
+        assert_eq!(last_chars("", 2), "");
+    }
+
+    #[test]
+    fn hex_colors_and_sky_labels() {
+        assert_eq!(hex_rgb_f64("#ff0000"), [1.0, 0.0, 0.0]);
+        assert_eq!(hex_rgb_f64("00ff00"), [0.0, 1.0, 0.0]);
+        assert_eq!(hex_rgb_f64("bad"), [0.0, 0.0, 0.0]);
+        assert_eq!(sky_label("dawn"), "Dawn");
+        assert_eq!(sky_label(""), "");
+    }
+
+    #[test]
+    fn completion_edits() {
+        assert_eq!(completion_edit("moon/", "moon/README "), (0, "README ".to_string()));
+        assert_eq!(completion_edit("", "notes.txt "), (0, "notes.txt ".to_string()));
+        assert_eq!(completion_edit("mo", "moon/"), (0, "on/".to_string()));
+        assert_eq!(completion_edit("read", "README "), (4, "README ".to_string()));
+        assert_eq!(completion_edit("\u{e9}", "\u{e9}change "), (0, "change ".to_string()));
+        assert_eq!(completion_edit("a b", "a\\ b "), (2, "\\ b ".to_string()));
+    }
 
     #[test]
     fn full_paths() {
