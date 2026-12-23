@@ -80,6 +80,7 @@ const MAC_MOD: &[(&str, &str)] = &[
 const MAC_KEY: &[(&str, &str)] = &[
     ("Esc", "esc"),
     ("Backspace", "\u{232b}"),
+    ("Delete", "\u{2326}"),
     ("Tab", "\u{21e5}"),
     ("Right", "\u{2192}"),
     ("Left", "\u{2190}"),
@@ -579,5 +580,21 @@ mod tests {
             .map(|s| s.id.clone())
             .collect();
         assert_eq!(ids, vec!["split-right".to_string(), "split-down".to_string()]);
+    }
+
+    #[test]
+    fn new_rows_exist() {
+        for id in ["settings", "complete", "grab", "postcard"] {
+            assert!(get(id).is_some(), "missing row: {}", id);
+        }
+        assert_eq!(first_key("settings", false), "Ctrl+,");
+        assert_eq!(first_key("settings", true), "Cmd+,");
+        assert_eq!(first_key("new-window", false), "Ctrl+Shift+N");
+    }
+
+    #[test]
+    fn mac_delete_pretty() {
+        assert_eq!(pretty("Delete", true), "\u{2326}");
+        assert_eq!(pretty("Delete", false), "Delete");
     }
 }

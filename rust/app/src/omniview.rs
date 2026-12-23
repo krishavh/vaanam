@@ -43,6 +43,7 @@ pub fn sign_for(what: omni::What) -> &'static str {
         omni::What::Snippet => "#",
         omni::What::Tab => "\u{25ad}",
         omni::What::Answer => "=",
+        omni::What::Task => "\u{25b7}",
     }
 }
 

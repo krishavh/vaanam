@@ -909,6 +909,15 @@ mod tests {
             "singularity".to_string(),
             "monsoon".to_string(),
             "kolam".to_string(),
+            "karthigai".to_string(),
+            "kurinji".to_string(),
+            "mullai".to_string(),
+            "marutham".to_string(),
+            "neithal".to_string(),
+            "paalai".to_string(),
+            "margazhi".to_string(),
+            "koodal".to_string(),
+            "vizha".to_string(),
         ]
     }
 

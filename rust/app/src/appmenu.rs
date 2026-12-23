@@ -27,7 +27,19 @@ const MENUS: &[(&str, &[&str])] = &[
             "close-pane",
         ],
     ),
-    ("Edit", &["copy", "paste", "select-all", "", "find"]),
+    (
+        "Edit",
+        &[
+            "copy",
+            "paste",
+            "select-all",
+            "",
+            "find",
+            "",
+            "postcard",
+            "grab",
+        ],
+    ),
     (
         "View",
         &[
@@ -53,12 +65,13 @@ const MENUS: &[(&str, &[&str])] = &[
             "cmd-prev",
             "cmd-next",
             "starmap",
+            "kolam-day",
             "kolam",
         ],
     ),
     ("AI", &["ask-ai", "explain", "voice", "", "broadcast"]),
     ("Focus", &["focus-start-15", "focus-break", "focus-jot"]),
-    ("Help", &["palette", "shortcuts"]),
+    ("Help", &["palette", "shortcuts", "", "settings"]),
 ];
 
 /// Pure. `supported` = which action ids the window can run.
@@ -384,6 +397,7 @@ mod tests {
                 "cmd-prev",
                 "cmd-next",
                 "starmap",
+                "kolam-day",
                 "kolam"
             ]
         );
@@ -416,7 +430,7 @@ mod tests {
         let s = specs(&|_| true);
         let d = dump(&s);
         assert!(d.starts_with("Shell: new-tab,new-window,-,split-right,split-down,-,ssh,-,close-pane"));
-        assert!(d.contains("\nEdit: copy,paste,select-all,-,find"));
+        assert!(d.contains("\nEdit: copy,paste,select-all,-,find,-,postcard,grab"));
         assert!(d.contains("\nGo: next-tab,prev-tab,-,next-pane,prev-pane"));
     }
 
@@ -428,8 +442,8 @@ mod tests {
         let shell = menu.item_link(0, "submenu").unwrap();
         assert_eq!(shell.n_items(), 9);
         let edit = menu.item_link(1, "submenu").unwrap();
-        assert_eq!(edit.n_items(), 5);
+        assert_eq!(edit.n_items(), 8);
         let go = menu.item_link(3, "submenu").unwrap();
-        assert_eq!(go.n_items(), 10);
+        assert_eq!(go.n_items(), 11);
     }
 }

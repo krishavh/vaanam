@@ -25,8 +25,8 @@ type ClosedCb = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
 const PANEL_MAX_W: i32 = 980;
 const PANEL_MAX_H: i32 = 680;
 const LEFT_W: i32 = 200;
-const SKY_CARD_W: i32 = 190;
-const SKY_CARD_H: i32 = 108;
+const SKY_CARD_W: i32 = 176;
+const SKY_CARD_H: i32 = 100;
 const SLIDER_W: i32 = 220;
 const TEXT_W: i32 = 260;
 const SLIDER_THROTTLE_MS: u64 = 150;
@@ -41,14 +41,6 @@ fn page_title(page: Page) -> &'static str {
         .find(|(p, _, _)| *p == page)
         .map(|(_, title, _)| *title)
         .unwrap_or("Settings")
-}
-
-fn page_sign(page: Page) -> &'static str {
-    settings::pages()
-        .iter()
-        .find(|(p, _, _)| *p == page)
-        .map(|(_, _, sign)| *sign)
-        .unwrap_or("?")
 }
 
 fn page_from_name(name: &str) -> Option<Page> {
@@ -96,10 +88,12 @@ fn group_items<'a>(items: &[&'a Item]) -> Vec<(&'static str, Vec<&'a Item>)> {
 }
 
 fn card_columns(width: i32) -> usize {
-    if width >= 760 {
+    if width >= 740 {
         4
-    } else {
+    } else if width >= 550 {
         3
+    } else {
+        2
     }
 }
 
@@ -215,7 +209,7 @@ fn item_by_key(key: &str) -> Option<&'static Item> {
     settings::items().iter().find(|i| i.key == key)
 }
 
-fn set_accessible_label<W: IsA<gtk4::Widget> + IsA<gtk4::accessible::Accessible>>(
+fn set_accessible_label<W: IsA<gtk4::Widget> + IsA<gtk4::Accessible>>(
     w: &W,
     text: &str,
 ) {
@@ -297,6 +291,8 @@ impl SettingsView {
         let left = GtkBox::new(Orientation::Vertical, 0);
         left.add_css_class("vaanam-settings-left");
         left.set_size_request(LEFT_W, -1);
+        // The search field expands inside; the column itself keeps its width.
+        left.set_hexpand(false);
         left.set_valign(Align::Fill);
 
         let title = Label::new(Some("Settings"));
@@ -446,7 +442,11 @@ impl SettingsView {
         *self.closed_cb.borrow_mut() = Some(Rc::new(f));
     }
 
+    /// The file changed on disk. The same content changes nothing, so a slider in use stays.
     pub fn refresh(&self, root: serde_json::Value) {
+        if *self.root_value.borrow() == root {
+            return;
+        }
         *self.root_value.borrow_mut() = root;
         self.suppress.set(true);
         self.rebuild_right();
@@ -525,37 +525,44 @@ impl SettingsView {
         let soft = accent_rgba(&accent, 0.14);
         let softer = accent_rgba(&accent, 0.08);
         let css = format!(
-            ".vaanam-settings {{ background-color: rgba(9,12,21,0.90); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }}\n\
-             .vaanam-settings-left {{ background-color: rgba(255,255,255,0.03); border-right: 1px solid rgba(255,255,255,0.06); border-top-left-radius: 20px; border-bottom-left-radius: 20px; padding: 18px 12px; }}\n\
+            ".vaanam-settings {{ background-image: none; background-color: rgba(9,12,21,0.965); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }}\n\
+             .vaanam-settings-left {{ background-image: none; background-color: rgba(255,255,255,0.03); border-right: 1px solid rgba(255,255,255,0.06); border-top-left-radius: 20px; border-bottom-left-radius: 20px; padding: 18px 12px; }}\n\
              .vaanam-settings-title {{ font-size: 20px; font-weight: 300; color: rgba(255,255,255,0.92); margin: 4px 8px 12px 8px; }}\n\
-             .vaanam-settings-search {{ background-color: rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: rgba(255,255,255,0.90); border: none; outline: none; margin: 0 4px 12px 4px; }}\n\
-             .vaanam-settings-page {{ background-color: transparent; border: none; border-radius: 10px; padding: 8px 10px; font-size: 13px; color: rgba(255,255,255,0.72); box-shadow: none; }}\n\
-             .vaanam-settings-page:hover {{ background-color: rgba(255,255,255,0.06); }}\n\
-             .vaanam-settings-page-active {{ color: {}; background-color: {}; }}\n\
-             .vaanam-settings-config {{ background-color: transparent; border: none; color: rgba(255,255,255,0.35); font-size: 11px; padding: 6px 8px; box-shadow: none; }}\n\
+             .vaanam-settings-search {{ background-image: none; background-color: rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: rgba(255,255,255,0.90); border: none; outline: none; margin: 0 4px 12px 4px; }}\n\
+             .vaanam-settings-page {{ background-image: none; background-color: transparent; border: none; border-radius: 10px; padding: 8px 10px; font-size: 13px; color: rgba(255,255,255,0.72); box-shadow: none; }}\n\
+             .vaanam-settings-page:hover {{ background-image: none; background-color: rgba(255,255,255,0.06); }}\n\
+             .vaanam-settings-page-active {{ color: {}; background-image: none; background-color: {}; }}\n\
+             .vaanam-settings-config {{ background-image: none; background-color: transparent; border: none; color: rgba(255,255,255,0.35); font-size: 11px; padding: 6px 8px; box-shadow: none; }}\n\
              .vaanam-settings-right {{ padding: 28px; }}\n\
              .vaanam-settings-page-title {{ font-size: 22px; font-weight: 400; color: rgba(255,255,255,0.94); margin-bottom: 18px; }}\n\
              .vaanam-settings-group-title {{ font-size: 11px; letter-spacing: 2px; color: {}; font-weight: 600; margin: 18px 0 8px 2px; }}\n\
-             .vaanam-settings-card {{ background-color: rgba(255,255,255,0.04); border-radius: 14px; border: 1px solid rgba(255,255,255,0.06); }}\n\
+             .vaanam-settings-card {{ background-image: none; background-color: rgba(255,255,255,0.04); border-radius: 14px; border: 1px solid rgba(255,255,255,0.06); }}\n\
              .vaanam-settings-row {{ padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,0.06); }}\n\
              .vaanam-settings-row-last {{ border-bottom: none; }}\n\
              .vaanam-settings-label {{ font-size: 14px; color: rgba(255,255,255,0.92); }}\n\
              .vaanam-settings-help {{ font-size: 12px; color: rgba(255,255,255,0.55); }}\n\
              .vaanam-settings-value {{ font-size: 12px; color: rgba(255,255,255,0.72); font-feature-settings: \"tnum\"; min-width: 64px; }}\n\
-             .vaanam-settings-reset {{ background-color: rgba(255,255,255,0.06); border: none; border-radius: 999px; min-width: 24px; min-height: 24px; padding: 0; color: rgba(255,255,255,0.70); box-shadow: none; }}\n\
-             .vaanam-settings-reset:hover {{ background-color: rgba(255,255,255,0.12); }}\n\
-             .vaanam-settings-choice {{ background-color: rgba(255,255,255,0.06); border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; color: rgba(255,255,255,0.72); box-shadow: none; }}\n\
-             .vaanam-settings-choice-active {{ background-color: {}; color: {}; }}\n\
-             .vaanam-settings-text {{ background-color: rgba(255,255,255,0.06); border-radius: 8px; padding: 6px 8px; font-size: 12px; color: rgba(255,255,255,0.90); border: none; outline: none; }}\n\
+             .vaanam-settings-reset {{ background-image: none; background-color: rgba(255,255,255,0.06); border: none; border-radius: 999px; min-width: 24px; min-height: 24px; padding: 0; color: rgba(255,255,255,0.70); box-shadow: none; }}\n\
+             .vaanam-settings-reset:hover {{ background-image: none; background-color: rgba(255,255,255,0.12); }}\n\
+             .vaanam-settings-choice {{ background-image: none; background-color: rgba(255,255,255,0.06); border: none; border-radius: 8px; padding: 6px 10px; font-size: 12px; color: rgba(255,255,255,0.72); box-shadow: none; }}\n\
+             .vaanam-settings-choice-active {{ background-image: none; background-color: {}; color: {}; }}\n\
+             .vaanam-settings-text {{ background-image: none; background-color: rgba(255,255,255,0.06); border-radius: 8px; padding: 6px 8px; font-size: 12px; color: rgba(255,255,255,0.90); border: none; outline: none; }}\n\
              .vaanam-settings-font-preview {{ font-size: 12px; color: rgba(255,255,255,0.55); margin-top: 4px; }}\n\
-             .vaanam-settings-sky-card {{ background-color: transparent; border: 2px solid transparent; border-radius: 14px; padding: 4px; box-shadow: none; }}\n\
-             .vaanam-settings-sky-card:hover {{ background-color: rgba(255,255,255,0.04); }}\n\
-             .vaanam-settings-sky-current {{ border: 2px solid {}; background-color: {}; }}\n\
-             .vaanam-settings-sky-thumb {{ border-radius: 12px; background-color: rgba(255,255,255,0.04); }}\n\
-             .vaanam-settings-sky-shine {{ border-radius: 12px; background-color: rgba(255,255,255,0.0); }}\n\
-             .vaanam-settings-sky-card:hover .vaanam-settings-sky-shine {{ background-color: rgba(255,255,255,0.10); }}\n\
+             .vaanam-settings-sky-card {{ background-image: none; background-color: transparent; border: 2px solid transparent; border-radius: 14px; padding: 4px; box-shadow: none; }}\n\
+             .vaanam-settings-sky-card:hover {{ background-image: none; background-color: rgba(255,255,255,0.04); }}\n\
+             .vaanam-settings-sky-current {{ border: 2px solid {}; background-image: none; background-color: {}; }}\n\
+             .vaanam-settings-sky-thumb {{ border-radius: 12px; background-image: none; background-color: rgba(255,255,255,0.04); }}\n\
+             .vaanam-settings-sky-shine {{ border-radius: 12px; background-image: none; background-color: rgba(255,255,255,0.0); }}\n\
+             .vaanam-settings-sky-card:hover .vaanam-settings-sky-shine {{ background-image: none; background-color: rgba(255,255,255,0.10); }}\n\
              .vaanam-settings-sky-label {{ font-size: 12px; color: rgba(255,255,255,0.78); margin-top: 4px; }}\n\
-             .vaanam-settings-sky-check {{ color: {}; font-size: 12px; font-weight: 700; background-color: rgba(9,12,21,0.75); border-radius: 999px; padding: 1px 5px; }}\n\
+             .vaanam-settings-sky-check {{ color: {}; font-size: 12px; font-weight: 700; background-image: none; background-color: rgba(9,12,21,0.75); border-radius: 999px; padding: 1px 5px; }}\n\
+             .vaanam-settings button:focus-visible {{ outline: 2px solid {}; outline-offset: 1px; }}\n\
+             .vaanam-settings switch {{ background-image: none; background-color: rgba(255,255,255,0.14); border: none; }}\n\
+             .vaanam-settings switch:checked {{ background-image: none; background-color: {}; }}\n\
+             .vaanam-settings scale trough {{ background-image: none; background-color: rgba(255,255,255,0.12); border: none; min-height: 4px; border-radius: 2px; margin: 0; }}\n\
+             .vaanam-settings scale highlight {{ background-image: none; background-color: {}; border: none; border-radius: 2px; margin: 0; min-height: 4px; }}\n\
+             .vaanam-settings-choice:hover {{ background-image: none; background-color: rgba(255,255,255,0.12); }}\n\
+             .vaanam-settings dropdown > button {{ background-image: none; background-color: rgba(255,255,255,0.06); border: none; box-shadow: none; color: rgba(255,255,255,0.90); }}\n\
              .vaanam-settings-nothing {{ font-size: 13px; color: rgba(255,255,255,0.45); padding: 24px 0; }}\n",
             accent,
             soft,
@@ -564,6 +571,9 @@ impl SettingsView {
             accent,
             accent,
             softer,
+            accent,
+            accent,
+            accent,
             accent
         );
         self.css.load_from_string(&css);
@@ -699,7 +709,9 @@ impl SettingsView {
     }
 
     fn build_row(&self, item: &'static Item, last: bool) -> GtkBox {
-        let row = GtkBox::new(Orientation::Horizontal, 12);
+        // The sky pictures need the whole width: the text goes above them.
+        let wide = matches!(item.kind, Kind::Sky);
+        let row = GtkBox::new(if wide { Orientation::Vertical } else { Orientation::Horizontal }, 12);
         row.add_css_class("vaanam-settings-row");
         if last {
             row.add_css_class("vaanam-settings-row-last");
@@ -733,11 +745,11 @@ impl SettingsView {
 
         let right = GtkBox::new(Orientation::Horizontal, 8);
         right.set_valign(Align::Center);
-        right.set_halign(Align::End);
+        right.set_halign(if wide { Align::Start } else { Align::End });
 
         let root = self.root_value.borrow().clone();
         let shown = settings::shown(&root, item.key);
-        if !is_default(&root, item.key) {
+        if !wide && !is_default(&root, item.key) {
             let reset = Button::new();
             reset.add_css_class("vaanam-settings-reset");
             reset.set_label("\u{21ba}");
@@ -990,7 +1002,7 @@ impl SettingsView {
         overlay.set_size_request(SKY_CARD_W, SKY_CARD_H);
         overlay.add_css_class("vaanam-settings-sky-thumb");
 
-        let thumb: gtk4::Widget = self.sky_gradient_widget(name);
+        let thumb = self.sky_picture(name).unwrap_or_else(|| self.sky_gradient_widget(name));
         overlay.set_child(Some(&thumb));
 
         let shine = GtkBox::new(Orientation::Vertical, 0);
@@ -1030,6 +1042,19 @@ impl SettingsView {
         });
 
         btn
+    }
+
+    /// The real picture of the sky, or None when there is none for this name.
+    fn sky_picture(&self, name: &str) -> Option<gtk4::Widget> {
+        let bytes = gtk4::glib::Bytes::from_static(crate::skythumbs::get(name)?);
+        let texture = gtk4::gdk::Texture::from_bytes(&bytes).ok()?;
+        let pic = gtk4::Picture::for_paintable(&texture);
+        pic.set_content_fit(gtk4::ContentFit::Cover);
+        pic.set_can_shrink(true);
+        pic.set_size_request(SKY_CARD_W, SKY_CARD_H);
+        pic.set_overflow(gtk4::Overflow::Hidden);
+        pic.add_css_class("vaanam-settings-sky-thumb");
+        Some(pic.upcast())
     }
 
     fn sky_gradient_widget(&self, name: &str) -> gtk4::Widget {
@@ -1213,10 +1238,11 @@ mod tests {
     }
 
     #[test]
-    fn card_columns_is_three_or_four() {
-        assert_eq!(card_columns(400), 3);
-        assert_eq!(card_columns(759), 3);
-        assert_eq!(card_columns(760), 4);
+    fn card_columns_fit_the_width() {
+        assert_eq!(card_columns(400), 2);
+        assert_eq!(card_columns(550), 3);
+        assert_eq!(card_columns(739), 3);
+        assert_eq!(card_columns(740), 4);
         assert_eq!(card_columns(1200), 4);
     }
 
@@ -1245,7 +1271,8 @@ mod tests {
     fn hex_to_rgb_parses_short_and_long() {
         assert_eq!(hex_to_rgb("#ff0080"), (255, 0, 128));
         assert_eq!(hex_to_rgb("#f08"), (255, 0, 136));
-        assert_eq!(hex_to_rgb("bad"), (255, 255, 255));
+        // "bad" is a valid 3-digit hex (#bbaadd); use a string that is not hex.
+        assert_eq!(hex_to_rgb("xyz"), (255, 255, 255));
     }
 
     #[test]
@@ -1265,8 +1292,10 @@ mod tests {
     fn sky_theme_name_reads_theme() {
         let root = json!({"theme": "ember"});
         assert_eq!(sky_theme_name(&root), "ember");
+        // An empty root falls back to the default theme from the settings table.
         let root = json!({});
-        assert_eq!(sky_theme_name(&root), "sky");
+        let default_theme = settings::shown(&root, "theme");
+        assert_eq!(sky_theme_name(&root), default_theme.as_str().unwrap_or("sky"));
     }
 
     #[test]

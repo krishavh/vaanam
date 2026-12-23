@@ -1737,12 +1737,7 @@ impl Sky {
         } else if let Some(d) = self.sky_time {
             d
         } else {
-            let lt = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs() as f64)
-                .unwrap_or(0.0);
-            let local = lt % 86400.0;
-            (local / 86400.0) as f32
+            local_day()
         };
         let moonage = self.moon_age_now();
 
@@ -2651,6 +2646,18 @@ fn compile_program(
     }
 }
 
+/// The local time of day as 0..1 (0 = midnight, 0.5 = noon).
+fn local_day() -> f32 {
+    match gtk4::glib::DateTime::now_local() {
+        Ok(d) => day_fraction(d.hour(), d.minute(), d.second()),
+        Err(_) => 0.76,
+    }
+}
+
+fn day_fraction(h: i32, m: i32, s: i32) -> f32 {
+    ((h * 3600 + m * 60 + s) as f64 / 86400.0) as f32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2668,6 +2675,15 @@ mod tests {
             now += tick_period_us;
         }
         frames
+    }
+
+    #[test]
+    fn the_sky_uses_the_local_clock() {
+        assert!((day_fraction(14, 24, 0) - 0.6).abs() < 1e-4);
+        let d = gtk4::glib::DateTime::now_local().unwrap();
+        let want = day_fraction(d.hour(), d.minute(), d.second());
+        let diff = (local_day() - want).abs();
+        assert!(diff < 0.001 || diff > 0.999);
     }
 
     #[test]

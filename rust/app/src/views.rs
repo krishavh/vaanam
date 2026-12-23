@@ -761,6 +761,16 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
         });
     }
 
+    {
+        let tasks = crate::extras2::project_tasks(state);
+        entries.extend(tasks);
+    }
+
+    {
+        let snips = crate::extras2::snippet_entries();
+        entries.extend(snips);
+    }
+
     // On an empty query the first rows are the most useful actions.
     let mut first: Vec<crate::omni::Entry> = Vec::new();
     let mac = crate::os::is_mac();
@@ -822,7 +832,7 @@ fn run_bar_entry(state: &Rc<RefCell<State>>, entry: &crate::omni::Entry, alt: bo
         crate::omni::What::Action => {
             crate::run_action(state, &entry.id, None, crate::coach::Via::Overlay);
         }
-        crate::omni::What::Command => {
+        crate::omni::What::Command | crate::omni::What::Task => {
             if alt {
                 let cwd = active_term(state).and_then(|t| t.cwd());
                 crate::add_tab(state, cwd.as_deref(), None);
@@ -832,6 +842,9 @@ fn run_bar_entry(state: &Rc<RefCell<State>>, entry: &crate::omni::Entry, alt: bo
             } else if let Some(t) = active_term(state) {
                 t.set_prompt_text(&entry.id);
             }
+        }
+        crate::omni::What::Snippet => {
+            crate::extras2::take_snippet(state, &entry.id);
         }
         crate::omni::What::Host => {
             let data_dir = crate::focus_data_dir();
@@ -867,7 +880,6 @@ fn run_bar_entry(state: &Rc<RefCell<State>>, entry: &crate::omni::Entry, alt: bo
             copy_clipboard(&entry.id);
             toast(state, &format!("COPIED {}", entry.id), 2000);
         }
-        _ => {}
     }
     crate::focus_focus_terminal(state);
 }
@@ -1032,9 +1044,9 @@ fn cell_at(term: &Term, x: f64, y: f64) -> (i64, i64) {
     if cw <= 0.0 || ch <= 0.0 {
         return (0, 0);
     }
-    let top = t.vadjustment().map(|a| a.value()).unwrap_or(0.0);
+    let top = crate::term::top_row(t);
     let col = (x / cw).floor() as i64;
-    let row = top as i64 + (y / ch).floor() as i64;
+    let row = top.floor() as i64 + (y / ch).floor() as i64;
     (col.max(0), row.max(0))
 }
 
@@ -1378,23 +1390,23 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             let opened_at: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
             let opened_at_c = opened_at.clone();
             let hover_open_c2 = hover_open.clone();
-            a.connect_value_changed(move |adj| {
+            a.connect_value_changed(move |_adj| {
+                let cur = crate::term::top_row(term_c.widget());
                 if !hover_open_c2.get() {
-                    opened_at_c.set(Some(adj.value()));
+                    opened_at_c.set(Some(cur));
                     return;
                 }
                 let base = match opened_at_c.get() {
                     Some(v) => v,
                     None => {
-                        opened_at_c.set(Some(adj.value()));
+                        opened_at_c.set(Some(cur));
                         return;
                     }
                 };
-                let row = term_c.widget().char_height().max(1) as f64;
-                if (adj.value() - base).abs() < row {
+                if (cur - base).abs() < 1.0 {
                     return;
                 }
-                opened_at_c.set(Some(adj.value()));
+                opened_at_c.set(Some(cur));
                 if let Some(id) = pending_c.take() {
                     id.remove();
                 }

@@ -515,7 +515,7 @@ impl Ghost {
             Some(n) => n,
             None => {
                 if crate::os::is_mac() {
-                    "bash".to_string()
+                    "zsh".to_string()
                 } else {
                     *self.last_fg.borrow_mut() = String::new();
                     self.last_fg_check.set(Some(std::time::Instant::now()));
@@ -871,13 +871,9 @@ impl Ghost {
         let (col, row) = self.term.cursor_position();
         let cols = self.term.column_count();
         let rows = self.term.row_count();
-        let top = self
-            .term
-            .vadjustment()
-            .map(|a| a.value())
-            .unwrap_or(0.0) as i64;
-        let y_row = row - top;
-        if y_row < 0 || y_row >= rows {
+        let top = crate::term::top_row(&self.term);
+        let y_row = row as f64 - top;
+        if y_row < 0.0 || y_row >= rows as f64 {
             *self.why.borrow_mut() = "no-room";
             self.hide();
             return;
@@ -912,7 +908,7 @@ impl Ghost {
             let h = plain.pixel_size().1 as f64;
             (ch as f64 - h) / 2.0 + base - own
         };
-        let mt = ((y_row * ch) as f64 + up).round().max(0.0) as i32;
+        let mt = (y_row * ch as f64 + up).round().max(0.0) as i32;
         if self.last_ms.get() != ms {
             self.label.set_margin_start(ms);
             self.last_ms.set(ms);

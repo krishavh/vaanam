@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>net.hd.Vaanam</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Vaanam</name>
+  <summary>A terminal under a living sky</summary>
+  <description>
+    <p>Vaanam is a terminal emulator that draws a living sky behind your shell. Stars, meteors and embers move with the work you do.</p>
+    <p>It keeps your tabs, splits and scrollback, and it reads your shell history to suggest the next command. A command that fails can offer a fix.</p>
+    <p>Everything runs on your machine. No account, no telemetry, no network unless you ask for it.</p>
+    <ul>
+      <li>Tabs, splits and a session that survives a restart</li>
+      <li>Type-ahead from history, commands and hosts</li>
+      <li>Command badges, duration and exit status</li>
+      <li>Focus sprints and a day recap</li>
+      <li>Optional on-device plain-English router</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">net.hd.Vaanam.desktop</launchable>
+  <url type="homepage">https://github.com/krishavh/vaanam</url>
+  <url type="bugtracker">https://github.com/krishavh/vaanam/issues</url>
+  <url type="vcs-browser">https://github.com/krishavh/vaanam</url>
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/krishavh/vaanam/main/site/img/hero.png</image>
+    </screenshot>
+  </screenshots>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.7.0" date="2026-12-22"/>
+  </releases>
+  <provides>
+    <binary>vaanam</binary>
+  </provides>
+  <developer id="io.github.krishavh">
+    <name>Vaanam project</name>
+  </developer>
+</component>

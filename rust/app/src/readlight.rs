@@ -88,21 +88,15 @@ fn vte_of(term: &Rc<Term>) -> Option<vte4::Terminal> {
     None
 }
 
-fn visible_rows(vte: &vte4::Terminal) -> Option<(Vec<usize>, usize, bool)> {
+fn visible_rows(vte: &vte4::Terminal) -> Option<(Vec<usize>, usize)> {
     let cols = vte.column_count();
     let rows = vte.row_count();
     if cols <= 0 || rows <= 0 {
         return None;
     }
-    let alt = vte.row_count() > 0 && {
-        // Alternate screen has no scrollback: the adjustment upper equals rows.
-        match vte.vadjustment() {
-            Some(adj) => adj.upper() <= rows as f64 + 0.5,
-            None => false,
-        }
-    };
     let mut out = Vec::with_capacity(rows as usize);
-    for r in 0..rows {
+    let top = crate::term::top_row(vte).floor() as i64;
+    for r in (0..rows).map(|r| r + top as std::ffi::c_long) {
         let (text, _) = vte.text_range_format(vte4::Format::Text, r, 0, r, cols);
         let len = match text {
             Some(g) => g.chars().count(),
@@ -110,7 +104,7 @@ fn visible_rows(vte: &vte4::Terminal) -> Option<(Vec<usize>, usize, bool)> {
         };
         out.push(len);
     }
-    Some((out, cols as usize, alt))
+    Some((out, cols as usize))
 }
 
 fn text_box(
@@ -153,7 +147,7 @@ fn measure_tab(panes: &Rc<PaneTree>) -> ([f32; 4], f32) {
             Some(v) => v,
             None => continue,
         };
-        let (rows, cols, alt) = match visible_rows(&vte) {
+        let (rows, cols) = match visible_rows(&vte) {
             Some(v) => v,
             None => continue,
         };
@@ -162,7 +156,7 @@ fn measure_tab(panes: &Rc<PaneTree>) -> ([f32; 4], f32) {
             Some(b) => b,
             None => continue,
         };
-        let s = if alt { 0.85 } else { strength as f32 };
+        let s = strength as f32;
         if s > best_strength {
             best_strength = s;
         }

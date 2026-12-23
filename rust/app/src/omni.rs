@@ -17,6 +17,7 @@ pub enum What {
     Snippet,
     Tab,
     Answer,
+    Task,
 }
 
 #[allow(dead_code)] // omni API: used by tests and the palette
@@ -49,6 +50,7 @@ fn kind_weight(w: What) -> f64 {
         What::Snippet => 4.0,
         What::Command => 0.0,
         What::Answer => 0.0,
+        What::Task => 5.0,
     }
 }
 
@@ -75,6 +77,8 @@ fn parse_prefix(q: &str) -> (Option<What>, &str) {
         (Some(What::Sky), rest)
     } else if let Some(rest) = q.strip_prefix('#') {
         (Some(What::Snippet), rest)
+    } else if let Some(rest) = q.strip_prefix('!') {
+        (Some(What::Task), rest)
     } else {
         (None, q)
     }
@@ -130,6 +134,36 @@ fn merge_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 #[allow(dead_code)] // omni API: used by tests and the palette
 fn start_page(entries: &[Entry], kind_filter: Option<What>, limit: usize) -> Vec<Hit> {
     let mut hits = Vec::new();
+    if kind_filter.is_none() || kind_filter == Some(What::Task) {
+        let mut tasks: Vec<usize> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.what == What::Task)
+            .map(|(i, _)| i)
+            .collect();
+        tasks.sort_by(|&a, &b| {
+            entries[a]
+                .title
+                .chars()
+                .count()
+                .cmp(&entries[b].title.chars().count())
+                .then_with(|| a.cmp(&b))
+        });
+        for &i in &tasks {
+            if hits.len() >= limit {
+                break;
+            }
+            hits.push(Hit {
+                entry: i,
+                score: 0.0,
+                marks: Vec::new(),
+            });
+        }
+        if kind_filter == Some(What::Task) {
+            hits.truncate(limit);
+            return hits;
+        }
+    }
     if kind_filter.is_none() || kind_filter == Some(What::Command) {
         let mut cmds: Vec<usize> = entries
             .iter()

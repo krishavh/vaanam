@@ -443,6 +443,46 @@ pub(crate) fn run_script_step(
         );
     } else if step == "state" {
         print_state(state);
+    } else if step == "tabs?" {
+        let line = state.borrow().strip_view.state_line();
+        println!("{}", line);
+    } else if let Some(rest) = step.strip_prefix("tabs:move:") {
+        let mut parts = rest.splitn(2, ':');
+        let a = parts.next().unwrap_or("");
+        let b = parts.next().unwrap_or("");
+        match (a.parse::<usize>(), b.parse::<usize>()) {
+            (Ok(from), Ok(to)) => {
+                let sv = state.borrow().strip_view.clone();
+                let order = sv.order();
+                if from < order.len() && to < order.len() && from != to {
+                    let id = order[from];
+                    let mut new_order = order.clone();
+                    new_order.remove(from);
+                    new_order.insert(to, id);
+                    let mut s = state.borrow_mut();
+                    let mut old: Vec<Tab> = std::mem::take(&mut s.tabs);
+                    let mut new_tabs = Vec::with_capacity(old.len());
+                    for id in &new_order {
+                        if let Some(pos) = old.iter().position(|t| t.id == *id) {
+                            new_tabs.push(old.remove(pos));
+                        }
+                    }
+                    new_tabs.append(&mut old);
+                    s.tabs = new_tabs;
+                }
+            }
+            _ => println!("SCRIPT bad step {}", step),
+        }
+    } else if let Some(text) = step.strip_prefix("tabs:rename:") {
+        let (sv, id) = {
+            let s = state.borrow();
+            (s.strip_view.clone(), s.active_id)
+        };
+        sv.set_name(id, Some(text));
+        let mut s = state.borrow_mut();
+        if let Some(t) = s.tabs.iter_mut().find(|t| t.id == id) {
+            t.name = Some(text.to_string());
+        }
     } else if step == "frame?" {
         let line = {
             let s = state.borrow();
@@ -459,6 +499,12 @@ pub(crate) fn run_script_step(
         views::bar_set_query(state, text);
     } else if step == "bar?" {
         println!("BAR {}", views::bar_state_line(state));
+    } else if step == "kolam?" {
+        println!("{}", kolamglue::debug_line(state));
+    } else if step == "kolam:open" {
+        kolamglue::toggle(state);
+    } else if let Some(rest) = step.strip_prefix("kolam:key:") {
+        let _ = kolamglue::key(state, rest);
     } else if step == "stars" {
         views::toggle(state);
     } else if step == "stars?" {
@@ -481,11 +527,7 @@ pub(crate) fn run_script_step(
                 Some(t) => {
                     let term = t.panes.active();
                     let ok = term.jump_command(dir);
-                    let top = term
-                        .widget()
-                        .vadjustment()
-                        .map(|a| a.value().floor() as i64)
-                        .unwrap_or(0);
+                    let top = crate::term::top_row(term.widget()).floor() as i64;
                     (ok, top)
                 }
                 None => (false, 0),
@@ -835,6 +877,104 @@ pub(crate) fn run_script_step(
             "SESSION restored={} tabs={} panes={} save_ok={} last_bytes={}",
             restored, tabs, panes, save_ok, last_bytes
         );
+    } else if step == "settings" {
+        extras::toggle_settings(state);
+    } else if let Some(rest) = step.strip_prefix("settings:page:") {
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        let ok = sv.show_page(rest);
+        println!("SETTINGS page={} ok={}", rest, ok);
+    } else if let Some(text) = step.strip_prefix("settings:find:") {
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        sv.set_query(text);
+    } else if let Some(rest) = step.strip_prefix("settings:set:") {
+        let mut parts = rest.splitn(2, '=');
+        let key = parts.next().unwrap_or("");
+        let json = parts.next().unwrap_or("");
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        match serde_json::from_str::<serde_json::Value>(json) {
+            Ok(v) => {
+                let ok = sv.set_value(key, v);
+                println!("SETTINGS set={} ok={}", key, ok);
+            }
+            Err(e) => println!("SETTINGS bad json: {}", e),
+        }
+    } else if step == "settings?" {
+        println!("SETTINGS {}", extras::settings_line(state));
+    } else if step == "grab" {
+        extras::grab_start(state);
+    } else if let Some(rest) = step.strip_prefix("grab:letter:") {
+        let ex = state.borrow().extras.clone();
+        if !ex.grab.is_open() {
+            extras::grab_start(state);
+        }
+        if let Some(c) = rest.chars().next() {
+            let typed = ex.grab.letter(c.to_ascii_lowercase());
+            match typed {
+                grab::Typed::Done(i) => {
+                    if let Some(hit) = ex.grab.hit(i) {
+                        println!("GRAB hit={} kind={:?}", hit.text, hit.kind);
+                    }
+                    ex.grab.hide();
+                }
+                grab::Typed::Keep(_) => println!("GRAB keep"),
+                grab::Typed::None => println!("GRAB none"),
+            }
+        }
+    } else if step == "grab?" {
+        println!("GRAB {}", extras::grab_line(state));
+    } else if step == "complete" {
+        extras::complete_open(state);
+    } else if let Some(rest) = step.strip_prefix("pop:key:") {
+        let ex = state.borrow().extras.clone();
+        if ex.pop.is_open() {
+            match rest {
+                "Down" => ex.pop.step(1),
+                "Up" => ex.pop.step(-1),
+                "Page_Down" => ex.pop.step(8),
+                "Page_Up" => ex.pop.step(-8),
+                "Enter" => {
+                    if let Some(c) = ex.pop.current() {
+                        println!("POP take={}", c.text);
+                    }
+                    ex.pop.hide();
+                }
+                "Esc" => ex.pop.hide(),
+                _ => println!("SCRIPT bad step {}", step),
+            }
+        }
+    } else if step == "pop?" {
+        println!("POP {}", extras::pop_line(state));
+    } else if step == "postcard" {
+        extras::postcard(state);
+    } else if step == "lens" {
+        run_action(state, "lens", None, coach::Via::Script);
+    } else if let Some(text) = step.strip_prefix("lens:find:") {
+        let lv = state.borrow().lens.clone();
+        lv.set_query(text);
+    } else if let Some(n) = step.strip_prefix("lens:sort:") {
+        match n.parse::<usize>() {
+            Ok(v) => {
+                let lv = state.borrow().lens.clone();
+                lv.sort_by(v);
+            }
+            Err(_) => println!("SCRIPT bad step {}", step),
+        }
+    } else if step == "lens?" {
+        let lv = state.borrow().lens.clone();
+        println!("LENS {}", lv.state_line());
+    } else if step == "eta?" {
+        println!("{}", flow::eta_debug(state));
+    } else if step == "sticky?" {
+        println!("{}", extras::sticky_line(state));
     } else if step == "save" {
         if state.borrow().session_save_ok {
             save_session(state);

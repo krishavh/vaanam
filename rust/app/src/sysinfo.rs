@@ -576,7 +576,7 @@ fn sample_mac(st: &mut SamplerState) -> Snapshot {
     snap.rx_bps = st.mac_rx_bps;
     snap.tx_bps = st.mac_tx_bps;
 
-    if st.mac_sample_count % 30 == 0 {
+    if st.mac_sample_count == 1 || st.mac_sample_count % 30 == 0 {
         if let Some(text) = run_cmd("/usr/bin/pmset", &["-g", "batt"]) {
             if let Some(b) = parse_pmset(&text) {
                 st.mac_battery = Some(b);
@@ -873,17 +873,17 @@ fn parse_netstat(text: &str) -> (u64, u64) {
 fn parse_pmset(text: &str) -> Option<(f32, bool)> {
     let pct_idx = text.find('%')?;
     let before = &text[..pct_idx];
-    let digits: String = before
+    let token: String = before
         .chars()
         .rev()
-        .take_while(|c| c.is_ascii_digit())
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
         .collect::<String>()
         .chars()
         .rev()
         .collect();
-    let pct: f32 = digits.parse().ok()?;
+    let pct: f32 = token.parse().ok()?;
     let lower = text.to_ascii_lowercase();
-    let charging = if lower.contains("discharging") {
+    let charging = if lower.contains("discharging") || lower.contains("not charging") {
         false
     } else {
         lower.contains("charging") || lower.contains("charged")
@@ -1306,13 +1306,11 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
     }
 
     #[test]
-    #[ignore = "BUG: 'not charging' is reported as charging"]
     fn pmset_not_charging() {
         assert_eq!(parse_pmset("82%; not charging"), Some((82.0, false)));
     }
 
     #[test]
-    #[ignore = "BUG: fractional percent is parsed as 825 and clamped to 100"]
     fn pmset_fractional_percent() {
         assert_eq!(parse_pmset("82.5%"), Some((82.5, false)));
     }

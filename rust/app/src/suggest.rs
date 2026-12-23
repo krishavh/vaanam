@@ -309,6 +309,40 @@ fn strip_zsh_prefix(line: &str) -> String {
     line[i..].to_string()
 }
 
+/// Join zsh history continuation lines: a line ending with a backslash
+/// continues on the next line.
+fn join_zsh_continuations(lines: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut cur: Option<String> = None;
+    for raw in lines {
+        let line = raw.trim_end_matches(|c| c == '\r' || c == '\n').to_string();
+        match cur.take() {
+            Some(mut prev) => {
+                if prev.ends_with('\\') {
+                    prev.pop();
+                }
+                prev.push_str(&line);
+                if line.ends_with('\\') {
+                    cur = Some(prev);
+                } else {
+                    out.push(prev);
+                }
+            }
+            None => {
+                if line.ends_with('\\') {
+                    cur = Some(line);
+                } else {
+                    out.push(line);
+                }
+            }
+        }
+    }
+    if let Some(prev) = cur {
+        out.push(prev);
+    }
+    out
+}
+
 /// Match `^\s*alias\s+([^\s=]+)=` and return the alias name.
 fn match_alias(line: &str) -> Option<String> {
     let mut chars = line.chars().peekable();
@@ -326,12 +360,24 @@ fn match_alias(line: &str) -> Option<String> {
     if !first.is_whitespace() {
         return None;
     }
-    while let Some(&c) = chars2.peek() {
-        if c.is_whitespace() {
-            chars2.next();
-        } else {
-            break;
+    loop {
+        while let Some(&c) = chars2.peek() {
+            if c.is_whitespace() {
+                chars2.next();
+            } else {
+                break;
+            }
         }
+        if chars2.peek() == Some(&'-') {
+            while let Some(&c) = chars2.peek() {
+                if c.is_whitespace() {
+                    break;
+                }
+                chars2.next();
+            }
+            continue;
+        }
+        break;
     }
     let mut name = String::new();
     while let Some(&c) = chars2.peek() {
@@ -489,7 +535,17 @@ impl SuggestEngine {
         let mut seen: HashSet<String> = HashSet::new();
         let mut out: Vec<String> = Vec::new();
         for p in &paths {
+            let is_zsh = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(|n| n == ".zsh_history")
+                .unwrap_or(false);
             let lines = tail_lines(p, self.max_history);
+            let lines = if is_zsh {
+                join_zsh_continuations(&lines)
+            } else {
+                lines
+            };
             for raw in lines.iter().rev() {
                 let mut line = raw
                     .trim_end_matches(|c| c == '\r' || c == '\n')
@@ -685,6 +741,19 @@ impl SuggestEngine {
         }
         let table = cmdtable();
         table.get(word).map(|info| info.desc.clone())
+    }
+
+    /// Subcommands, flags and description of a command from the built-in
+    /// table. None when the command is not in the table.
+    #[allow(dead_code)]
+    pub fn table_for(&self, cmd: &str) -> Option<(Vec<String>, Vec<String>, String)> {
+        if cmd.is_empty() {
+            return None;
+        }
+        let table = cmdtable();
+        table
+            .get(cmd)
+            .map(|info| (info.subs.clone(), info.flags.clone(), info.desc.clone()))
     }
 
     /// The next word of a suffix (used for Ctrl+Right accept).
@@ -975,6 +1044,15 @@ impl SuggestEngine {
     }
 
     fn rule_path(&self, typed: &str, cwd: Option<&str>) -> Option<Suggestion> {
+        self.rule_path_with(typed, cwd, crate::os::is_mac())
+    }
+
+    fn rule_path_with(
+        &self,
+        typed: &str,
+        cwd: Option<&str>,
+        ci: bool,
+    ) -> Option<Suggestion> {
         let cwd = cwd?;
         if !Path::new(cwd).is_dir() {
             return None;
@@ -1016,6 +1094,11 @@ impl SuggestEngine {
             return None;
         }
         let dirs_only = DIR_ONLY.contains(&first.as_str());
+        let part_cmp = if ci {
+            name_part.to_lowercase()
+        } else {
+            name_part.clone()
+        };
         let mut cands: Vec<(String, bool)> = Vec::new();
         let entries = match std::fs::read_dir(&expanded) {
             Ok(e) => e,
@@ -1044,7 +1127,12 @@ impl SuggestEngine {
             if name.starts_with('.') && !name_part.starts_with('.') {
                 continue;
             }
-            if !name.starts_with(&name_part) {
+            let name_cmp = if ci {
+                name.to_lowercase()
+            } else {
+                name.clone()
+            };
+            if !name_cmp.starts_with(&part_cmp) {
                 continue;
             }
             let is_dir = entry.metadata().map(|m| m.is_dir()).unwrap_or(false);
@@ -1058,7 +1146,12 @@ impl SuggestEngine {
         }
         let comp = if cands.len() == 1 {
             let (name, is_dir) = &cands[0];
-            if name == &name_part && !is_dir {
+            let same = if ci {
+                name.to_lowercase() == part_cmp
+            } else {
+                name == &name_part
+            };
+            if same && !is_dir {
                 return None;
             }
             let mut c = name.clone();
@@ -1068,8 +1161,15 @@ impl SuggestEngine {
             c
         } else {
             let names: Vec<String> = cands.iter().map(|(n, _)| n.clone()).collect();
-            let lcp = common_prefix(&names);
-            if lcp.len() <= name_part.len() {
+            let lcp = if ci {
+                let lower: Vec<String> = names.iter().map(|n| n.to_lowercase()).collect();
+                let l = common_prefix(&lower);
+                let n_chars = l.chars().count();
+                names[0].chars().take(n_chars).collect::<String>()
+            } else {
+                common_prefix(&names)
+            };
+            if lcp.chars().count() <= name_part.chars().count() {
                 return None;
             }
             lcp
@@ -1335,6 +1435,61 @@ mod tests {
         let r = e.suggest("sudo systemctl re", Some(work), false)
             .expect("sudo systemctl re");
         assert!(r.text.starts_with("sudo systemctl re"));
+    }
+
+    #[test]
+    fn path_rules_case_insensitive_on_mac() {
+        let fx = setup();
+        let e = engine(&fx);
+        let work = fx.work.to_str().unwrap();
+        // "re" matches both README.md and reports/ (a directory), so the
+        // common prefix is "re" and there is nothing to add.
+        assert!(e.rule_path_with("cat re", Some(work), true).is_none());
+        // "rea" matches only README.md, so case-insensitive completion works.
+        let r = e
+            .rule_path_with("cat rea", Some(work), true)
+            .expect("cat rea ci");
+        assert_eq!(r.text, "cat README.md");
+        let r2 = e
+            .rule_path_with("cat REA", Some(work), true)
+            .expect("cat REA ci");
+        assert_eq!(r2.text, "cat README.md");
+        let r3 = e
+            .rule_path_with("cat readme.md", Some(work), true);
+        assert!(r3.is_none());
+        // Case-sensitive "cat rea" does not match README.md.
+        let r4 = e
+            .rule_path_with("cat rea", Some(work), false);
+        assert!(r4.is_none());
+        // Case-sensitive "cat re" matches the directory reports/.
+        let r5 = e
+            .rule_path_with("cat re", Some(work), false)
+            .expect("cat re cs");
+        assert_eq!(r5.text, "cat reports/");
+    }
+
+    #[test]
+    fn zsh_continuation_and_alias_flags() {
+        let fx = setup();
+        let zsh = fx.home.join(".zsh_history");
+        std::fs::write(
+            &zsh,
+            ": 1700000000:0;git commit -m \"one \\\ntwo\"\n: 1700000001:0;ls -la\n",
+        )
+        .expect("write zsh");
+        let mut e = SuggestEngine::new(
+            Some(&zsh),
+            4000,
+            Some(fx.bindir.to_str().unwrap_or("")),
+            Some(&fx.home),
+        );
+        e.load();
+        assert!(e.history.iter().any(|l| l == "git commit -m \"one two\""));
+        assert!(e.history.iter().any(|l| l == "ls -la"));
+        assert!(!e.history.iter().any(|l| l == "two\""));
+        assert_eq!(match_alias("alias -g foo=bar"), Some("foo".to_string()));
+        assert_eq!(match_alias("alias -s txt=cat"), Some("txt".to_string()));
+        assert_eq!(match_alias("alias -g -s x=y"), Some("x".to_string()));
     }
 
     #[test]

@@ -11,9 +11,8 @@ use gtk4::prelude::*;
 use gtk4::{pango, DrawingArea, Label};
 use vte4::prelude::*;
 
-const HEADER_BG: &str = "rgba(8,11,20,0.86)";
+const HEADER_BG: &str = "rgba(8,11,20,0.97)";
 const FAIL_COLOR: &str = "#ff6b7f";
-const LONG_COLOR: &str = "#ffd08a";
 const MAP_WIDTH: i32 = 10;
 const MAP_BAR_W: i32 = 6;
 const MAP_BAR_H: i32 = 2;
@@ -128,7 +127,6 @@ pub struct Sticky {
     map_first: Cell<i64>,
     map_last: Cell<i64>,
     map_height: Cell<i32>,
-    map_fade_gen: Cell<u64>,
     me: RefCell<Weak<Sticky>>,
 }
 
@@ -207,23 +205,10 @@ impl Sticky {
             map_first: Cell::new(0),
             map_last: Cell::new(0),
             map_height: Cell::new(0),
-            map_fade_gen: Cell::new(0),
             me: RefCell::new(weak.clone()),
         });
 
-        // CSS for the header background and border.
-        let display = term.display();
-        let provider = gtk4::CssProvider::new();
-        gtk4::style_context_add_provider_for_display(
-            &display,
-            &provider,
-            gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
-        let css = format!(
-            ".vaanam-sticky-header {{ background-color: {}; border-bottom: 1px solid rgba(255,255,255,0.25); padding: 4px 8px; }}",
-            HEADER_BG
-        );
-        provider.load_from_string(&css);
+        install_css(&term.display());
 
         // Adjustment listeners.
         if let Some(adj) = term.vadjustment() {
@@ -359,17 +344,6 @@ impl Sticky {
         *self.jump_cb.borrow_mut() = Some(Box::new(f));
     }
 
-    pub fn state_line(&self) -> String {
-        let shown = self.header_shown.get();
-        let line = self.header_cmd.text().to_string();
-        let marks = self.map_marks.borrow().len();
-        let map = self.map.is_visible();
-        format!(
-            "STICKY shown={} line=\"{}\" marks={} map={}",
-            shown, line, marks, map
-        )
-    }
-
     fn schedule_update(&self) {
         if self.destroyed.get() || self.pending.get() {
             return;
@@ -388,16 +362,13 @@ impl Sticky {
         if self.destroyed.get() {
             return;
         }
-        let adj = match self.term.vadjustment() {
-            Some(a) => a,
-            None => {
-                self.hide_header();
-                return;
-            }
-        };
-        let upper = adj.upper();
-        let page = adj.page_size();
-        let alt = upper <= page + 0.5;
+        if self.term.vadjustment().is_none() {
+            self.hide_header();
+            return;
+        }
+        let (lo, upper) = crate::term::rows_total(&self.term);
+        let page = crate::term::page_rows(&self.term);
+        let alt = upper - lo <= page + 0.5;
         let rows = self.term.row_count();
         if !self.enabled.get() || alt || rows < 6 {
             self.hide_header();
@@ -406,7 +377,7 @@ impl Sticky {
         }
         self.map.set_visible(true);
 
-        let top = adj.value().floor() as i64;
+        let top = crate::term::top_row(&self.term).floor() as i64;
         let cursor_row = upper as i64 - 1;
         let cmds = self.cmds.borrow().clone();
         let idx = owner(&cmds, top, cursor_row);
@@ -418,8 +389,9 @@ impl Sticky {
         }
 
         // Map marks.
-        let first = adj.lower() as i64;
-        let last = upper as i64;
+        let (first, last) = crate::term::rows_total(&self.term);
+        let first = first as i64;
+        let last = last as i64;
         let h = self.map.height();
         let m = marks(&cmds, first, last, h);
         *self.map_marks.borrow_mut() = m;
@@ -564,12 +536,10 @@ impl Sticky {
                 return;
             }
         }
-        if let Some(adj) = self.term.vadjustment() {
-            let upper = adj.upper();
-            let page = adj.page_size();
-            let val = (norm * upper - page / 2.0).clamp(adj.lower(), (upper - page).max(adj.lower()));
-            adj.set_value(val);
-        }
+        let (lo, upper) = crate::term::rows_total(&self.term);
+        let page = crate::term::page_rows(&self.term);
+        let val = (lo + norm * (upper - lo) - page / 2.0).clamp(lo, (upper - page).max(lo));
+        crate::term::set_top_row(&self.term, val);
         self.map_visible_until.set(
             glib::monotonic_time() / 1_000_000 + MAP_FADE_MS as i64,
         );
@@ -579,15 +549,14 @@ impl Sticky {
     fn map_drag(&self, _dy: f64) {
         // Drag updates are relative; use the current pointer position via the
         // gesture's last y is not available here, so we scroll by the delta.
-        if let Some(adj) = self.term.vadjustment() {
-            let upper = adj.upper();
-            let page = adj.page_size();
-            let h = self.map.height() as f64;
-            if h > 0.0 {
-                let delta = _dy / h * upper;
-                let val = (adj.value() + delta).clamp(adj.lower(), (upper - page).max(adj.lower()));
-                adj.set_value(val);
-            }
+        let (lo, upper) = crate::term::rows_total(&self.term);
+        let page = crate::term::page_rows(&self.term);
+        let h = self.map.height() as f64;
+        if h > 0.0 {
+            let delta = _dy / h * (upper - lo);
+            let cur = crate::term::top_row(&self.term);
+            let val = (cur + delta).clamp(lo, (upper - page).max(lo));
+            crate::term::set_top_row(&self.term, val);
         }
         self.map_visible_until.set(
             glib::monotonic_time() / 1_000_000 + MAP_FADE_MS as i64,
@@ -599,13 +568,9 @@ impl Sticky {
         if self.destroyed.get() || !self.enabled.get() {
             return;
         }
-        let adj = match self.term.vadjustment() {
-            Some(a) => a,
-            None => return,
-        };
-        let upper = adj.upper();
-        let page = adj.page_size();
-        if upper <= page + 0.5 {
+        let (lo, upper) = crate::term::rows_total(&self.term);
+        let page = crate::term::page_rows(&self.term);
+        if upper - lo <= page + 0.5 {
             return;
         }
         let now = glib::monotonic_time() / 1_000_000;
@@ -613,9 +578,10 @@ impl Sticky {
         let alpha = if visible { 1.0 } else { 0.35 };
 
         // Visible part of the scrollback as a soft white area.
-        let top = adj.value();
-        let y0 = (top / upper) * h as f64;
-        let y1 = ((top + page) / upper) * h as f64;
+        let top = crate::term::top_row(&self.term);
+        let all = (upper - lo).max(1.0);
+        let y0 = ((top - lo) / all) * h as f64;
+        let y1 = ((top + page - lo) / all) * h as f64;
         cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * alpha);
         cr.rectangle((w - MAP_BAR_W) as f64, y0, MAP_BAR_W as f64, (y1 - y0).max(1.0));
         fill(cr);
@@ -640,6 +606,22 @@ impl Sticky {
     }
 }
 
+/// CSS for the header, once for the process: every terminal has a header of its own.
+fn install_css(display: &gtk4::gdk::Display) {
+    thread_local! {
+        static DONE: Cell<bool> = const { Cell::new(false) };
+    }
+    if DONE.with(|d| d.replace(true)) {
+        return;
+    }
+    let provider = gtk4::CssProvider::new();
+    provider.load_from_string(&format!(
+        ".vaanam-sticky-header {{ background-color: {}; border-bottom: 1px solid rgba(255,255,255,0.12); padding: 4px 8px; }}",
+        HEADER_BG
+    ));
+    gtk4::style_context_add_provider_for_display(display, &provider, gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION);
+}
+
 impl Drop for Sticky {
     fn drop(&mut self) {
         self.destroyed.set(true);
@@ -654,7 +636,7 @@ fn fill(cr: &gtk4::cairo::Context) {
 
 fn hex_rgb(s: &str) -> (f64, f64, f64) {
     let h = s.trim().trim_start_matches('#');
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return (0.48, 0.64, 0.97);
     }
     let r = u8::from_str_radix(&h[0..2], 16).unwrap_or(0) as f64 / 255.0;
@@ -822,7 +804,6 @@ mod tests {
     fn constants_are_used() {
         assert!(!HEADER_BG.is_empty());
         assert!(!FAIL_COLOR.is_empty());
-        assert!(!LONG_COLOR.is_empty());
         assert!(MAP_WIDTH > 0);
         assert!(MAP_BAR_W > 0);
         assert!(MAP_BAR_H > 0);

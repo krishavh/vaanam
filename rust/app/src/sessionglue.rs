@@ -120,6 +120,7 @@ pub(crate) fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
             tabs.push(session::TabState {
                 layout,
                 active_pane,
+                name: t.name.clone(),
             });
         }
         let active_tab = s
@@ -279,6 +280,14 @@ pub(crate) fn restore_tab(
         first_text.as_deref(),
         Some(&banner),
     );
+    if let Some(name) = &tab.name {
+        let sv = state.borrow().strip_view.clone();
+        sv.set_name(tab_id, Some(name));
+        let mut s = state.borrow_mut();
+        if let Some(t) = s.tabs.iter_mut().find(|t| t.id == tab_id) {
+            t.name = Some(name.clone());
+        }
+    }
     let panes = {
         let s = state.borrow();
         match find_tab_index(&s, tab_id) {

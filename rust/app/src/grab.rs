@@ -127,10 +127,6 @@ fn cell_width(c: char) -> usize {
     }
 }
 
-fn display_width(s: &str) -> usize {
-    s.chars().map(cell_width).sum()
-}
-
 fn kind_priority(k: Kind) -> u8 {
     match k {
         Kind::Url => 0,
@@ -1014,5 +1010,29 @@ mod tests {
         let hits = find(&refs);
         assert_eq!(hits.len(), 200);
         assert_eq!(hits[0].row, 50);
+    }
+
+    /// Any text may be on the screen: nothing of it may stop the program.
+    #[test]
+    fn random_text_never_panics() {
+        let bits = [
+            "a", "7", "12", " ", "  ", "/", "~", ".", ":", "@", "-", "\"", "'", "(", ")", "[", "]", "http://", "https://", "a.rs", "e4f1a2b", "\u{e9}",
+            "\u{0ba4}\u{0bae}\u{0bbf}", "\u{1f600}", "\u{20ac}", "e\u{301}", "192.0.2.7", "8080", "2026-12-22", "&", "&#", ";", "<", ">", "<b>", "</b>",
+            "<font color=\"#ff0000\">", "</font>", "&amp;", "&#8364;", "\n",
+        ];
+        let mut x: u64 = 88172645463325252;
+        let mut next = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let len = next(40);
+            let s: String = (0..len).map(|_| bits[next(bits.len())]).collect();
+            let lines: Vec<&str> = s.split('\n').collect();
+            let hits = super::find(&lines);
+            assert_eq!(super::labels(&hits).len(), hits.len());
+        }
     }
 }

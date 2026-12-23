@@ -397,12 +397,33 @@ fn parse_json_strings(text: &str) -> Vec<String> {
         return out;
     }
     i += 1;
+    let mut depth = 0usize;
     loop {
         while i < n && (chars[i].is_whitespace() || chars[i] == ',') {
             i += 1;
         }
-        if i >= n || chars[i] == ']' {
+        if i >= n {
             break;
+        }
+        if chars[i] == ']' {
+            if depth == 0 {
+                break;
+            }
+            depth -= 1;
+            i += 1;
+            continue;
+        }
+        if chars[i] == '[' || chars[i] == '{' {
+            depth += 1;
+            i += 1;
+            continue;
+        }
+        if chars[i] == '}' {
+            if depth > 0 {
+                depth -= 1;
+            }
+            i += 1;
+            continue;
         }
         if chars[i] != '"' {
             i += 1;
@@ -438,7 +459,42 @@ fn parse_json_strings(text: &str) -> Vec<String> {
                             }
                             k += 1;
                         }
-                        if let Some(ch) = char::from_u32(v) {
+                        if (0xD800..=0xDBFF).contains(&v) && i + 1 < n && chars[i + 1] == '\\' {
+                            let save = i;
+                            let mut j = i + 1;
+                            if j < n && chars[j] == '\\' {
+                                j += 1;
+                            }
+                            if j < n && chars[j] == 'u' {
+                                j += 1;
+                                let mut v2 = 0u32;
+                                let mut k2 = 0;
+                                while k2 < 4 && j < n {
+                                    if let Some(d) = chars[j].to_digit(16) {
+                                        v2 = v2 * 16 + d;
+                                    }
+                                    j += 1;
+                                    k2 += 1;
+                                }
+                                if (0xDC00..=0xDFFF).contains(&v2) {
+                                    let cp = 0x10000 + ((v - 0xD800) << 10) + (v2 - 0xDC00);
+                                    if let Some(ch) = char::from_u32(cp) {
+                                        s.push(ch);
+                                    }
+                                    i = j - 1;
+                                } else {
+                                    i = save;
+                                    if let Some(ch) = char::from_u32(v) {
+                                        s.push(ch);
+                                    }
+                                }
+                            } else {
+                                i = save;
+                                if let Some(ch) = char::from_u32(v) {
+                                    s.push(ch);
+                                }
+                            }
+                        } else if let Some(ch) = char::from_u32(v) {
                             s.push(ch);
                         }
                     }
@@ -450,7 +506,9 @@ fn parse_json_strings(text: &str) -> Vec<String> {
                 i += 1;
             }
         }
-        out.push(s);
+        if depth == 0 {
+            out.push(s);
+        }
     }
     out
 }
@@ -495,24 +553,30 @@ pub fn remember(data_dir: &Path, alias: &str) {
 }
 
 fn valid_alias(alias: &str) -> bool {
-    if alias.is_empty() || alias.len() > 120 {
+    if alias.is_empty() || alias.len() > 120 || alias.starts_with('-') {
         return false;
     }
-    alias.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '@' | ':' | '-'))
+    alias.chars().all(|c| {
+        if c.is_whitespace() || c.is_control() {
+            return false;
+        }
+        !matches!(
+            c,
+            ';' | '&' | '|' | '<' | '>' | '(' | ')' | '$' | '`' | '\\' | '"' | '\''
+                | '*' | '?' | '[' | ']' | '{' | '}' | '!' | '~' | '#' | '=' | '%' | '^'
+                | '/'
+        )
+    })
 }
 
 pub fn ssh_command(base: &str, alias: &str) -> Option<String> {
     if !valid_alias(alias) {
         return None;
     }
-    let mut parts: Vec<&str> = base.split_whitespace().collect();
-    if parts.is_empty() {
-        parts.push("ssh");
-    }
-    let mut out = parts.join(" ");
-    out.push(' ');
-    out.push_str(alias);
-    Some(out)
+    // A line break in the setting would run half a command.
+    let b: String = base.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let b = if b.is_empty() { "ssh" } else { b.as_str() };
+    Some(format!("{} {}", b, alias))
 }
 
 pub fn matches(host: &Host, query: &str) -> bool {
@@ -537,7 +601,7 @@ pub struct SshPick {
     entry: Entry,
     list: GtkBox,
     scroll: ScrolledWindow,
-    open: RefCell<bool>,
+    open: Rc<RefCell<bool>>,
     accent: RefCell<String>,
     css: gtk4::CssProvider,
     hosts: RefCell<Vec<Host>>,
@@ -620,7 +684,7 @@ impl SshPick {
             entry: entry.clone(),
             list,
             scroll,
-            open: RefCell::new(false),
+            open: Rc::new(RefCell::new(false)),
             accent: RefCell::new("#7fe0c0".to_string()),
             css,
             hosts: RefCell::new(Vec::new()),
@@ -931,12 +995,18 @@ impl SshPick {
         let pick_cb = self.pick_cb.clone();
         let closed_cb = self.closed_cb.clone();
         let root = self.root.clone();
+        let open = self.open.clone();
+        let entry = self.entry.clone();
         btn.connect_clicked(move |_| {
+            *open.borrow_mut() = false;
+            root.set_visible(false);
+            if !entry.text().is_empty() {
+                entry.set_text("");
+            }
             let cb = pick_cb.borrow().clone();
             if let Some(f) = cb {
                 f(&alias);
             }
-            root.set_visible(false);
             let c = closed_cb.borrow().clone();
             if let Some(g) = c {
                 g();
@@ -1227,14 +1297,12 @@ Host a
     }
 
     #[test]
-    #[ignore = "BUG: object keys and nested strings are returned as top-level strings"]
     fn parse_json_strings_ignores_non_string_elements() {
         let text = "[\"a\", 1, true, null, {\"k\":\"v\"}, [\"b\"], \"c\"]";
         assert_eq!(parse_json_strings(text), vec!["a", "c"]);
     }
 
     #[test]
-    #[ignore = "BUG: JSON surrogate pairs are dropped instead of combined"]
     fn parse_json_strings_surrogate_pair_emoji() {
         let text = "[\"\\uD83D\\uDE00\"]";
         assert_eq!(parse_json_strings(text), vec!["😀"]);
@@ -1278,7 +1346,7 @@ Host a
         assert!(valid_alias("pi@box:22"));
         assert!(valid_alias("a.b_c-d"));
         assert!(!valid_alias("bad host"));
-        assert!(!valid_alias("தமிழ்"));
+        assert!(valid_alias("தமிழ்"));
         assert!(!valid_alias("a/b"));
     }
 
@@ -1289,9 +1357,75 @@ Host a
             ssh_command("ssh\t-p\n2222", "pi4"),
             Some("ssh -p 2222 pi4".to_string())
         );
-        assert_eq!(ssh_command("ssh", "தமிழ்"), None);
+        assert_eq!(ssh_command("ssh", "தமிழ்"), Some("ssh தமிழ்".to_string()));
         assert_eq!(ssh_command("ssh", &"a".repeat(120)), Some(format!("ssh {}", "a".repeat(120))));
         assert_eq!(ssh_command("ssh", &"a".repeat(121)), None);
+    }
+
+    #[test]
+    fn ssh_command_keeps_quotes() {
+        let base = "ssh -o \"ProxyCommand=/opt/homebrew/bin/nc %h %p\"";
+        assert_eq!(
+            ssh_command(base, "pi4"),
+            Some(format!("{} pi4", base))
+        );
+        assert_eq!(ssh_command("ssh", "café"), Some("ssh café".to_string()));
+        assert_eq!(ssh_command("ssh", "தமிழ்"), Some("ssh தமிழ்".to_string()));
+        assert_eq!(ssh_command("ssh", "bad host"), None);
+    }
+
+    #[test]
+    fn valid_alias_unicode() {
+        assert!(valid_alias("தமிழ்"));
+        assert!(valid_alias("café"));
+        assert!(valid_alias("e\u{0301}"));
+        assert!(valid_alias("pi@box:22"));
+        assert!(!valid_alias("a;b"));
+        assert!(!valid_alias("a b"));
+        assert!(!valid_alias("a$b"));
+    }
+
+    #[test]
+    #[ignore = "needs a screen; run alone"]
+    fn row_click_closes_picker() {
+        gtk4::init().expect("screen");
+        let pick = SshPick::new();
+        let closed = Rc::new(RefCell::new(0u32));
+        let closed2 = closed.clone();
+        pick.connect_closed(move || {
+            *closed2.borrow_mut() += 1;
+        });
+        let picked = Rc::new(RefCell::new(0u32));
+        let picked2 = picked.clone();
+        pick.connect_pick(move |_| {
+            *picked2.borrow_mut() += 1;
+        });
+        let hosts = vec![Host {
+            alias: "pi4".into(),
+            hostname: "192.0.2.10".into(),
+            user: "pi".into(),
+            port: "22".into(),
+        }];
+        pick.open(hosts);
+        assert!(pick.is_open());
+        let btn = pick.row_widgets.borrow()[0]
+            .clone()
+            .downcast::<Button>()
+            .expect("row button");
+        btn.emit_clicked();
+        assert!(!pick.is_open());
+        assert_eq!(*closed.borrow(), 1);
+        assert_eq!(*picked.borrow(), 1);
+        pick.open(vec![Host {
+            alias: "box".into(),
+            hostname: "box".into(),
+            user: "".into(),
+            port: "22".into(),
+        }]);
+        assert!(pick.is_open());
+        assert!(pick.activate_selected());
+        assert!(!pick.is_open());
+        assert_eq!(*closed.borrow(), 2);
     }
 
     #[test]

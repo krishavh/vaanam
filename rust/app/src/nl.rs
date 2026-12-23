@@ -406,6 +406,23 @@ pub(crate) fn quote_path(p: &str) -> String {
     }
 }
 
+fn is_linux_only(m: &Method) -> bool {
+    let need = m.need.as_str();
+    if matches!(
+        need,
+        "apt" | "apt-get" | "snap" | "dpkg" | "dnf" | "yum" | "pacman" | "zypper" | "systemctl"
+    ) {
+        return true;
+    }
+    let cmd = m.cmd.trim_start();
+    let prefixes = [
+        "sudo apt", "sudo snap", "sudo dpkg", "sudo dnf", "sudo yum", "sudo pacman",
+        "sudo zypper", "apt ", "apt-get ", "snap ", "dpkg ", "dnf ", "yum ", "pacman ",
+        "zypper ", "systemctl ",
+    ];
+    prefixes.iter().any(|p| cmd.starts_with(p))
+}
+
 fn tool_of(m: &Method) -> String {
     if !m.need.is_empty() {
         return m.need.clone();
@@ -649,13 +666,8 @@ impl Router {
     pub(crate) fn usable(&self, methods: &[Method]) -> Vec<Method> {
         let mut out = Vec::new();
         for m in methods {
-            if self.mac {
-                if m.need == "apt" || m.need == "snap" || m.need == "dpkg" || m.need == "apt-get" {
-                    continue;
-                }
-                if m.cmd.starts_with("sudo apt") || m.cmd.starts_with("sudo snap") {
-                    continue;
-                }
+            if self.mac && is_linux_only(m) {
+                continue;
             }
             if self.has(&m.need) {
                 out.push(m.clone());
@@ -727,8 +739,12 @@ impl Router {
                     alts,
                 ));
             }
-            if !rec.methods.is_empty() {
-                let m = &rec.methods[0];
+            let fallback = if self.mac {
+                rec.methods.iter().find(|m| !is_linux_only(m))
+            } else {
+                rec.methods.first()
+            };
+            if let Some(m) = fallback {
                 let note = if !m.need.is_empty() {
                     format!("needs {} first", m.need)
                 } else {
@@ -742,6 +758,9 @@ impl Router {
                     confident,
                     Vec::new(),
                 ));
+            }
+            if self.mac {
+                return None;
             }
             return Some(Answer::new(
                 "",
@@ -766,8 +785,12 @@ impl Router {
                     alts,
                 ));
             }
-            if !rec.uninstall.is_empty() {
-                let m = &rec.uninstall[0];
+            let fallback = if self.mac {
+                rec.uninstall.iter().find(|m| !is_linux_only(m))
+            } else {
+                rec.uninstall.first()
+            };
+            if let Some(m) = fallback {
                 let note = if !m.need.is_empty() {
                     format!("needs {} first", m.need)
                 } else {
@@ -781,6 +804,9 @@ impl Router {
                     confident,
                     Vec::new(),
                 ));
+            }
+            if self.mac {
+                return None;
             }
             return Some(Answer::new(
                 "",
@@ -805,8 +831,12 @@ impl Router {
                     alts,
                 ));
             }
-            if !rec.update.is_empty() {
-                let m = &rec.update[0];
+            let fallback = if self.mac {
+                rec.update.iter().find(|m| !is_linux_only(m))
+            } else {
+                rec.update.first()
+            };
+            if let Some(m) = fallback {
                 let note = if !m.need.is_empty() {
                     format!("needs {} first", m.need)
                 } else {
@@ -820,6 +850,9 @@ impl Router {
                     confident,
                     Vec::new(),
                 ));
+            }
+            if self.mac {
+                return None;
             }
             return Some(Answer::new(
                 "",
@@ -1209,7 +1242,11 @@ impl Router {
             return None;
         }
         if self.mac {
-            let (code, out) = (self.run)(&["brew", "list", "--versions", name], 6.0);
+            let brew = match self.path_of("brew") {
+                Some(p) => p,
+                None => return None,
+            };
+            let (code, out) = (self.run)(&[brew.as_str(), "list", "--versions", name], 6.0);
             if code == 0 && !out.trim().is_empty() {
                 return Some(Answer::new(
                     &format!("brew uninstall {}", name),
@@ -1968,5 +2005,55 @@ mod tests {
         ] {
             assert!(r.quick(line).is_none(), "expected no command for {:?}", line);
         }
+    }
+
+    #[test]
+    fn t_mac_install_no_apt_fallback() {
+        let which: WhichFn = Box::new(|_| None);
+        let run: RunFn = Box::new(fake_run);
+        let r = Router::with(which, run, true);
+        for line in &["install htop", "uninstall htop", "update htop"] {
+            if let Some(a) = r.quick(line) {
+                assert!(!a.command.contains("apt"), "line {:?} got {}", line, a.command);
+                assert!(!a.command.contains("snap"), "line {:?} got {}", line, a.command);
+                assert!(!a.command.contains("dpkg"), "line {:?} got {}", line, a.command);
+                assert!(!a.command.contains("dnf"), "line {:?} got {}", line, a.command);
+                assert!(!a.command.contains("systemctl"), "line {:?} got {}", line, a.command);
+            }
+        }
+    }
+
+    #[test]
+    fn t_mac_uninstall_lookup_no_brew() {
+        let which: WhichFn = Box::new(|_| None);
+        let called = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let called_c = called.clone();
+        let run: RunFn = Box::new(move |_argv, _t| {
+            called_c.set(called_c.get() + 1);
+            (1, String::new())
+        });
+        let r = Router::with(which, run, true);
+        assert!(r.uninstall_lookup("htop").is_none());
+        assert_eq!(called.get(), 0);
+    }
+
+    #[test]
+    fn t_mac_uninstall_lookup_uses_brew_path() {
+        let which: WhichFn = Box::new(|n: &str| {
+            if n == "brew" {
+                Some("/opt/homebrew/bin/brew".to_string())
+            } else {
+                None
+            }
+        });
+        let run: RunFn = Box::new(|argv, _t| {
+            if argv.first() == Some(&"/opt/homebrew/bin/brew") {
+                return (0, "htop 3.3\n".to_string());
+            }
+            (1, String::new())
+        });
+        let r = Router::with(which, run, true);
+        let a = r.uninstall_lookup("htop").unwrap();
+        assert_eq!(a.command, "brew uninstall htop");
     }
 }

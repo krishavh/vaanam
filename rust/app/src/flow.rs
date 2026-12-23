@@ -12,6 +12,7 @@ use vte4::TerminalExt;
 
 use crate::alertrules::{self, Alert, AlertCfg, Ended};
 use crate::cmdlog::{self, Star};
+use crate::eta;
 use crate::fixit;
 use crate::oracle;
 use crate::progress;
@@ -23,7 +24,7 @@ thread_local! {
     static RECAP_DONE: Cell<bool> = Cell::new(false);
 }
 
-fn utc_offset_now() -> i64 {
+pub fn utc_offset_now() -> i64 {
     match glib::DateTime::now_local() {
         Ok(dt) => dt.utc_offset().as_seconds(),
         Err(_) => 0,
@@ -103,7 +104,7 @@ fn now_secs() -> i64 {
 }
 
 /// Expand a leading `~` in a stored path to the home folder.
-fn expand_home(path: &str, home: &str) -> String {
+pub fn expand_home(path: &str, home: &str) -> String {
     if path == "~" {
         return home.to_string();
     }
@@ -327,6 +328,7 @@ pub struct Flow {
     moon_driver: Cell<Option<i32>>,
     gen: Cell<u64>,
     gens: RefCell<HashMap<i32, u64>>,
+    eta_labels: RefCell<HashMap<i32, gtk4::Label>>,
 }
 
 impl Flow {
@@ -334,6 +336,18 @@ impl Flow {
         let path = data_dir.join("day.jsonl");
         let mut store = cmdlog::DayStore::new(&path, 90);
         store.load(now_secs());
+        if std::env::var("VAANAM_TEST_ETA").map(|v| v == "1").unwrap_or(false) {
+            let now = now_secs();
+            for (i, ms) in [6000i64, 6050, 5980].iter().enumerate() {
+                store.add(Star {
+                    t: now - 100 - i as i64 * 100,
+                    ms: *ms,
+                    exit: 0,
+                    line: "sleep 6".to_string(),
+                    cwd: String::new(),
+                });
+            }
+        }
         let mut oracle = oracle::Oracle::new();
         for s in store.all() {
             let seen = oracle::Seen {
@@ -358,6 +372,7 @@ impl Flow {
             moon_driver: Cell::new(None),
             gen: Cell::new(0),
             gens: RefCell::new(HashMap::new()),
+            eta_labels: RefCell::new(HashMap::new()),
         }
     }
 
@@ -458,7 +473,40 @@ fn recent_lines(term: &Term, max: usize) -> Vec<String> {
     out
 }
 
-fn start_moon(state: &Rc<RefCell<State>>, term: &Rc<Term>, n: u64) {
+fn eta_label_for(flow: &Flow, term: &Rc<Term>, pid: i32) -> gtk4::Label {
+    if let Some(l) = flow.eta_labels.borrow().get(&pid) {
+        return l.clone();
+    }
+    let label = gtk4::Label::new(None);
+    label.add_css_class("vaanam-eta");
+    label.set_halign(gtk4::Align::End);
+    label.set_valign(gtk4::Align::End);
+    label.set_margin_end(8);
+    label.set_margin_bottom(4);
+    label.set_visible(false);
+    term.root().add_overlay(&label);
+    flow.eta_labels.borrow_mut().insert(pid, label.clone());
+    label
+}
+
+fn hide_eta_label(flow: &Flow, pid: i32) {
+    if let Some(l) = flow.eta_labels.borrow_mut().remove(&pid) {
+        l.set_visible(false);
+        if let Some(parent) = l.parent() {
+            if let Some(ov) = parent.downcast_ref::<gtk4::Overlay>() {
+                ov.remove_overlay(&l);
+            }
+        }
+    }
+}
+
+fn start_eta(
+    state: &Rc<RefCell<State>>,
+    term: &Rc<Term>,
+    n: u64,
+    with_moon: bool,
+    guess: Option<eta::Guess>,
+) {
     let flow = state.borrow().flow.clone();
     let pid = term.pid();
     let g = flow.gen.get() + 1;
@@ -495,7 +543,9 @@ fn start_moon(state: &Rc<RefCell<State>>, term: &Rc<Term>, n: u64) {
         let term_w2 = Rc::downgrade(&term);
         let tracker = Rc::new(RefCell::new(progress::Tracker::new()));
         let last: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
-        glib::timeout_add_local(std::time::Duration::from_millis(700), move || {
+        let guess = Rc::new(guess);
+        let start_secs = now_secs();
+        glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
             let state = match state_w2.upgrade() {
                 Some(s) => s,
                 None => return glib::ControlFlow::Break,
@@ -507,6 +557,7 @@ fn start_moon(state: &Rc<RefCell<State>>, term: &Rc<Term>, n: u64) {
                     if flow.gens.borrow().get(&pid).copied() == Some(g) {
                         flow.gens.borrow_mut().remove(&pid);
                     }
+                    hide_eta_label(&flow, pid);
                     return glib::ControlFlow::Break;
                 }
             };
@@ -515,18 +566,28 @@ fn start_moon(state: &Rc<RefCell<State>>, term: &Rc<Term>, n: u64) {
             }
             if crate::os::pid_cwd(pid).is_none() {
                 flow.gens.borrow_mut().remove(&pid);
+                hide_eta_label(&flow, pid);
                 return glib::ControlFlow::Break;
             }
-            match term.log().running() {
-                Some(r) if r.n == n => {}
+            let rec = match term.log().running() {
+                Some(r) if r.n == n => r.clone(),
                 _ => {
                     flow.gens.borrow_mut().remove(&pid);
+                    hide_eta_label(&flow, pid);
                     return glib::ControlFlow::Break;
                 }
-            }
+            };
+            let elapsed_ms = (now_secs() - start_secs).max(0) * 1000;
             let lines = recent_lines(&term, 6);
             let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
-            let p = tracker.borrow_mut().feed(&refs);
+            let real = tracker.borrow_mut().feed(&refs);
+            let p = match real {
+                Some(v) => Some(v),
+                None => match guess.as_ref().as_ref() {
+                    Some(g) => eta::progress(elapsed_ms, g),
+                    None => None,
+                },
+            };
             let prev = last.get();
             let changed = match (prev, p) {
                 (None, None) => false,
@@ -536,17 +597,80 @@ fn start_moon(state: &Rc<RefCell<State>>, term: &Rc<Term>, n: u64) {
             if changed {
                 last.set(p);
                 if is_active_term(&state, &term) {
-                    let sky = state.borrow().sky.clone();
-                    if let Some(s) = sky {
-                        s.set_progress(p);
+                    if with_moon {
+                        let sky = state.borrow().sky.clone();
+                        if let Some(s) = sky {
+                            s.set_progress(p);
+                        }
+                        flow.moon.set(p);
+                        flow.moon_driver.set(Some(pid));
                     }
-                    flow.moon.set(p);
-                    flow.moon_driver.set(Some(pid));
+                    if let Some(v) = p {
+                        let tab_id = {
+                            let s = state.borrow();
+                            s.tabs
+                                .iter()
+                                .find(|t| t.panes.terms().iter().any(|x| x.pid() == pid))
+                                .map(|t| t.id)
+                        };
+                        if let Some(tid) = tab_id {
+                            crate::set_pane_mood(
+                                &state,
+                                tid,
+                                pid,
+                                crate::tabview::Mood::Running { frac: Some(v) },
+                            );
+                        }
+                    }
                 }
             }
+            if elapsed_ms >= 5000 {
+                if let Some(g) = guess.as_ref().as_ref() {
+                    if let Some(text) = eta::left_words(elapsed_ms, g) {
+                        let label = eta_label_for(&flow, &term, pid);
+                        label.set_text(&text);
+                        label.set_visible(true);
+                    }
+                }
+            }
+            let _ = rec;
             glib::ControlFlow::Continue
         });
     });
+}
+
+pub fn eta_debug(state: &Rc<RefCell<State>>) -> String {
+    let term = match crate::active_term(state) {
+        Some(t) => t,
+        None => return "ETA guess=- sure=- left=\"-\"".to_string(),
+    };
+    let rec = match term.log().running() {
+        Some(r) => r.clone(),
+        None => return "ETA guess=- sure=- left=\"-\"".to_string(),
+    };
+    let flow = state.borrow().flow.clone();
+    let store = flow.store.borrow();
+    let past: Vec<eta::Past> = store
+        .all()
+        .iter()
+        .map(|s| eta::Past {
+            line: s.line.clone(),
+            cwd: s.cwd.clone(),
+            ms: s.ms,
+            exit: s.exit,
+            t: s.t,
+        })
+        .collect();
+    let now = now_secs();
+    let cwd = rec.cwd.clone().unwrap_or_default();
+    match eta::guess(&rec.line, &cwd, &past, now) {
+        Some(g) => {
+            let elapsed_ms = (now - rec.started).max(0) * 1000;
+            let left = eta::left_words(elapsed_ms, &g).unwrap_or_else(|| "-".to_string());
+            format!("ETA guess={} sure={:.2} left=\"{}\"", g.ms, g.sure, left)
+        }
+        None => "ETA guess=- sure=- left=\"-\"".to_string(),
+    }
 }
 
 pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
@@ -565,8 +689,29 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
             }
             let cfg = state.borrow().cfg.clone();
             let reactive = state.borrow().reactive;
-            if cfg.sky_moments && reactive && !is_fullscreen(&rec.line) {
-                start_moon(state, term, rec.n);
+            let with_moon = cfg.sky_moments && reactive && !is_fullscreen(&rec.line);
+            if with_moon || cfg.expected_time {
+                let guess = if cfg.expected_time {
+                    let flow = state.borrow().flow.clone();
+                    let store = flow.store.borrow();
+                    let past: Vec<eta::Past> = store
+                        .all()
+                        .iter()
+                        .map(|s| eta::Past {
+                            line: s.line.clone(),
+                            cwd: s.cwd.clone(),
+                            ms: s.ms,
+                            exit: s.exit,
+                            t: s.t,
+                        })
+                        .collect();
+                    let now = now_secs();
+                    let cwd = rec.cwd.clone().unwrap_or_default();
+                    eta::guess(&rec.line, &cwd, &past, now)
+                } else {
+                    None
+                };
+                start_eta(state, term, rec.n, with_moon, guess);
             }
         }
         ShellEv::Prompt => {
@@ -670,6 +815,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
             flow.last_exit.set(exit);
 
             let pid = term.pid();
+            hide_eta_label(&flow, pid);
             if flow.moon_driver.get() == Some(pid) {
                 flow.moon_driver.set(None);
                 let last = flow.moon.get();
@@ -724,6 +870,9 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                 };
                 flow.store.borrow_mut().add(star);
                 refresh_daysky(state, rec.ms, cfg.sky_moments);
+                crate::kolamglue::refresh(state);
+            } else if !scripted {
+                crate::kolamglue::command_not_kept(state);
             }
 
             let pane = term.pid();

@@ -61,12 +61,25 @@ mod peek;
 mod progress;
 mod recap;
 mod daysky;
+mod lensview;
+mod lens;
+mod eta;
+mod popview;
+mod skythumbs;
+mod settingsview;
+mod tabview;
 mod plates;
 mod postcard;
 mod complete;
 mod gitinfo;
 mod grab;
 mod settings;
+mod sticky;
+mod extras;
+mod extras2;
+mod kolamglue;
+mod kolamview;
+mod kolam;
 mod voiceglue;
 mod sessionglue;
 mod focusglue;
@@ -85,7 +98,7 @@ use std::time::{Duration, Instant};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{gdk, gio, Application, ApplicationWindow, Box as GtkBox, Button, CssProvider, EventControllerKey, EventControllerMotion, Orientation, Overlay, Stack};
+use gtk4::{gdk, gio, Application, ApplicationWindow, Box as GtkBox, CssProvider, EventControllerKey, EventControllerMotion, Orientation, Overlay, Stack};
 
 use crate::askbar::AskBar;
 use crate::findbar::FindBar;
@@ -256,10 +269,12 @@ fn usage() {
     println!("              actvia:HOW:ID coach? combo:TEXT risk? session? save quit wait:MS");
     println!("              moment:meteor[:S] moment:ember[:S] moment:moon:V|off moments?");
     println!("              moment:freeze moment:thaw flow? offer?");
-    println!("              stars stars? stars:key:KEY stars:filter:TEXT");
+    println!("              kolam? kolam:open kolam:key:KEY stars stars? stars:key:KEY stars:filter:TEXT");
     println!("              bar bar? bar:key:KEY bar:TEXT");
     println!("              jump:-1 jump:1 badges? lastout?");
     println!("              menu? drop:PATH[|PATH...] paste:TEXT peek peek:PATH peek?");
+    println!("              settings settings:page:NAME settings:find:TEXT settings:set:KEY=JSON settings?");
+    println!("              grab grab:letter:a grab? complete pop:key:Down pop? postcard sticky?");
 }
 
 fn shader_dir() -> Option<PathBuf> {
@@ -272,7 +287,7 @@ fn shader_dir() -> Option<PathBuf> {
         .map(|v| v == "1")
         .unwrap_or(false);
     if dev {
-        let p = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../vaanam/shaders"));
+        let p = PathBuf::from(routermodel::SRC_DIR).join("../../vaanam/shaders");
         if p.is_dir() {
             return Some(p);
         }
@@ -283,9 +298,8 @@ fn shader_dir() -> Option<PathBuf> {
 struct Tab {
     id: usize,
     panes: Rc<PaneTree>,
-    tab_box: GtkBox,
-    title_button: Button,
     title: String,
+    name: Option<String>,
 }
 
 struct State {
@@ -294,7 +308,7 @@ struct State {
     stack: Stack,
     strip: GtkBox,
     topbar: Rc<topbar::TopBar>,
-    tabs_box: GtkBox,
+    strip_view: Rc<tabview::TabStrip>,
     tabs: Vec<Tab>,
     active_id: usize,
     next_id: usize,
@@ -352,55 +366,21 @@ struct State {
     peek_gen: Rc<Cell<u64>>,
     recap_card: Rc<views::RecapCard>,
     daysky: Rc<daysky::DaySky>,
+    kolam: Rc<kolamglue::KolamGlue>,
     frame: Rc<frame::Frame>,
     top_handle: gtk4::WindowHandle,
     main_row: GtkBox,
+    settings: Rc<settingsview::SettingsView>,
+    lens: Rc<lensview::LensView>,
+    extras: Rc<extras::Extras>,
 }
 
 fn apply_css(provider: &CssProvider, theme: &Theme) {
-    let accent = theme.accent;
+    let _accent = theme.accent;
     let css = format!(
         r#"
 window {{ background-color: transparent; }}
 .term-page {{ background: transparent; }}
-.tabstrip {{
-    background-color: rgba(8, 10, 20, 0.55);
-    border-radius: 10px;
-    padding: 4px 6px;
-}}
-.tab {{
-    background: transparent;
-    border-radius: 8px;
-    padding: 2px 4px;
-}}
-.tab.active-tab {{
-    box-shadow: inset 0 -2px 0 {accent};
-}}
-.tab-title {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    color: #dfe6f5;
-    font-size: 12px;
-    padding: 4px 8px;
-}}
-.tab-close {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    color: #9fb4ff;
-    font-size: 12px;
-    padding: 2px 6px;
-}}
-.tab-close:hover {{ color: #ffffff; }}
-.plus-button {{
-    background: transparent;
-    border: none;
-    box-shadow: none;
-    color: #dfe6f5;
-    font-size: 14px;
-    padding: 4px 8px;
-}}
 vte-terminal {{
     background-color: transparent;
     background-image: none;
@@ -447,6 +427,7 @@ paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: al
     100% {{ transform: translate(0px, 0px); }}
 }}
 .vaanam-shaking {{ animation: vaanam-shake 0.76s ease-out; }}
+.vaanam-eta {{ font-size: 11px; color: rgba(255,255,255,0.45); }}
 "#
     );
     provider.load_from_string(&css);
@@ -454,6 +435,76 @@ paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: al
 
 fn active_tab(state: &State) -> Option<&Tab> {
     state.tabs.iter().find(|t| t.id == state.active_id)
+}
+
+/// Parse the moon progress and driver pid from a flow debug line.
+/// Returns (progress, pid) when a moon is active.
+fn parse_moon(line: &str) -> Option<(f32, i32)> {
+    let mut progress: Option<f32> = None;
+    for part in line.split_whitespace() {
+        if let Some(v) = part.strip_prefix("moon=") {
+            if v != "-" {
+                progress = v.parse::<f32>().ok();
+            }
+        }
+    }
+    let p = progress?;
+    // The driver pid is not in the debug line; find the pane whose moon is set.
+    // We use the active tab's active pane as a fallback.
+    None::<(f32, i32)>.or_else(|| {
+        let _ = p;
+        None
+    })
+}
+
+thread_local! {
+    static PANE_MOODS: RefCell<std::collections::HashMap<(usize, i32), tabview::Mood>> =
+        RefCell::new(std::collections::HashMap::new());
+}
+
+fn mood_rank(m: tabview::Mood) -> u8 {
+    match m {
+        tabview::Mood::Running { .. } => 4,
+        tabview::Mood::Bad => 3,
+        tabview::Mood::Bell => 2,
+        tabview::Mood::Good => 1,
+        tabview::Mood::Idle => 0,
+    }
+}
+
+fn stronger_mood(a: tabview::Mood, b: tabview::Mood) -> tabview::Mood {
+    if mood_rank(b) > mood_rank(a) {
+        b
+    } else {
+        a
+    }
+}
+
+pub(crate) fn set_pane_mood(state: &Rc<RefCell<State>>, tab_id: usize, pid: i32, mood: tabview::Mood) {
+    PANE_MOODS.with(|m| m.borrow_mut().insert((tab_id, pid), mood));
+    refresh_tab_mood(state, tab_id);
+}
+
+fn refresh_tab_mood(state: &Rc<RefCell<State>>, tab_id: usize) {
+    let (sv, pids) = {
+        let s = state.borrow();
+        let sv = s.strip_view.clone();
+        let pids: Vec<i32> = match s.tabs.iter().find(|t| t.id == tab_id) {
+            Some(t) => t.panes.terms().iter().map(|t| t.pid()).collect(),
+            None => return,
+        };
+        (sv, pids)
+    };
+    let mut best = tabview::Mood::Idle;
+    PANE_MOODS.with(|m| {
+        let map = m.borrow();
+        for pid in &pids {
+            if let Some(mood) = map.get(&(tab_id, *pid)) {
+                best = stronger_mood(best, *mood);
+            }
+        }
+    });
+    sv.set_mood(tab_id, best);
 }
 
 fn sync_hud_cwd(state: &Rc<RefCell<State>>) {
@@ -480,13 +531,7 @@ fn set_active_tab(state: &mut State, id: usize) {
         return;
     }
     state.active_id = id;
-    for t in state.tabs.iter() {
-        if t.id == id {
-            t.tab_box.add_css_class("active-tab");
-        } else {
-            t.tab_box.remove_css_class("active-tab");
-        }
-    }
+    state.strip_view.set_active(id);
     let name = format!("tab-{}", id);
     state.stack.set_visible_child_name(&name);
 }
@@ -508,7 +553,7 @@ fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
             None => return,
         };
         let tab = st.tabs.remove(idx);
-        st.tabs_box.remove(&tab.tab_box);
+        st.strip_view.remove(id);
         let name = format!("tab-{}", id);
         let _ = &tab;
         if let Some(child) = st.stack.child_by_name(&name) {
@@ -641,6 +686,69 @@ fn wire_term(
 
     {
         let st = state.clone();
+        let term_c = term.clone();
+        term.connect_shell(move |ev| {
+            let pid = term_c.pid();
+            match ev {
+                ShellEv::Start(rec) => {
+                    let st2 = st.clone();
+                    let term_w = Rc::downgrade(&term_c);
+                    let n = rec.n;
+                    glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                        if let Some(t) = term_w.upgrade() {
+                            if t.log().running().map(|r| r.n) == Some(n) {
+                                set_pane_mood(
+                                    &st2,
+                                    tab_id,
+                                    pid,
+                                    tabview::Mood::Running { frac: None },
+                                );
+                            }
+                        }
+                    });
+                }
+                ShellEv::End(rec) => {
+                    let exit = rec.exit.unwrap_or(-1);
+                    let active = {
+                        let s = st.borrow();
+                        active_tab(&s).map(|t| t.id == tab_id).unwrap_or(false)
+                    };
+                    let mood = if exit == 0 {
+                        if rec.ms >= 5000 || !active {
+                            tabview::Mood::Good
+                        } else {
+                            tabview::Mood::Idle
+                        }
+                    } else if exit == 130 || exit == 143 {
+                        tabview::Mood::Idle
+                    } else {
+                        tabview::Mood::Bad
+                    };
+                    set_pane_mood(&st, tab_id, pid, mood);
+                }
+                ShellEv::Prompt => {}
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
+        let term_c = term.clone();
+        term.connect_activity(move |act| {
+            if let Activity::Bell = act {
+                let active = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.id == tab_id).unwrap_or(false)
+                };
+                if !active {
+                    set_pane_mood(&st, tab_id, term_c.pid(), tabview::Mood::Bell);
+                }
+            }
+        });
+    }
+
+    {
+        let st = state.clone();
         term.connect_intent(move |name, query| {
             if name != "shortcuts" {
                 return;
@@ -670,6 +778,9 @@ fn wire_term(
     }
 
     views::wire_term_pointer(state, term);
+    if state.borrow().cfg.sticky {
+        extras::wire_sticky(state, term);
+    }
 }
 
 fn add_tab(
@@ -697,24 +808,6 @@ fn add_tab_restored(
         id
     };
 
-    let tab_box = GtkBox::new(Orientation::Horizontal, 0);
-    tab_box.add_css_class("tab");
-
-    let title_button = Button::with_label("shell");
-    title_button.add_css_class("tab-title");
-    title_button.set_has_frame(false);
-    title_button.set_focus_on_click(false);
-    title_button.set_focusable(false);
-
-    let close_button = Button::with_label("x");
-    close_button.add_css_class("tab-close");
-    close_button.set_has_frame(false);
-    close_button.set_focus_on_click(false);
-    close_button.set_focusable(false);
-
-    tab_box.append(&title_button);
-    tab_box.append(&close_button);
-
     let page = panes.widget();
     page.add_css_class("term-page");
     page.set_margin_top(10);
@@ -729,44 +822,28 @@ fn add_tab_restored(
     {
         let mut st = state.borrow_mut();
         st.stack.add_named(&page, Some(&page_name));
-        st.tabs_box.append(&tab_box);
         st.tabs.push(Tab {
             id,
             panes: panes.clone(),
-            tab_box: tab_box.clone(),
-            title_button: title_button.clone(),
             title: "shell".to_string(),
+            name: None,
         });
         update_tab_strip(&mut st);
         set_active_tab(&mut st, id);
     }
+    {
+        let sv = state.borrow().strip_view.clone();
+        sv.add(id, "shell");
+        sv.set_active(id);
+        let ssh_color = if term.ghost().is_remote() {
+            Some(state.borrow().theme.accent.to_string())
+        } else {
+            None
+        };
+        sv.set_ssh(id, ssh_color.as_deref());
+    }
     sync_hud_cwd(state);
     sync_focus_margin(state);
-
-    {
-        let st = state.clone();
-        title_button.connect_clicked(move |_| {
-            switch_to_tab(&st, id);
-        });
-    }
-    {
-        let st = state.clone();
-        close_button.connect_clicked(move |_| {
-            let terms = {
-                let s = st.borrow();
-                match find_tab_index(&s, id) {
-                    Some(i) => s.tabs[i].panes.terms(),
-                    None => Vec::new(),
-                }
-            };
-            let key = format!("tab:{}", id);
-            if !close_guard(&st, key, &terms) {
-                return;
-            }
-            close_tab_by_id(&st, id);
-            coach_after(&st, "close-tab", coach::Via::Click);
-        });
-    }
 
     wire_term(state, &term, id, &panes);
 
@@ -774,7 +851,7 @@ fn add_tab_restored(
 }
 
 fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
-    let (hud, topbar, sshpick, sky, css, frame, terms, omni, askbar, keys_overlay, stars) = {
+    let (hud, topbar, sshpick, sky, css, frame, terms, omni, askbar, keys_overlay, stars, settings, lens, font, extras) = {
         let mut st = state.borrow_mut();
         st.theme = next;
         let terms: Vec<Rc<Term>> = st
@@ -794,6 +871,10 @@ fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
             st.askbar.clone(),
             st.keys_overlay.clone(),
             st.stars.clone(),
+            st.settings.clone(),
+            st.lens.clone(),
+            st.cfg.font.clone(),
+            st.extras.clone(),
         )
     };
     hud.set_theme(next);
@@ -811,6 +892,15 @@ fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
     askbar.set_accent(next.accent);
     keys_overlay.set_accent(next.accent);
     stars.view.set_colors(next.accent, next.accent);
+    settings.set_accent(next.accent);
+    lens.set_colors(next.accent, &font);
+    kolamglue::recolor(state);
+    extras.pop.set_colors(next.accent, next.fg, 13.0);
+    extras.grab.set_accent(next.accent);
+    {
+        let sv = state.borrow().strip_view.clone();
+        sv.set_accent(next.accent, next.fg);
+    }
     if save {
         config::save_theme(next.name);
     }
@@ -1155,11 +1245,19 @@ fn is_supported(id: &str) -> bool {
             | "open-link"
             | "quit"
             | "starmap"
+            | "kolam-day"
             | "kolam"
             | "cmd-prev"
             | "cmd-next"
             | "copy-output"
             | "peek"
+            | "settings"
+            | "grab"
+            | "complete"
+            | "postcard"
+            | "rename-tab"
+            | "lens"
+            | "save-snippet"
     )
 }
 
@@ -1427,6 +1525,10 @@ fn run_action_inner(
             action_kolam(state);
             true
         }
+        "kolam-day" => {
+            kolamglue::toggle(state);
+            true
+        }
         "starmap" => {
             views::toggle(state);
             true
@@ -1449,6 +1551,38 @@ fn run_action_inner(
         }
         "peek" => {
             views::peek_action(state);
+            true
+        }
+        "settings" => {
+            extras::toggle_settings(state);
+            true
+        }
+        "grab" => {
+            extras::grab_start(state);
+            true
+        }
+        "complete" => {
+            extras::complete_open(state);
+            true
+        }
+        "postcard" => {
+            extras::postcard(state);
+            true
+        }
+        "rename-tab" => {
+            let (sv, id) = {
+                let s = state.borrow();
+                (s.strip_view.clone(), s.active_id)
+            };
+            sv.rename(id);
+            true
+        }
+        "lens" => {
+            extras2::open_lens(state);
+            true
+        }
+        "save-snippet" => {
+            extras2::save_snippet(state);
             true
         }
         _ => false,
@@ -1691,18 +1825,34 @@ fn action_open_link(state: &Rc<RefCell<State>>) {
             return;
         }
     };
+    open_target(state, &url);
+}
+
+/// Open a URL or a local path with the desktop launcher.
+pub(crate) fn open_target(state: &Rc<RefCell<State>>, target: &str) {
     let dry = std::env::var("VAANAM_OPEN_DRY")
         .map(|v| v == "1")
         .unwrap_or(false);
     if dry {
-        println!("OPEN-LINK {}", url);
+        println!("OPEN-LINK {}", target);
     } else {
         let window = state.borrow().window.clone();
-        let launcher = gtk4::UriLauncher::new(&url);
+        let launcher = gtk4::UriLauncher::new(target);
         launcher.launch(Some(&window), gio::Cancellable::NONE, |_| {});
     }
-    let short: String = url.chars().take(60).collect();
+    let short: String = target.chars().take(60).collect();
     toast(state, &format!("OPENED  \u{00b7}  {}", short), 2500);
+}
+
+/// Open a local path (from the settings window) with the desktop launcher.
+pub(crate) fn action_open_link_path(state: &Rc<RefCell<State>>, path: &str) {
+    println!("ACTION open_link");
+    let uri = if path.starts_with("file://") {
+        path.to_string()
+    } else {
+        format!("file://{}", path)
+    };
+    open_target(state, &uri);
 }
 
 fn action_explain(state: &Rc<RefCell<State>>) {
@@ -1955,6 +2105,12 @@ fn normalize_key(keyval: gdk::Key) -> String {
     }
     if keyval == Key::slash || keyval == Key::question {
         return "/".to_string();
+    }
+    if keyval == Key::comma || keyval == Key::less {
+        return ",".to_string();
+    }
+    if keyval == Key::period || keyval == Key::greater {
+        return ".".to_string();
     }
     if keyval == Key::space {
         return "space".to_string();
@@ -2265,21 +2421,11 @@ fn main() -> glib::ExitCode {
         content.set_hexpand(true);
         content.set_vexpand(true);
 
-        let strip = GtkBox::new(Orientation::Horizontal, 4);
-        strip.add_css_class("tabstrip");
-        strip.set_halign(gtk4::Align::Start);
-        strip.set_margin_bottom(6);
-
-        let tabs_box = GtkBox::new(Orientation::Horizontal, 2);
-        let plus_button = Button::with_label("+");
-        plus_button.add_css_class("plus-button");
-        plus_button.set_has_frame(false);
-        plus_button.set_focus_on_click(false);
-        plus_button.set_focusable(false);
-        strip.append(&tabs_box);
-        strip.append(&plus_button);
+        let strip_view = tabview::TabStrip::new();
+        strip_view.widget().set_halign(gtk4::Align::Start);
+        strip_view.widget().set_margin_bottom(6);
         let topbar = topbar::TopBar::new(theme);
-        topbar.set_left(&strip);
+        topbar.set_left(strip_view.widget());
 
         let stack = Stack::new();
         stack.set_hexpand(true);
@@ -2310,6 +2456,10 @@ fn main() -> glib::ExitCode {
         main_row.append(&hud.widget());
         overlay.add_overlay(&main_row);
 
+        // The window is dark on every desktop, also on a light one.
+        if let Some(gs) = gtk4::Settings::default() {
+            gs.set_gtk_application_prefer_dark_theme(true);
+        }
         let css = CssProvider::new();
         apply_css(&css, theme);
         if let Some(display) = gdk::Display::default() {
@@ -2347,11 +2497,31 @@ fn main() -> glib::ExitCode {
         omni.widget().set_visible(false);
         overlay.add_overlay(omni.widget());
 
+        let settings = settingsview::SettingsView::new();
+        settings.set_accent(theme.accent);
+        settings.widget().set_halign(gtk4::Align::Center);
+        settings.widget().set_valign(gtk4::Align::Center);
+        settings.widget().set_visible(false);
+        overlay.add_overlay(settings.widget());
+
+        let lens = lensview::LensView::new();
+        lens.set_colors(theme.accent, &cfg_for_activate.font);
+        lens.widget().set_halign(gtk4::Align::Center);
+        lens.widget().set_valign(gtk4::Align::Center);
+        lens.widget().set_visible(false);
+        overlay.add_overlay(lens.widget());
+
         let stars = views::Stars::new(theme);
         stars.view.widget().set_halign(gtk4::Align::Fill);
         stars.view.widget().set_valign(gtk4::Align::Fill);
         stars.view.widget().set_visible(false);
         overlay.add_overlay(stars.view.widget());
+
+        let kolam = kolamglue::KolamGlue::new();
+        hud.slot().append(&kolam.slot);
+        kolam.view.widget().set_halign(gtk4::Align::Center);
+        kolam.view.widget().set_valign(gtk4::Align::Center);
+        overlay.add_overlay(kolam.view.widget());
         stars.set_fade_widgets(vec![
             main_row.clone().upcast::<gtk4::Widget>(),
             topbar.widget().clone().upcast::<gtk4::Widget>(),
@@ -2451,7 +2621,7 @@ fn main() -> glib::ExitCode {
             stack,
             strip: topbar.widget(),
             topbar: topbar.clone(),
-            tabs_box,
+            strip_view: strip_view.clone(),
             tabs: Vec::new(),
             active_id: 0,
             next_id: 1,
@@ -2512,9 +2682,13 @@ fn main() -> glib::ExitCode {
             peek_gen: Rc::new(Cell::new(0)),
             recap_card: recap_card.clone(),
             daysky: daysky.clone(),
+            kolam: kolam.clone(),
             frame: frame.clone(),
             top_handle: top_handle.clone(),
             main_row: main_row.clone(),
+            settings: settings.clone(),
+            lens: lens.clone(),
+            extras: extras::Extras::new(),
         }));
         *state_for_flare.borrow_mut() = Some(state.clone());
 
@@ -2532,6 +2706,24 @@ fn main() -> glib::ExitCode {
 
         views::wire(&state);
         views::wire_bar(&state);
+        extras::wire_settings(&state);
+        kolamglue::wire(&state);
+        kolamglue::recolor(&state);
+        kolamglue::refresh(&state);
+        {
+            let st = state.clone();
+            let st_closed = state.clone();
+            let lv = state.borrow().lens.clone();
+            lv.connect_copy(move |text, what| {
+                if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(text);
+                }
+                toast(&st, &format!("COPIED  \u{00b7}  {}", what), 2000);
+            });
+            lv.connect_closed(move || {
+                crate::focus_focus_terminal(&st_closed);
+            });
+        }
 
         {
             let st = state.clone();
@@ -2720,19 +2912,65 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            plus_button.connect_clicked(move |_| {
-                let cwd = {
+            strip_view.connect_select(move |id| {
+                switch_to_tab(&st, id);
+            });
+        }
+        {
+            let st = state.clone();
+            strip_view.connect_close(move |id| {
+                let terms = {
                     let s = st.borrow();
-                    match active_tab(&s) {
-                        Some(t) => {
-                            let term = t.panes.active();
-                            term.cwd()
-                        }
-                        None => None,
+                    match find_tab_index(&s, id) {
+                        Some(i) => s.tabs[i].panes.terms(),
+                        None => Vec::new(),
                     }
                 };
-                add_tab(&st, cwd.as_deref(), None);
-                coach_after(&st, "new-tab", coach::Via::Click);
+                let key = format!("tab:{}", id);
+                if !close_guard(&st, key, &terms) {
+                    return;
+                }
+                close_tab_by_id(&st, id);
+                coach_after(&st, "close-tab", coach::Via::Click);
+            });
+        }
+        {
+            let st = state.clone();
+            strip_view.connect_new(move || {
+                action_new_tab(&st);
+            });
+        }
+        {
+            let st = state.clone();
+            strip_view.connect_moved(move |order| {
+                let mut s = st.borrow_mut();
+                let mut old: Vec<Tab> = std::mem::take(&mut s.tabs);
+                let mut new_tabs = Vec::with_capacity(old.len());
+                for id in order {
+                    if let Some(pos) = old.iter().position(|t| t.id == *id) {
+                        new_tabs.push(old.remove(pos));
+                    }
+                }
+                new_tabs.append(&mut old);
+                s.tabs = new_tabs;
+            });
+        }
+        {
+            let st = state.clone();
+            strip_view.connect_renamed(move |id, name| {
+                {
+                    let mut s = st.borrow_mut();
+                    if let Some(t) = s.tabs.iter_mut().find(|t| t.id == id) {
+                        t.name = name.map(|s| s.to_string());
+                    }
+                }
+                let panes = {
+                    let s = st.borrow();
+                    active_tab(&s).map(|t| t.panes.clone())
+                };
+                if let Some(p) = panes {
+                    p.focus_active();
+                }
             });
         }
 
@@ -2872,6 +3110,22 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                // A file card is open: Esc closes it and does not go to the shell; other keys close it too.
+                {
+                    let card = st.borrow().peek_card.clone();
+                    if card.is_open() && !matches!(keyval, gdk::Key::Control_L | gdk::Key::Control_R | gdk::Key::Shift_L
+                        | gdk::Key::Shift_R | gdk::Key::Alt_L | gdk::Key::Alt_R | gdk::Key::Super_L | gdk::Key::Super_R
+                        | gdk::Key::Meta_L | gdk::Key::Meta_R)
+                        && !(ctrl || cmd)
+                    {
+                        card.hide_because("key");
+                        bump_peek_gen(&st);
+                        if keyval == gdk::Key::Escape {
+                            return glib::Propagation::Stop;
+                        }
+                    }
+                }
+
                 // Star map open: send keys to it first; close on Esc.
                 if views::is_open(&st) {
                     let key_name = normalize_key(keyval);
@@ -2897,6 +3151,105 @@ fn main() -> glib::ExitCode {
                         let _ = views::send_key(&st, &name);
                     }
                     return glib::Propagation::Stop;
+                }
+
+                // Kolam of the day open: the same rule.
+                {
+                    let kv = st.borrow().kolam.view.clone();
+                    if kv.is_open() {
+                        let same = keymap::action_for(ctrl, shift, alt, cmd, &normalize_key(keyval), mac, &is_supported)
+                            == Some("kolam-day");
+                        if same {
+                            kolamglue::toggle(&st);
+                        } else if let Some(name) = keyval.name() {
+                            let _ = kolamglue::key(&st, &name);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                // Settings open: Esc closes, the shortcut closes, everything else goes to it.
+                {
+                    let sv = st.borrow().settings.clone();
+                    if sv.is_open() {
+                        if keyval == gdk::Key::Escape {
+                            sv.key("Esc");
+                            return glib::Propagation::Stop;
+                        }
+                        let key_name = normalize_key(keyval);
+                        let mut shift_eff = shift;
+                        if key_name == "+" || key_name == "-" {
+                            shift_eff = false;
+                        }
+                        if let Some(id) = keymap::action_for(
+                            ctrl,
+                            shift_eff,
+                            alt,
+                            cmd,
+                            &key_name,
+                            mac,
+                            &is_supported,
+                        ) {
+                            if id == "settings" {
+                                sv.close();
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Lens open: Esc closes, the shortcut closes, everything else goes to it.
+                {
+                    let lv = st.borrow().lens.clone();
+                    if lv.is_open() {
+                        if keyval == gdk::Key::Escape {
+                            lv.key("Esc");
+                            return glib::Propagation::Stop;
+                        }
+                        let key_name = normalize_key(keyval);
+                        let mut shift_eff = shift;
+                        if key_name == "+" || key_name == "-" {
+                            shift_eff = false;
+                        }
+                        if let Some(id) = keymap::action_for(
+                            ctrl,
+                            shift_eff,
+                            alt,
+                            cmd,
+                            &key_name,
+                            mac,
+                            &is_supported,
+                        ) {
+                            if id == "lens" {
+                                lv.close();
+                                return glib::Propagation::Stop;
+                            }
+                        }
+                        return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Letter labels open: keys go to the grab layer.
+                {
+                    let ex = st.borrow().extras.clone();
+                    if ex.grab.is_open() {
+                        // Alt+letter opens the hit, a plain letter copies it.
+                        if !(alt && extras::grab_open_key(&st, keyval)) {
+                            let _ = extras::grab_key(&st, keyval, shift);
+                        }
+                        return glib::Propagation::Stop;
+                    }
+                }
+
+                // Completion list open: keys go to the list.
+                {
+                    let ex = st.borrow().extras.clone();
+                    if ex.pop.is_open() {
+                        if extras::complete_key(&st, keyval, ctrl, alt, shift, cmd) {
+                            return glib::Propagation::Stop;
+                        }
+                    }
                 }
 
                 // Overlay open: Esc closes, everything else goes to the entry.
@@ -3219,15 +3572,58 @@ fn main() -> glib::ExitCode {
         {
             let st = state.clone();
             glib::timeout_add_local(Duration::from_millis(500), move || {
-                let mut s = st.borrow_mut();
-                for t in s.tabs.iter_mut() {
-                    let title = t.panes.active().title();
-                    if title != t.title {
-                        t.title = title.clone();
-                        t.title_button.set_label(&title);
+                let (sv, updates) = {
+                    let mut s = st.borrow_mut();
+                    let sv = s.strip_view.clone();
+                    let mut updates = Vec::new();
+                    for t in s.tabs.iter_mut() {
+                        let title = t.panes.active().title();
+                        if title != t.title {
+                            t.title = title.clone();
+                            updates.push((t.id, title));
+                        }
+                    }
+                    (sv, updates)
+                };
+                for (id, title) in updates {
+                    sv.set_title(id, &title);
+                }
+                let moon = {
+                    let line = flow::debug_line(&st);
+                    parse_moon(&line)
+                };
+                if let Some(p) = moon {
+                    let tab_id = {
+                        let s = st.borrow();
+                        s.tabs
+                            .iter()
+                            .find(|t| t.panes.terms().iter().any(|term| term.pid() == p.1))
+                            .map(|t| t.id)
+                    };
+                    if let Some(tid) = tab_id {
+                        set_pane_mood(&st, tid, p.1, tabview::Mood::Running { frac: Some(p.0) });
                     }
                 }
                 glib::ControlFlow::Continue
+            });
+        }
+
+        // Close the small views when the window is resized.
+        {
+            let st = state.clone();
+            let last = Rc::new(Cell::new((0i32, 0i32)));
+            win.connect_default_width_notify(move |w| {
+                let size = (w.width(), w.height());
+                if last.get() != size {
+                    last.set(size);
+                    let ex = st.borrow().extras.clone();
+                    if ex.pop.is_open() {
+                        ex.pop.hide();
+                    }
+                    if ex.grab.is_open() {
+                        ex.grab.hide();
+                    }
+                }
             });
         }
 

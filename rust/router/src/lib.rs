@@ -432,6 +432,8 @@ pub fn arg_kind(func: &str, arg: &str) -> ArgKind {
 const THEMES: &[&str] = &[
     "ursid", "sky", "aurora", "nebula", "horizon", "abyss", "ember", "void",
     "mecha", "singularity", "monsoon", "kolam",
+    "karthigai", "kurinji", "mullai", "marutham", "neithal",
+    "paalai", "margazhi", "koodal", "vizha",
 ];
 
 const STOP_WORDS: &[&str] = &[

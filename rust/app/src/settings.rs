@@ -47,6 +47,16 @@ static CURSOR_CHOICES: &[(&str, &str)] = &[
     ("underline", "Underline"),
 ];
 
+static PROMPT_CHOICES: &[(&str, &str)] = &[
+    ("own", "My own"),
+    ("vaanam", "Vaanam"),
+];
+
+static TITLEBAR_CHOICES: &[(&str, &str)] = &[
+    ("sky", "Sky"),
+    ("system", "System"),
+];
+
 static ITEMS: &[Item] = &[
     // Look
     Item {
@@ -92,6 +102,15 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "kolam_day",
+        page: Page::Look,
+        group: "Sky",
+        label: "Kolam of the day",
+        help: "A new kolam each day in the side panel; your commands draw it.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
         key: "reactive",
         page: Page::Look,
         group: "Sky",
@@ -121,6 +140,15 @@ static ITEMS: &[Item] = &[
         group: "Sky",
         label: "The window trembles when it bursts",
         help: "Shake the window for a moment when a big meteor flares.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "cursor_trail",
+        page: Page::Look,
+        group: "Sky",
+        label: "Cursor leaves a trail of light",
+        help: "The sky keeps a short trail behind the cursor.",
         kind: Kind::Switch,
         restart: false,
     },
@@ -236,6 +264,15 @@ static ITEMS: &[Item] = &[
         },
         restart: false,
     },
+    Item {
+        key: "prompt",
+        page: Page::Text,
+        group: "Prompt",
+        label: "Prompt",
+        help: "A small prompt with folder and git branch, for new tabs.",
+        kind: Kind::Choice(PROMPT_CHOICES),
+        restart: false,
+    },
     // Helpers
     Item {
         key: "fix_it",
@@ -297,6 +334,24 @@ static ITEMS: &[Item] = &[
         group: "Helpers",
         label: "Recap",
         help: "Show where you were and a summary of the day.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "sticky",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Command stays on top while you scroll",
+        help: "Keep the running command in a header while you scroll back.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "expected_time",
+        page: Page::Helpers,
+        group: "Helpers",
+        label: "Time left of long commands",
+        help: "Show how much time a long command has left.",
         kind: Kind::Switch,
         restart: false,
     },
@@ -404,6 +459,15 @@ static ITEMS: &[Item] = &[
         help: "Command used to start an SSH connection.",
         kind: Kind::Text { hint: "ssh" },
         restart: false,
+    },
+    Item {
+        key: "titlebar",
+        page: Page::Window,
+        group: "Window",
+        label: "Title bar",
+        help: "Sky title bar or the system one.",
+        kind: Kind::Choice(TITLEBAR_CHOICES),
+        restart: true,
     },
     // Privacy
     Item {
@@ -561,6 +625,7 @@ fn default_root() -> &'static Value {
         );
         m.insert("coach".to_string(), serde_json::json!(c.coach));
         m.insert("voice".to_string(), voice);
+        m.insert("kolam_day".to_string(), serde_json::json!(c.kolam_day));
         m.insert(
             "sky_moments".to_string(),
             serde_json::json!(c.sky_moments),
@@ -580,6 +645,10 @@ fn default_root() -> &'static Value {
         m.insert("titlebar".to_string(), serde_json::json!(c.titlebar));
         m.insert("meteor_every".to_string(), serde_json::json!(c.meteor_every));
         m.insert("meteor_shake".to_string(), serde_json::json!(c.meteor_shake));
+        m.insert("sticky".to_string(), serde_json::json!(c.sticky));
+        m.insert("cursor_trail".to_string(), serde_json::json!(c.cursor_trail));
+        m.insert("expected_time".to_string(), serde_json::json!(c.expected_time));
+        m.insert("prompt".to_string(), serde_json::json!(c.prompt));
         Value::Object(m)
     })
 }

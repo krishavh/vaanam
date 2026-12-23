@@ -27,6 +27,15 @@ pub fn builtin(name: &str) -> Option<&'static str> {
         "sky" => Some(builtin_shader!("sky")),
         "ursid" => Some(builtin_shader!("ursid")),
         "void" => Some(builtin_shader!("void")),
+        "karthigai" => Some(builtin_shader!("karthigai")),
+        "kurinji" => Some(builtin_shader!("kurinji")),
+        "mullai" => Some(builtin_shader!("mullai")),
+        "marutham" => Some(builtin_shader!("marutham")),
+        "neithal" => Some(builtin_shader!("neithal")),
+        "paalai" => Some(builtin_shader!("paalai")),
+        "margazhi" => Some(builtin_shader!("margazhi")),
+        "koodal" => Some(builtin_shader!("koodal")),
+        "vizha" => Some(builtin_shader!("vizha")),
         _ => None,
     }
 }

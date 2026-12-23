@@ -1,12 +1,12 @@
 [package]
 name = "vaanam-rs"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 license = "MIT"
 
 [dependencies]
 gtk4 = { version = "0.11", features = ["v4_12"] }
-vte4 = { version = "0.10", features = ["v0_72"] }
+vte4 = { version = "0.10", features = ["v0_76"] }
 glow = "0.18"
 libloading = "0.9"
 serde = { version = "1", features = ["derive"] }

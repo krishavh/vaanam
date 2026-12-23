@@ -506,6 +506,12 @@ final_lines_rs() {
 do_check_rs() {
     check_macos
     find_brew
+    export PATH="$BREW_PREFIX/bin:$PATH"
+    if ! xcrun --find clang >/dev/null 2>&1; then
+        step_fail "clang not found. Run: xcode-select --install"
+        exit 1
+    fi
+    step_ok "clang found"
     check_rust_deps
     find_cargo
     if [ -z "$CARGO_BIN" ]; then
@@ -662,6 +668,7 @@ fi
 
 check_macos
 find_brew
+export PATH="$BREW_PREFIX/bin:$PATH"
 check_rust_deps
 find_cargo
 if [ -z "$CARGO_BIN" ]; then

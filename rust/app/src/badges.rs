@@ -95,12 +95,12 @@ fn display_cols(s: &str) -> i64 {
 /// top = first visible absolute row, rows = visible rows, ch = row height in px.
 /// Output = (index, y in px) for those with top <= row < top + rows.
 pub fn visible(badges: &[(i64, String, u8)], top: f64, rows: i64, ch: i64) -> Vec<(usize, i32)> {
-    let top_row = top.floor() as i64;
-    let bottom = top_row + rows;
+    let bottom = top + rows as f64;
     let mut out = Vec::new();
     for (i, (row, _, _)) in badges.iter().enumerate() {
-        if *row >= top_row && *row < bottom {
-            let y = ((*row - top_row) as f64 * ch as f64).round() as i32;
+        let r = *row as f64;
+        if r + 1.0 > top && r < bottom {
+            let y = ((r - top) * ch as f64).round() as i32;
             out.push((i, y));
         }
     }
@@ -355,8 +355,7 @@ impl Badges {
             self.hide_all();
             return;
         }
-        let top = self.term.vadjustment().map(|a| a.value()).unwrap_or(0.0);
-        let top_row = top.floor() as i64;
+        let top = crate::term::top_row(&self.term);
 
         let badges_snapshot: Vec<(i64, String, u8)> = self.badges.borrow().clone();
         self.total.set(badges_snapshot.len());
@@ -425,12 +424,17 @@ impl Badges {
         let mut desired: Option<&'static str> = None;
         match mark_opt {
             Some((first, last, failed)) => {
-                let vis_first = first.max(top_row);
-                let vis_last = last.min(top_row + rows - 1);
+                let vis_first = first.max(top.floor() as i64);
+                let vis_last = last.min((top + rows as f64).ceil() as i64 - 1);
                 if vis_first <= vis_last {
-                    let y = ((vis_first - top_row) as f64 * ch as f64).round();
-                    let h = ((vis_last - vis_first + 1) as f64 * ch as f64).round();
-                    self.mark_box.set_size_request(2, h.max(1.0) as i32);
+                    let y = ((vis_first as f64 - top) * ch as f64).max(0.0).round();
+                    let y_end = ((vis_last as f64 + 1.0 - top) * ch as f64)
+                        .min(rows as f64 * ch as f64)
+                        .round();
+                    let h = (y_end - y).max(1.0);
+                    self.mark_box.set_size_request(2, h as i32);
+                    self.mark_box.queue_resize();
+                    self.fixed.queue_resize();
                     self.fixed.move_(&self.mark_box, 0.0, y);
                     if !self.mark_box.is_visible() {
                         self.mark_box.set_visible(true);

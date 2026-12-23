@@ -25,6 +25,7 @@ pub enum Layout {
 pub struct TabState {
     pub layout: Layout,
     pub active_pane: usize,
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -161,6 +162,11 @@ fn tab_to_json(t: &TabState) -> Value {
     let mut m = serde_json::Map::new();
     m.insert("layout".into(), layout_to_json(&t.layout));
     m.insert("active_pane".into(), json!(t.active_pane));
+    if let Some(n) = &t.name {
+        if !n.is_empty() {
+            m.insert("name".into(), Value::String(n.clone()));
+        }
+    }
     Value::Object(m)
 }
 
@@ -268,6 +274,7 @@ fn parse_tab(v: &Value) -> Option<TabState> {
                     scrollback: None,
                 },
                 active_pane: 0,
+                name: None,
             })
         }
         Value::Null => Some(TabState {
@@ -277,6 +284,7 @@ fn parse_tab(v: &Value) -> Option<TabState> {
                 scrollback: None,
             },
             active_pane: 0,
+            name: None,
         }),
         Value::Object(obj) => {
             let layout_val = obj.get("layout").unwrap_or(v);
@@ -287,9 +295,15 @@ fn parse_tab(v: &Value) -> Option<TabState> {
                 .and_then(|x| x.as_i64())
                 .unwrap_or(0);
             let active_pane = clamp_index(raw, count);
+            let name = obj
+                .get("name")
+                .and_then(|x| x.as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from);
             Some(TabState {
                 layout,
                 active_pane,
+                name,
             })
         }
         _ => None,
@@ -624,10 +638,12 @@ mod tests {
                 ),
             ),
             active_pane: 2,
+            name: None,
         };
         let t2 = TabState {
             layout: pane(Some("/var"), None),
             active_pane: 0,
+            name: Some("build".into()),
         };
         let t3 = TabState {
             layout: split(
@@ -637,6 +653,7 @@ mod tests {
                 pane(Some("/opt"), Some("x")),
             ),
             active_pane: 1,
+            name: None,
         };
         Session {
             version: 2,
@@ -660,6 +677,7 @@ mod tests {
         assert_eq!(back.tabs.len(), 3);
         assert_eq!(back.tabs[0].layout.pane_count(), 3);
         assert_eq!(back.tabs[0].active_pane, 2);
+        assert_eq!(back.tabs[1].name.as_deref(), Some("build"));
         assert_eq!(back.active_tab, 1);
         assert_eq!(back.width, Some(1320));
         assert_eq!(back.theme.as_deref(), Some("sky"));
@@ -671,6 +689,7 @@ mod tests {
         let j = r#"{"tabs":["/a",null],"active":1}"#;
         let s = from_json(j).expect("old");
         assert_eq!(s.tabs.len(), 2);
+        assert_eq!(s.tabs[0].name, None);
         assert_eq!(s.active_tab, 1);
         match &s.tabs[0].layout {
             Layout::Pane { cwd, .. } => assert_eq!(cwd.as_deref(), Some("/a")),
@@ -939,6 +958,7 @@ mod tests {
             tabs: vec![TabState {
                 layout: pane(None, None),
                 active_pane: 0,
+                name: None,
             }],
             active_tab: 0,
             width: None,
@@ -953,6 +973,7 @@ mod tests {
             tabs: vec![TabState {
                 layout: pane(Some("/home"), None),
                 active_pane: 0,
+                name: None,
             }],
             ..one_empty.clone()
         };
@@ -961,6 +982,7 @@ mod tests {
             tabs: vec![TabState {
                 layout: pane(None, Some("text")),
                 active_pane: 0,
+                name: None,
             }],
             ..one_empty.clone()
         };
@@ -970,10 +992,12 @@ mod tests {
                 TabState {
                     layout: pane(None, None),
                     active_pane: 0,
+                    name: None,
                 },
                 TabState {
                     layout: pane(None, None),
                     active_pane: 0,
+                    name: None,
                 },
             ],
             ..one_empty.clone()

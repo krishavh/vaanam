@@ -47,6 +47,7 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.mac_text_keys != new.mac_text_keys { out.push("mac_text_keys"); }
     if old.restore_lines != new.restore_lines { out.push("restore_lines"); }
     if old.coach != new.coach { out.push("coach"); }
+    if old.kolam_day != new.kolam_day { out.push("kolam_day"); }
     if old.sky_moments != new.sky_moments { out.push("sky_moments"); }
     if old.day_stars != new.day_stars { out.push("day_stars"); }
     if old.next_step != new.next_step { out.push("next_step"); }
@@ -62,6 +63,9 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.prompt != new.prompt { out.push("prompt"); }
     if old.meteor_every != new.meteor_every { out.push("meteor_every"); }
     if old.meteor_shake != new.meteor_shake { out.push("meteor_shake"); }
+    if old.sticky != new.sticky { out.push("sticky"); }
+    if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
+    if old.expected_time != new.expected_time { out.push("expected_time"); }
     out
 }
 
@@ -75,6 +79,7 @@ pub(crate) fn schedule_config_reload(state: &Rc<RefCell<State>>) {
     let id = glib::timeout_add_local_once(Duration::from_millis(300), move || {
         src_c.set(None);
         reload_config(&st);
+        crate::extras::settings_changed_on_disk(&st);
     });
     src.set(Some(id));
 }
@@ -132,6 +137,9 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
     if changed.contains(&"confirm_close") {
         state.borrow_mut().confirm_close = new_rc.confirm_close;
     }
+    if changed.contains(&"kolam_day") {
+        crate::kolamglue::refresh(state);
+    }
     if changed.contains(&"sky_stars") {
         let ds = state.borrow().daysky.clone();
         ds.set_enabled(new_rc.sky_stars);
@@ -143,14 +151,16 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         if changed.contains(&"still_after") { sky.set_still_after(new_rc.still_after); }
         if changed.contains(&"dim") { sky.set_dim(new_rc.dim); }
         if changed.contains(&"reactive") { sky.set_reactive(new_rc.reactive); }
+        if changed.contains(&"cursor_trail") { sky.set_trail(new_rc.cursor_trail); }
     }
     let live = [
         "theme", "font", "font_scale", "scrollback", "cursor_shape", "cursor_blink",
         "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
         "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
-        "mac_text_keys", "sky_moments", "day_stars", "next_step", "fix_it",
+        "mac_text_keys", "kolam_day", "sky_moments", "day_stars", "next_step", "fix_it",
         "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
-        "reading_light", "meteor_every", "meteor_shake",
+        "reading_light", "meteor_every", "meteor_shake", "sticky",
+        "cursor_trail", "expected_time",
     ];
     let restart: Vec<&str> = changed
         .iter()

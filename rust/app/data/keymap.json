@@ -133,8 +133,56 @@
    "id": "new-window",
    "group": "Tabs and panes",
    "label": "New window",
-   "keys": "",
+   "keys": "Ctrl+Shift+N",
    "mac_keys": "Cmd+N",
+   "note": ""
+  },
+  {
+   "id": "settings",
+   "group": "Start here",
+   "label": "Settings",
+   "keys": "Ctrl+,",
+   "mac_keys": "Cmd+,",
+   "note": ""
+  },
+  {
+   "id": "complete",
+   "group": "Type-ahead and plain English",
+   "label": "List what can come next",
+   "keys": "Ctrl+Space",
+   "mac_keys": "Ctrl+Space or Cmd+.",
+   "note": "Files, branches, sub-commands, hosts."
+  },
+  {
+   "id": "grab",
+   "group": "Copy, find, zoom",
+   "label": "Pick a text with letters",
+   "keys": "Ctrl+Shift+R",
+   "mac_keys": "Cmd+J",
+   "note": "Links, paths, hashes, numbers. With Shift the text goes on the line."
+  },
+  {
+   "id": "postcard",
+   "group": "Copy, find, zoom",
+   "label": "Postcard of the last command",
+   "keys": "Ctrl+Alt+P",
+   "mac_keys": "Cmd+Shift+P",
+   "note": "Saved in Pictures and on the clipboard."
+  },
+  {
+   "id": "lens",
+   "group": "Copy, find, zoom",
+   "label": "Lens: the last output as a table",
+   "keys": "Ctrl+Shift+Enter",
+   "mac_keys": "Cmd+Shift+L",
+   "note": ""
+  },
+  {
+   "id": "save-snippet",
+   "group": "Type-ahead and plain English",
+   "label": "Save the last command as a snippet",
+   "keys": "",
+   "mac_keys": "",
    "note": ""
   },
   {
@@ -296,6 +344,14 @@
    "keys": "Ctrl+Shift+Y",
    "mac_keys": "",
    "note": ""
+  },
+  {
+   "id": "kolam-day",
+   "group": "Look",
+   "label": "Kolam of the day",
+   "keys": "Ctrl+Alt+O",
+   "mac_keys": "Cmd+Shift+O",
+   "note": "Your commands draw it, a new one each day."
   },
   {
    "id": "kolam",

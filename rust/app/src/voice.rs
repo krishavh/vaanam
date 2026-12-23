@@ -524,8 +524,22 @@ impl Voice {
             }
             return Err("NO RECORDER FOUND (INSTALL PIPEWIRE-BIN OR ALSA-UTILS)".to_string());
         }
-        if self.cfg.stt_url.trim().is_empty() {
+        let stt = self.cfg.stt_url.trim();
+        if stt.is_empty() {
             return Err("VOICE.STT_URL IS NOT SET".to_string());
+        }
+        if stt == "local://whisper" {
+            let model = if self.cfg.whisper_model.trim().is_empty() {
+                self.data_dir.join("models").join("ggml-base.en.bin")
+            } else {
+                PathBuf::from(self.cfg.whisper_model.trim())
+            };
+            if !model.is_file() {
+                return Err("WHISPER MODEL NOT FOUND".to_string());
+            }
+            if !has_program("whisper-cli") {
+                return Err("WHISPER-CLI NOT FOUND".to_string());
+            }
         }
         Ok(())
     }
@@ -954,15 +968,33 @@ fn transcribe_whisper(
     Ok(text)
 }
 
-fn transcribe_wyoming(cfg: &VoiceConfig, audio: &[u8]) -> Result<String, String> {
-    let (host, port) = parse_tcp(cfg.stt_url.trim()).ok_or_else(|| "BAD VOICE.STT_URL".to_string())?;
-    let addr = (host.as_str(), port)
+fn connect_any(host: &str, port: u16, timeout: Duration) -> Result<TcpStream, String> {
+    let addrs: Vec<std::net::SocketAddr> = (host, port)
         .to_socket_addrs()
         .map_err(|e| err_msg(&format!("speech server not reachable: {}", short_err(&e))))?
-        .next()
-        .ok_or_else(|| "SPEECH SERVER NOT REACHABLE".to_string())?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(20))
-        .map_err(|e| err_msg(&format!("speech server not reachable: {}", short_err(&e))))?;
+        .collect();
+    if addrs.is_empty() {
+        return Err("SPEECH SERVER NOT REACHABLE".to_string());
+    }
+    let mut last: Option<std::io::Error> = None;
+    for addr in addrs {
+        match TcpStream::connect_timeout(&addr, timeout) {
+            Ok(s) => return Ok(s),
+            Err(e) => last = Some(e),
+        }
+    }
+    let e = match last {
+        Some(e) => e,
+        None => {
+            return Err("SPEECH SERVER NOT REACHABLE".to_string());
+        }
+    };
+    Err(err_msg(&format!("speech server not reachable: {}", short_err(&e))))
+}
+
+fn transcribe_wyoming(cfg: &VoiceConfig, audio: &[u8]) -> Result<String, String> {
+    let (host, port) = parse_tcp(cfg.stt_url.trim()).ok_or_else(|| "BAD VOICE.STT_URL".to_string())?;
+    let mut stream = connect_any(&host, port, Duration::from_secs(20))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(20)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(20)));
     let lang = if cfg.language.trim().is_empty() {
@@ -1088,13 +1120,7 @@ fn wyoming_synthesize(
     text: &str,
     timeout_s: u64,
 ) -> Result<(Vec<u8>, u32, u16, u16), String> {
-    let addr = (host, port)
-        .to_socket_addrs()
-        .map_err(|e| err_msg(&format!("speech server not reachable: {}", short_err(&e))))?
-        .next()
-        .ok_or_else(|| "SPEECH SERVER NOT REACHABLE".to_string())?;
-    let stream = TcpStream::connect_timeout(&addr, Duration::from_secs(timeout_s))
-        .map_err(|e| err_msg(&format!("speech server not reachable: {}", short_err(&e))))?;
+    let stream = connect_any(host, port, Duration::from_secs(timeout_s))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(timeout_s)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(timeout_s)));
     let mut writer = stream
@@ -1668,6 +1694,38 @@ mod tests {
         cfg.stt_url = "tcp://127.0.0.1:1".to_string();
         let v = Voice::new(cfg, std::env::temp_dir());
         assert_eq!(v.available(), Ok(()));
+    }
+
+    #[test]
+    fn test_voice_available_local_whisper_checks_model() {
+        let dir = temp_dir("avail-whisper");
+        let mut cfg = VoiceConfig::defaults(true);
+        cfg.record_command = "true".to_string();
+        cfg.stt_url = "local://whisper".to_string();
+        cfg.whisper_model = String::new();
+        let v = Voice::new(cfg.clone(), dir.clone());
+        assert_eq!(v.available(), Err("WHISPER MODEL NOT FOUND".to_string()));
+        let models = dir.join("models");
+        std::fs::create_dir_all(&models).unwrap();
+        std::fs::write(models.join("ggml-base.en.bin"), b"x").unwrap();
+        let v = Voice::new(cfg.clone(), dir.clone());
+        let res = v.available();
+        if res.is_err() {
+            assert_eq!(res, Err("WHISPER-CLI NOT FOUND".to_string()));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_connect_any_tries_each_address() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let s = connect_any("127.0.0.1", port, Duration::from_secs(2));
+        assert!(s.is_ok());
+        let s2 = connect_any("localhost", port, Duration::from_secs(2));
+        assert!(s2.is_ok());
+        let bad = connect_any("127.0.0.1", 1, Duration::from_millis(200));
+        assert!(bad.is_err());
     }
 
     #[test]

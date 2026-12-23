@@ -42,9 +42,10 @@ pub fn scan(names: &[&str], texts: &[(&str, &str)]) -> Project {
     let is_maven = has(names, "pom.xml");
     let is_gradle = has(names, "build.gradle") || has(names, "build.gradle.kts");
     let is_ruby = has(names, "Gemfile");
-    let is_dotnet = names
-        .iter()
-        .any(|n| n.ends_with(".csproj") || n.ends_with(".sln"));
+    let is_dotnet = names.iter().any(|n| {
+        let l = n.to_ascii_lowercase();
+        l.ends_with(".csproj") || l.ends_with(".sln")
+    });
     let is_deno = has(names, "deno.json");
     let is_git = has(names, ".git");
 
@@ -233,13 +234,13 @@ pub fn summary(p: &Project) -> String {
 }
 
 fn has(names: &[&str], name: &str) -> bool {
-    names.iter().any(|n| *n == name)
+    names.iter().any(|n| n.eq_ignore_ascii_case(name))
 }
 
 fn text_of<'a>(texts: &'a [(&str, &str)], name: &str) -> Option<&'a str> {
     texts
         .iter()
-        .find(|(n, _)| *n == name)
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
         .map(|(_, t)| *t)
 }
 
@@ -348,8 +349,16 @@ fn go_name(text: &str) -> Option<String> {
 }
 
 fn make_has_target(text: &str, target: &str) -> bool {
-    let prefix = format!("{}:", target);
-    text.lines().any(|l| l.starts_with(&prefix))
+    text.lines().any(|l| {
+        let t = l.trim();
+        if t.starts_with('#') {
+            return false;
+        }
+        match t.split_once(':') {
+            Some((left, _)) => left.trim() == target,
+            None => false,
+        }
+    })
 }
 
 fn git_branch(text: &str) -> Option<String> {
@@ -869,5 +878,48 @@ mod tests {
         assert!(w.contains(&"go.mod"));
         assert!(w.contains(&"Makefile"));
         assert!(w.contains(&".git/HEAD"));
+    }
+
+    #[test]
+    fn case_insensitive_rust() {
+        let p = scan(
+            &["cargo.toml"],
+            &[("cargo.toml", "[package]\nname = \"x\"\n")],
+        );
+        assert_eq!(p.kinds, vec!["rust"]);
+        assert_eq!(p.name.as_deref(), Some("x"));
+    }
+
+    #[test]
+    fn case_insensitive_node() {
+        let p = scan(
+            &["Package.json"],
+            &[("Package.json", r#"{"name":"web"}"#)],
+        );
+        assert_eq!(p.kinds, vec!["node"]);
+        assert_eq!(p.name.as_deref(), Some("web"));
+    }
+
+    #[test]
+    fn case_insensitive_docker() {
+        let p = scan(&["dockerfile"], &[]);
+        assert_eq!(p.kinds, vec!["docker"]);
+    }
+
+    #[test]
+    fn case_insensitive_make() {
+        let p = scan(&["MAKEFILE"], &[("MAKEFILE", "test:\n\techo t\n")]);
+        assert_eq!(p.kinds, vec!["make"]);
+        assert_eq!(p.test.as_deref(), Some("make test"));
+    }
+
+    #[test]
+    fn make_target_spaced_colon() {
+        let p = scan(
+            &["Makefile"],
+            &[("Makefile", "test :\n\techo t\nrun::\n\techo r\n")],
+        );
+        assert_eq!(p.test.as_deref(), Some("make test"));
+        assert_eq!(p.run.as_deref(), Some("make run"));
     }
 }

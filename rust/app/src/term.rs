@@ -83,6 +83,8 @@ pub struct Term {
     paste_guard: Rc<RefCell<dropin::PasteGuard>>,
     paste_guard_enabled: Cell<bool>,
     hooked: Rc<Cell<bool>>,
+    jump_gen: Rc<Cell<u64>>,
+    jump_tick: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
 }
 
 #[derive(Clone)]
@@ -213,6 +215,141 @@ unsafe extern "C" fn spawn_cb(
 
 fn transparent() -> gdk::RGBA {
     gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+}
+
+/// True when VTE counts the vadjustment in pixels (scroll-unit-is-pixels).
+fn pixel_mode(t: &vte4::Terminal) -> bool {
+    t.find_property("scroll-unit-is-pixels").is_some()
+}
+
+fn row_height(t: &vte4::Terminal) -> f64 {
+    let ch = t.char_height() as f64;
+    if ch > 0.0 {
+        ch
+    } else {
+        1.0
+    }
+}
+
+/// The adjustment's (value, lower, upper) in rows, counted from the first line VTE still has.
+fn adj_rows(t: &vte4::Terminal) -> Option<(f64, f64, f64)> {
+    let a = t.vadjustment()?;
+    let ch = if pixel_mode(t) { row_height(t) } else { 1.0 };
+    Some((a.value() / ch, a.lower() / ch, a.upper() / ch))
+}
+
+/// What the row offset depends on, and the offset found for it.
+#[derive(Clone, Copy, PartialEq)]
+struct BaseKey {
+    cursor: (i64, i64),
+    value: i64,
+    upper: i64,
+    size: (i64, i64),
+}
+
+thread_local! {
+    static BASES: RefCell<std::collections::HashMap<usize, (BaseKey, i64)>> = RefCell::new(std::collections::HashMap::new());
+}
+
+/// The rows to try for the first line VTE still has. The cursor is on one of the last `rows`
+/// rows, so there are only `rows` answers. The old answer comes first, then the cursor at the
+/// bottom (new lines came in), then upwards.
+fn base_candidates(cursor_row: i64, scrolled: i64, rows: i64, old: Option<i64>) -> Vec<i64> {
+    let ok = |b: i64| b >= 0 && (0..rows).contains(&(cursor_row - scrolled - b));
+    let mut out: Vec<i64> = old.into_iter().filter(|b| ok(*b)).collect();
+    for s in (0..rows).rev() {
+        let b = cursor_row - scrolled - s;
+        if ok(b) && Some(b) != old {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// The absolute row of the first line VTE still has. Rows from the cursor and from text ranges
+/// count from the start of the session; the adjustment starts at 0 again when old lines go
+/// (`clear`, or more lines than the scrollback). VTE does not tell the difference, so find the
+/// row where the text on the screen starts.
+fn base_row(t: &vte4::Terminal) -> i64 {
+    let (value, _, upper) = match adj_rows(t) {
+        Some(v) => v,
+        None => return 0,
+    };
+    let (rows, cols) = (t.row_count() as i64, t.column_count() as i64);
+    if rows <= 0 || cols <= 0 {
+        return 0;
+    }
+    let (col, cur) = t.cursor_position();
+    let top = value.floor() as i64;
+    let key = BaseKey {
+        cursor: (col as i64, cur as i64),
+        value: top,
+        upper: upper.round() as i64,
+        size: (rows, cols),
+    };
+    let id = t.as_ptr() as usize;
+    let old = BASES.with(|b| b.borrow().get(&id).copied());
+    if let Some((k, base)) = old {
+        if k == key {
+            return base;
+        }
+    }
+    let scrolled = (key.upper - rows).max(0);
+    let list = base_candidates(cur as i64, scrolled, rows, Some(old.map_or(0, |o| o.1)));
+    let shown = t.text_format(vte4::Format::Text).map(|s| s.trim_end().to_string()).unwrap_or_default();
+    let same = |base: &&i64| {
+        let first = **base + top;
+        // Scrolled to a part of a row: one more row shows at the bottom.
+        let more = i64::from(value - value.floor() > 0.01);
+        let (text, _) = t.text_range_format(vte4::Format::Text, first as _, 0, (first + rows - 1 + more) as _, cols as _);
+        text.map(|s| s.trim_end() == shown).unwrap_or(false)
+    };
+    let base = list.iter().find(same).or(list.first()).copied().unwrap_or(0);
+    BASES.with(|b| {
+        let mut b = b.borrow_mut();
+        if b.len() > 64 {
+            b.clear();
+        }
+        b.insert(id, (key, base));
+    });
+    base
+}
+
+/// First visible row as a fraction, in the same count as the cursor row.
+pub fn top_row(t: &vte4::Terminal) -> f64 {
+    adj_rows(t).map_or(0.0, |(v, _, _)| v + base_row(t) as f64)
+}
+
+/// Set the first visible row (fractional). Works in pixel and row mode.
+pub fn set_top_row(t: &vte4::Terminal, row: f64) {
+    let adj = match t.vadjustment() {
+        Some(a) => a,
+        None => return,
+    };
+    let ch = if pixel_mode(t) { row_height(t) } else { 1.0 };
+    adj.set_value((row - base_row(t) as f64).max(0.0) * ch);
+}
+
+/// (first, end) of the lines VTE still has, in the same count as the cursor row.
+pub fn rows_total(t: &vte4::Terminal) -> (f64, f64) {
+    adj_rows(t).map_or((0.0, 0.0), |(_, l, u)| {
+        let base = base_row(t) as f64;
+        (l + base, u + base)
+    })
+}
+
+/// Page size of the vadjustment in rows.
+pub fn page_rows(t: &vte4::Terminal) -> f64 {
+    let adj = match t.vadjustment() {
+        Some(a) => a,
+        None => return 0.0,
+    };
+    let p = adj.page_size();
+    if pixel_mode(t) {
+        p / row_height(t)
+    } else {
+        p
+    }
 }
 
 /// Recompute the badge list and the mark of the last command.
@@ -542,6 +679,14 @@ impl Term {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_enable_bidi(false);
         }));
+        if term.find_property("scroll-unit-is-pixels").is_some() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                term.set_scroll_unit_is_pixels(true);
+            }));
+        }
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            term.set_enable_fallback_scrolling(true);
+        }));
 
         match vte4::Regex::for_match(URL_PATTERN, PCRE2_MULTILINE) {
             Ok(re) => {
@@ -609,9 +754,9 @@ impl Term {
                 if cw <= 0.0 || ch <= 0.0 {
                     return;
                 }
-                let top = term_c.vadjustment().map(|a| a.value()).unwrap_or(0.0);
+                let top = top_row(&term_c);
                 let col = (x / cw).floor() as i64;
-                let row = top as i64 + (y / ch).floor() as i64;
+                let row = top.floor() as i64 + (y / ch).floor() as i64;
                 if row < 0 || col < 0 {
                     return;
                 }
@@ -875,10 +1020,19 @@ impl Term {
             });
         }
 
+        let scroller = gtk4::ScrolledWindow::new();
+        scroller.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
+        scroller.set_kinetic_scrolling(true);
+        scroller.set_overlay_scrolling(false);
+        scroller.set_has_frame(false);
+        scroller.set_hexpand(true);
+        scroller.set_vexpand(true);
+        scroller.set_child(Some(&term));
+
         let overlay = gtk4::Overlay::new();
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
-        overlay.set_child(Some(&term));
+        overlay.set_child(Some(&scroller));
         overlay.add_overlay(badges.widget());
         overlay.add_overlay(ghost.label());
 
@@ -1052,11 +1206,8 @@ impl Term {
                     }
                 }
                 if name == shellint::PROP_PROMPT {
-                    let first = tc
-                        .vadjustment()
-                        .map(|a| a.lower())
-                        .unwrap_or(0.0) as i64;
-                    log_c.borrow_mut().trim_rows(first);
+                    let (first, _upper) = rows_total(&tc);
+                    log_c.borrow_mut().trim_rows(first as i64);
                 }
                 if name == shellint::PROP_PROMPT || name == shellint::PROP_POST {
                     let cols = tc.column_count();
@@ -1141,7 +1292,25 @@ impl Term {
             paste_guard: Rc::new(RefCell::new(dropin::PasteGuard::new())),
             paste_guard_enabled: Cell::new(cfg.paste_guard),
             hooked,
+            jump_gen: Rc::new(Cell::new(0)),
+            jump_tick: Rc::new(RefCell::new(None)),
         });
+
+        {
+            let gen_c = t.jump_gen.clone();
+            let tick_cell = t.jump_tick.clone();
+            let scroll_ctl =
+                gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
+            scroll_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
+            scroll_ctl.connect_scroll(move |_c, _dx, _dy| {
+                gen_c.set(gen_c.get().wrapping_add(1));
+                if let Some(id) = tick_cell.borrow_mut().take() {
+                    id.remove();
+                }
+                glib::Propagation::Proceed
+            });
+            t.term.add_controller(scroll_ctl);
+        }
 
         t.apply_config(cfg);
         t.apply_theme(theme);
@@ -1401,24 +1570,39 @@ impl Term {
         let do_spawn_map = do_spawn.clone();
         let term_map = self.term.clone();
         let spawned_map = self.spawned.clone();
-        let map_id = term_map.connect_map(move |_t| {
+        let map_id = Rc::new(Cell::new(None::<glib::SignalHandlerId>));
+        let map_id_c = map_id.clone();
+        let map_id_cb = map_id.clone();
+        let handler = term_map.connect_map(move |_t| {
             if spawned_map.get() {
                 return;
             }
             let d = do_spawn_map.clone();
+            let id_cell = map_id_cb.clone();
             glib::idle_add_local_once(move || {
+                id_cell.set(None);
                 d();
             });
         });
+        map_id.set(Some(handler));
         let do_spawn_timeout = do_spawn.clone();
         let spawned_timeout = self.spawned.clone();
         let term_timeout = self.term.clone();
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+        let started = std::time::Instant::now();
+        glib::timeout_add_local(Duration::from_millis(100), move || {
             if spawned_timeout.get() {
-                return;
+                return glib::ControlFlow::Break;
             }
-            let _ = term_timeout.disconnect(map_id);
-            do_spawn_timeout();
+            let w = term_timeout.width();
+            let elapsed = started.elapsed();
+            if w >= 2 || elapsed >= Duration::from_secs(5) {
+                if let Some(id) = map_id_c.take() {
+                    term_timeout.disconnect(id);
+                }
+                do_spawn_timeout();
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
         });
     }
 
@@ -1457,13 +1641,7 @@ impl Term {
         self.ghost.set_accent(theme.accent);
     }
 
-    pub fn title(&self) -> String {
-        if let Some(t) = self.term.window_title() {
-            let s = t.to_string();
-            if !s.is_empty() {
-                return s;
-            }
-        }
+    fn folder_name(&self) -> String {
         if let Some(cwd) = self.cwd() {
             if let Ok(home) = std::env::var("HOME") {
                 if !home.is_empty() && cwd == home {
@@ -1491,6 +1669,22 @@ impl Term {
             return base.to_string();
         }
         "shell".to_string()
+    }
+
+    pub fn title(&self) -> String {
+        let folder = self.folder_name();
+        let pid = self.pid.get();
+        if pid > 0 {
+            if let Some(name) = crate::os::foreground_name(pid) {
+                let base = name.trim_start_matches('-');
+                if !base.is_empty()
+                    && !matches!(base, "zsh" | "bash" | "sh" | "fish" | "dash" | "login")
+                {
+                    return format!("{} \u{00b7} {}", base, folder);
+                }
+            }
+        }
+        folder
     }
 
     pub fn cwd(&self) -> Option<String> {
@@ -1526,11 +1720,7 @@ impl Term {
         if cw <= 0.0 || ch <= 0.0 {
             return None;
         }
-        let top = self
-            .term
-            .vadjustment()
-            .map(|a| a.value())
-            .unwrap_or(0.0);
+        let top = top_row(&self.term);
         let x = (col as f64) * cw;
         let y = ((row as f64) - top) * ch;
         Some((x, y))
@@ -1548,11 +1738,7 @@ impl Term {
         if cw <= 0.0 || ch <= 0.0 {
             return None;
         }
-        let top = self
-            .term
-            .vadjustment()
-            .map(|a| a.value())
-            .unwrap_or(0.0) as f32;
+        let top = top_row(&self.term) as f32;
         let x = ((col as f32) + 0.5) * cw;
         let y = ((row as f32) - top + 0.5) * ch;
         let nx = (x / (w as f32)).clamp(0.0, 1.0);
@@ -1910,12 +2096,45 @@ impl Term {
     }
 
     fn scroll_to_row(&self, row: i64) {
-        let adj = match self.term.vadjustment() {
-            Some(a) => a,
-            None => return,
-        };
         let target = (row - 1).max(0) as f64;
-        adj.set_value(target);
+        self.animate_to(target);
+    }
+
+    /// Move the view to `target` (a row) over 160 ms with ease-out.
+    fn animate_to(&self, target: f64) {
+        let from = top_row(&self.term);
+        if (target - from).abs() < 0.001 {
+            set_top_row(&self.term, target);
+            return;
+        }
+        if let Some(id) = self.jump_tick.borrow_mut().take() {
+            id.remove();
+        }
+        let gen = self.jump_gen.get().wrapping_add(1);
+        self.jump_gen.set(gen);
+        let term = self.term.clone();
+        let gen_c = self.jump_gen.clone();
+        let tick_cell = self.jump_tick.clone();
+        let start = Instant::now();
+        let dur = Duration::from_millis(160);
+        let id = self.term.add_tick_callback(move |_w, _clock| {
+            if gen_c.get() != gen {
+                return glib::ControlFlow::Break;
+            }
+            let elapsed = start.elapsed();
+            let t = (elapsed.as_secs_f64() / dur.as_secs_f64()).min(1.0);
+            let e = 1.0 - (1.0 - t).powi(3);
+            let v = from + (target - from) * e;
+            set_top_row(&term, v);
+            if t >= 1.0 {
+                set_top_row(&term, target);
+                *tick_cell.borrow_mut() = None;
+                glib::ControlFlow::Break
+            } else {
+                glib::ControlFlow::Continue
+            }
+        });
+        *self.jump_tick.borrow_mut() = Some(id);
     }
 
     fn mark_command(&self, rec: &cmdlog::Rec) {
@@ -1959,12 +2178,7 @@ impl Term {
         if !self.log.borrow().active() {
             return self.fallback_jump(dir);
         }
-        let top = self
-            .term
-            .vadjustment()
-            .map(|a| a.value())
-            .unwrap_or(0.0)
-            .floor() as i64;
+        let top = top_row(&self.term).floor() as i64;
         let prompts: Vec<i64> = {
             let lg = self.log.borrow();
             lg.recs()
@@ -1978,10 +2192,9 @@ impl Term {
             Some(r) => r,
             None => {
                 if dir > 0 {
-                    let adj = self.term.vadjustment();
-                    if let Some(a) = adj {
-                        a.set_value(a.upper() - a.page_size());
-                    }
+                    let (_lo, up) = rows_total(&self.term);
+                    let page = page_rows(&self.term);
+                    self.animate_to((up - page).max(0.0));
                     self.jump_row.set(None);
                     return true;
                 }
@@ -2016,12 +2229,7 @@ impl Term {
         if cursor_row < 0 {
             return false;
         }
-        let top = self
-            .term
-            .vadjustment()
-            .map(|a| a.value())
-            .unwrap_or(0.0)
-            .floor() as i64;
+        let top = top_row(&self.term).floor() as i64;
         let mut row = if dir < 0 { top - 1 } else { top + 1 };
         let limit = if dir < 0 { 0 } else { cursor_row };
         while row >= 0 && row <= limit {
@@ -2041,6 +2249,20 @@ impl Term {
             row += dir as i64;
         }
         false
+    }
+
+    /// The first and last row of the last command's output, as used by
+    /// `last_output`. None when there is no finished command or no rows.
+    #[allow(dead_code)]
+    pub fn last_rows(&self) -> Option<(i64, i64)> {
+        let cols = self.term.column_count();
+        if cols <= 0 {
+            return None;
+        }
+        let prompt_cols = self.prompt_cols();
+        let lg = self.log.borrow();
+        let rec = lg.last()?;
+        lg.output_rows(rec.n, cols, prompt_cols)
     }
 
     pub fn last_output(&self) -> Option<String> {
@@ -2530,5 +2752,20 @@ mod tests {
         neg.set_size(0);
         let kept = super::Term::scaled_font(&neg, 2.0);
         assert_eq!(kept.size(), 0);
+    }
+
+    #[test]
+    fn base_candidates_order() {
+        // 30 lines, nothing dropped: the old answer 0 comes first.
+        use super::base_candidates;
+        assert_eq!(base_candidates(30, 17, 14, Some(0))[0], 0);
+        // After `clear`: the cursor is on row 33, the adjustment starts at 0 again.
+        let c = base_candidates(33, 0, 14, Some(0));
+        assert!(!c.contains(&0));
+        assert!(c.contains(&31));
+        assert_eq!(c.len(), 14);
+        // Past the scrollback: the cursor is at the bottom, so its row comes first.
+        assert_eq!(base_candidates(233, 36, 14, Some(180))[0], 184);
+        assert!(base_candidates(3, 0, 14, None).iter().all(|b| *b >= 0));
     }
 }

@@ -742,17 +742,23 @@ fn parse_iterm2(text: &str) -> Found {
         Ok(v) => v,
         Err(_) => return f,
     };
-    let bookmarks = match root.get("New Bookmarks").and_then(|v| v.as_array()) {
-        Some(a) => a,
-        None => return f,
+    let (bookmarks, default_guid) = if let Some(a) = root.as_array() {
+        (a, String::new())
+    } else {
+        let b = match root.get("New Bookmarks").and_then(|v| v.as_array()) {
+            Some(a) => a,
+            None => return f,
+        };
+        let g = root
+            .get("Default Bookmark Guid")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        (b, g)
     };
-    let default_guid = root
-        .get("Default Bookmark Guid")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
     let profile = bookmarks
         .iter()
-        .find(|p| p.get("Guid").and_then(|v| v.as_str()) == Some(default_guid))
+        .find(|p| p.get("Guid").and_then(|v| v.as_str()) == Some(default_guid.as_str()))
         .or_else(|| bookmarks.first());
     let profile = match profile {
         Some(p) => p,
@@ -789,6 +795,10 @@ fn parse_iterm2(text: &str) -> Found {
         }
     }
     f
+}
+
+fn clean_defaults_value(s: &str) -> String {
+    s.trim().trim_matches('"').to_string()
 }
 
 fn read_file(path: &Path) -> Option<String> {
@@ -886,6 +896,14 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
                 ghostty_mac.to_string_lossy().to_string(),
             );
         }
+        let ghostty_cfg = home.join(".config/ghostty/config");
+        if let Some(t) = read_file(&ghostty_cfg) {
+            push_if_any(
+                &mut out,
+                parse_ghostty(&t),
+                ghostty_cfg.to_string_lossy().to_string(),
+            );
+        }
         // WezTerm
         let wez_home = home.join(".wezterm.lua");
         if let Some(t) = read_file(&wez_home) {
@@ -904,13 +922,19 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
             );
         }
         // kitty
-        let kitty = home.join(".config/kitty/kitty.conf");
-        if let Some(t) = read_file(&kitty) {
-            push_if_any(
-                &mut out,
-                parse_kitty(&t),
-                kitty.to_string_lossy().to_string(),
-            );
+        let kitty_cfg = home.join(".config/kitty/kitty.conf");
+        let kitty_mac = home.join("Library/Preferences/kitty/kitty.conf");
+        let kitty = if kitty_cfg.exists() {
+            Some(kitty_cfg)
+        } else if kitty_mac.exists() {
+            Some(kitty_mac)
+        } else {
+            None
+        };
+        if let Some(k) = kitty {
+            if let Some(t) = read_file(&k) {
+                push_if_any(&mut out, parse_kitty(&t), k.to_string_lossy().to_string());
+            }
         }
         // Alacritty
         let alac_toml = home.join(".config/alacritty/alacritty.toml");
@@ -937,7 +961,7 @@ pub fn discover(home: &Path, mac: bool) -> Vec<Found> {
                 &["read", "com.apple.Terminal", "Default Window Settings"],
                 timeout,
             ) {
-                let name = name.trim().to_string();
+                let name = clean_defaults_value(&name);
                 if !name.is_empty() {
                     out.push(Found {
                         source: "Terminal.app".to_string(),
@@ -1671,6 +1695,61 @@ mod tests {
         assert!(ptyxis_present(Some("[/]\nfont-name='Mono 10'\n"), false));
         assert!(ptyxis_present(None, true));
         assert!(ptyxis_present(Some(""), true));
+    }
+
+    #[test]
+    fn iterm2_bare_array() {
+        let text = r#"[{"Guid":"A","Normal Font":"Menlo-Regular 12"}]"#;
+        let f = parse_iterm2(text);
+        assert_eq!(f.font.as_deref(), Some("Menlo"));
+        assert_eq!(f.font_size, Some(12.0));
+    }
+
+    #[test]
+    fn defaults_value_quotes() {
+        assert_eq!(clean_defaults_value("\"Basic\"\n"), "Basic");
+        assert_eq!(clean_defaults_value("Basic\n"), "Basic");
+        assert_eq!(clean_defaults_value("  \"Dark\"  "), "Dark");
+    }
+
+    #[test]
+    fn discover_mac_kitty_library_prefs() {
+        let dir = std::env::temp_dir().join(format!(
+            "vaanam-kitty-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let kdir = dir.join("Library/Preferences/kitty");
+        let _ = fs::create_dir_all(&kdir);
+        let _ = fs::write(kdir.join("kitty.conf"), "font_family TestMono\nfont_size 13.0\n");
+        let found = discover(&dir, true);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(found
+            .iter()
+            .any(|f| f.source == "kitty" && f.font.as_deref() == Some("TestMono")));
+    }
+
+    #[test]
+    fn discover_mac_ghostty_config_dir() {
+        let dir = std::env::temp_dir().join(format!(
+            "vaanam-ghostty-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let gdir = dir.join(".config/ghostty");
+        let _ = fs::create_dir_all(&gdir);
+        let _ = fs::write(gdir.join("config"), "font-family = TestMono\n");
+        let found = discover(&dir, true);
+        let _ = fs::remove_dir_all(&dir);
+        assert!(found
+            .iter()
+            .any(|f| f.source == "Ghostty" && f.font.as_deref() == Some("TestMono")));
     }
 
     #[test]

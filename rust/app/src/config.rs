@@ -43,6 +43,7 @@ pub struct Config {
     pub restore_lines: usize,
     pub coach: bool,
     pub voice: crate::voice::VoiceConfig,
+    pub kolam_day: bool,
     pub sky_moments: bool,
     pub day_stars: bool,
     pub next_step: bool,
@@ -58,6 +59,9 @@ pub struct Config {
     pub prompt: String,
     pub meteor_every: f64,
     pub meteor_shake: bool,
+    pub sticky: bool,
+    pub cursor_trail: bool,
+    pub expected_time: bool,
 }
 
 #[derive(Clone)]
@@ -132,6 +136,7 @@ impl Default for Config {
             restore_lines: 2000,
             coach: true,
             voice: crate::voice::VoiceConfig::defaults(crate::os::is_mac()),
+            kolam_day: true,
             sky_moments: true,
             day_stars: true,
             next_step: true,
@@ -147,6 +152,9 @@ impl Default for Config {
             prompt: "own".to_string(),
             meteor_every: 6.0,
             meteor_shake: true,
+            sticky: true,
+            cursor_trail: true,
+            expected_time: true,
         }
     }
 }
@@ -370,6 +378,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = m.get("voice") {
         cfg.voice = crate::voice::VoiceConfig::from_json(v, crate::os::is_mac());
     }
+    if let Some(v) = get_bool(m, "kolam_day") {
+        cfg.kolam_day = v;
+    }
     if let Some(v) = get_bool(m, "sky_moments") {
         cfg.sky_moments = v;
     }
@@ -420,6 +431,15 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "meteor_shake") {
         cfg.meteor_shake = v;
+    }
+    if let Some(v) = get_bool(m, "sticky") {
+        cfg.sticky = v;
+    }
+    if let Some(v) = get_bool(m, "cursor_trail") {
+        cfg.cursor_trail = v;
+    }
+    if let Some(v) = get_bool(m, "expected_time") {
+        cfg.expected_time = v;
     }
 }
 

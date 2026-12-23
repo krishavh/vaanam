@@ -365,6 +365,7 @@ pub struct Hud {
     disk_val: gtk4::Label,
     rx_val: gtk4::Label,
     tx_val: gtk4::Label,
+    slot: gtk4::Box,
     foot_left: gtk4::Label,
     foot_right: gtk4::Label,
 
@@ -632,6 +633,12 @@ impl Hud {
         spacer.set_vexpand(true);
         root.append(&spacer);
 
+        // the kolam of the day (kolamglue.rs fills it)
+        let slot = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        slot.set_halign(gtk4::Align::Center);
+        slot.set_margin_bottom(8);
+        root.append(&slot);
+
         // footer
         let foot_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         foot_row.set_margin_bottom(16);
@@ -676,6 +683,7 @@ impl Hud {
             disk_val,
             rx_val,
             tx_val,
+            slot,
             foot_left,
             foot_right,
             ring_area,
@@ -852,6 +860,11 @@ impl Hud {
         let win_w = target.width() as f64;
         let win_h = target.height() as f64;
         plate(panel_x, win_w, win_h)
+    }
+
+    /// The free place above the footer.
+    pub fn slot(&self) -> &gtk4::Box {
+        &self.slot
     }
 
     pub fn set_shown(&self, shown: bool) {

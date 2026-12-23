@@ -41,8 +41,15 @@ fn is_executable(p: &Path) -> bool {
     }
 }
 
+/// The source folder, for a run from the project. A package sets VAANAM_SRC_DIR to a fixed absolute folder (never a relative one: it would be looked up in the folder of the user), so that the
+/// folder names of the build machine are not in the program.
+pub const SRC_DIR: &str = match option_env!("VAANAM_SRC_DIR") {
+    Some(d) => d,
+    None => env!("CARGO_MANIFEST_DIR"),
+};
+
 fn repo_binary() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(SRC_DIR)
         .join("..")
         .join("router")
         .join("target")
@@ -51,7 +58,7 @@ fn repo_binary() -> PathBuf {
 }
 
 fn repo_model() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(SRC_DIR)
         .join("..")
         .join("..")
         .join("router")

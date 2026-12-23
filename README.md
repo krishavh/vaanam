@@ -17,13 +17,21 @@ account, no telemetry, nothing leaves your computer.
 
 ## Install
 
-**Linux** (GTK 4.12 or newer; Debian 13, Ubuntu 24.04, Fedora 40, Arch;
-Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
+**Linux, ready to run** (x86-64; Ubuntu 24.04, Debian 13, Fedora 40, Arch or newer: GTK 4.12 and VTE 0.76):
+
+```
+curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
+```
+
+It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.7.0_amd64.deb`.
+
+**Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
 ```
 sudo apt install build-essential libgtk-4-dev libvte-2.91-gtk4-dev   # Fedora: gcc gtk4-devel vte291-gtk4-devel
 git clone https://github.com/krishavh/vaanam && cd vaanam
-(cd rust/app && cargo build --release) && ./install.sh --rust
+(cd rust/app && cargo build --release) && ./install.sh
 ```
 
 **macOS** (needs [Homebrew](https://brew.sh); builds on your Mac in a few minutes):
@@ -33,14 +41,15 @@ brew install gtk4 vte3 rust
 git clone https://github.com/krishavh/vaanam && cd vaanam && ./install-mac.sh
 ```
 
-Then start **Vaanam** from your applications (or type `vaanam-rs` on Linux, `vaanam` on a Mac). Press
-**F1** for all keys. The newest skies and Kolam mode are not tested on a Mac yet.
+Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. The skies, windows and
+keys that are new in 0.7.0 are not tested on a Mac yet.
 
 ## What you see
 
 | | |
 | --- | --- |
 | ![Kolam mode](site/img/kolam.webp) | **Kolam mode.** Press *Kolam* at the top. Living kolams, the line drawings that people in Tamil Nadu make in front of the house at dawn, are written by light behind your text: loops around a grid of dots, six-sided grids, lotus rings, endless knots. They turn, are blown away as powder, and the next one begins. They come from construction rules, not from a list, so they do not run out. |
+| ![Nine skies from Tamil poems](site/img/kolam-skies.webp) | **Nine skies from Tamil poems.** Oil lamps on every dot, honey light over blue kurinji flowers, a jasmine vine after rain, a lotus of light on still water, a crab that draws on the beach until the wave comes, rice flour before dawn. [Where they come from](docs/KOLAM.md). |
 | ![Ursid](site/img/ursid.webp) | **Ursid**, the first sky: an evening after the Ursid meteor shower. Every few minutes a fireball comes out of the Little Bear, bursts, lights up the clouds and the palms, and the window trembles for a moment. On the nights of real meteor showers they come more often. |
 | ![Sky](site/img/sky.webp) | **Sky** follows the real time of day, and at night the moon has its real phase. |
 | ![Singularity](site/img/singularity.webp) | **Singularity**, a black hole that bends the starlight around it. Also: Monsoon (rain on the window), Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha. |
@@ -58,16 +67,18 @@ The sky steps back by itself where text is, so everything stays readable.
 | ![Fix-it](site/img/fixit.webp) | **Fix-it.** A command fails and the repaired one stands there in grey. **Tab** takes it. Nothing runs before you press Enter. |
 | ![Star map](site/img/starmap.webp) | **Star map** (`Ctrl+Shift+L`). Every command of your day is a star, every folder a constellation. Pick one and it is back on your prompt. |
 | ![One bar](site/img/bar.webp) | **One bar** (`Ctrl+Shift+P`, `Cmd+K`). One field for actions, past commands, ssh hosts, folders and skies. It calculates too. |
+| ![Lens](site/img/lens.webp) | **Lens** (`Ctrl+Shift+Enter`, `Cmd+Shift+L`). The last output as a table: click a head to sort, type to filter, copy as CSV, Markdown or JSON. |
+| ![Kolam of the day](site/img/kolam-day.webp) | **Kolam of the day** (`Ctrl+Alt+O`, `Cmd+Shift+O`). Each day has its own kolam, and each of your commands draws a part of its line. |
 
-Also: suggestions while you type, plain English to commands ("what is using port 8080"), peek at a file
-by resting the pointer on its name, splits and tabs that come back after a restart, an ssh picker, a
+Also: suggestions while you type, a letter on every link and path to pick it, a postcard of a command and
+its output, plain English to commands ("what is using port 8080"), peek at a file by resting the pointer on its name, splits and tabs that come back after a restart, an ssh picker, a
 question before a destructive command runs, a focus mode made for ADHD, voice, and your own local AI
 server if you have one. The [guide](docs/GUIDE.md) has all of it.
 
 
 ## Make it yours
 
-`Ctrl+Shift+Y` changes the sky. All settings are in one small file, `~/.config/vaanam/config.json`; the
+`Ctrl+Shift+Y` changes the sky and `Ctrl+,` opens the settings. They are all in one small file, `~/.config/vaanam/config.json`; the
 window follows the file while you edit it. For example `{"theme": "kolam"}`, `{"meteor_every": 0}` (no
 big meteors), `{"meteor_shake": false}` (no trembling). At the first start Vaanam takes over font, text
 size and shell from the terminal you use today. A sky is one shader file: [add your own](docs/ADDING-A-SKY.md).

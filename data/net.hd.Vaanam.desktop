@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Vaanam
+GenericName=Terminal
+Comment=A terminal under a living sky
+Exec=vaanam
+Icon=vaanam
+Terminal=false
+Categories=System;TerminalEmulator;GTK;
+Keywords=terminal;shell;console;command;prompt;
+StartupWMClass=net.hd.Vaanam
+StartupNotify=true

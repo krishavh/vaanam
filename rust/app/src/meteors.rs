@@ -5,12 +5,9 @@ pub struct Shower {
     pub from: (u32, u32),
     pub peak: (u32, u32),
     pub to: (u32, u32),
+    /// Meteors in an hour at the peak.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub rate: u32,
-}
-
-/// Meteors per hour at the peak of this shower.
-pub fn rate_of(s: &Shower) -> u32 {
-    s.rate
 }
 
 static SHOWERS: &[Shower] = &[
@@ -201,13 +198,13 @@ mod tests {
     #[test]
     fn rate_of_peak() {
         let s = shower_on(8, 12).expect("shower");
-        assert_eq!(rate_of(s), 100);
+        assert_eq!(s.rate, 100);
     }
 
     #[test]
     fn rate_of_all_showers() {
         for s in SHOWERS {
-            assert!(rate_of(s) > 0, "{} has no rate", s.name);
+            assert!(s.rate > 0, "{} has no rate", s.name);
         }
     }
 }

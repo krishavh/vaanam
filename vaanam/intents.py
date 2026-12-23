@@ -399,7 +399,9 @@ if __name__ == "__main__":
     _clusters = ["nova1", "nova2", "tinypi"]
     _hosts = ["nas", "router"]
     _themes = ["ursid", "aurora", "nebula", "horizon", "abyss", "ember", "void",
-               "mecha", "singularity", "monsoon", "kolam"]
+               "mecha", "singularity", "monsoon", "kolam",
+               "karthigai", "kurinji", "mullai", "marutham", "neithal",
+               "paalai", "margazhi", "koodal", "vizha"]
     _cases = [
         "Connect to Nova Two.",
         "ping nova one",

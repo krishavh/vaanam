@@ -711,8 +711,8 @@ pub fn node(
         }
     }
     let (cmd_w, _) = measure_text(ctx, &card.font, COMMAND_SIZE, &card.command);
-    if cmd_w + 18 > max_w {
-        max_w = cmd_w + 18;
+    if cmd_w + 26 > max_w {
+        max_w = cmd_w + 26;
     }
     let text_w = (max_w as f32).clamp(MIN_TEXT_W, MAX_TEXT_W);
     let max_cols = {
@@ -806,8 +806,9 @@ pub fn node(
         let r = graphene::Rect::new(cx - 5.0, dot_y - 5.0, 10.0, 10.0);
         let dot_radius = graphene::Size::new(5.0, 5.0);
         let rr = gsk::RoundedRect::new(r, dot_radius, dot_radius, dot_radius, dot_radius);
+        snapshot.push_rounded_clip(&rr);
         snapshot.append_color(c, &r);
-        let _ = rr;
+        snapshot.pop();
     }
 
     // Command.
@@ -832,7 +833,8 @@ pub fn node(
         underline: false,
         dim: false,
     }];
-    draw_line(&snapshot, ctx, &card.font, COMMAND_SIZE, &cmd_line, px + PANEL_PAD_X + 18.0, cmd_y, card.fg);
+    let (sign_w, _) = measure_line(ctx, &card.font, COMMAND_SIZE, &prompt_line);
+    draw_line(&snapshot, ctx, &card.font, COMMAND_SIZE, &cmd_line, px + PANEL_PAD_X + sign_w as f32, cmd_y, card.fg);
 
     // Output.
     let mut y = cmd_y + COMMAND_SIZE + 12.0;
@@ -1093,5 +1095,28 @@ mod tests {
             palette_bg: [0.0; 3],
         };
         assert!(risky(&card));
+    }
+
+    /// Any text may be on the screen: nothing of it may stop the program.
+    #[test]
+    fn random_text_never_panics() {
+        let bits = [
+            "a", "7", "12", " ", "  ", "/", "~", ".", ":", "@", "-", "\"", "'", "(", ")", "[", "]", "http://", "https://", "a.rs", "e4f1a2b", "\u{e9}",
+            "\u{0ba4}\u{0bae}\u{0bbf}", "\u{1f600}", "\u{20ac}", "e\u{301}", "192.0.2.7", "8080", "2026-12-22", "&", "&#", ";", "<", ">", "<b>", "</b>",
+            "<font color=\"#ff0000\">", "</font>", "&amp;", "&#8364;", "\n",
+        ];
+        let mut x: u64 = 88172645463325252;
+        let mut next = |n: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x % n as u64) as usize
+        };
+        for _ in 0..20_000 {
+            let len = next(40);
+            let s: String = (0..len).map(|_| bits[next(bits.len())]).collect();
+            let _ = super::trim(super::parse_html(&s), 5);
+            let _ = super::file_name(&s, "2026-12-22-1000");
+        }
     }
 }

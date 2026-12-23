@@ -46,6 +46,8 @@ vec3 city(vec2 uv, float blur) {
     float right = smoothstep(0.2, 1.0, uv.x);
     float glowAmt = mix(0.05, 0.13, right);
     col += mix(u_c1, u_c3, 0.35) * glowAmt * hg * gain;
+    float mist = exp(-pow((uv.y - 0.375) / 0.075, 2.0)) * smoothstep(0.5, 1.0, uv.x);
+    col += mix(u_c1, u_c3, 0.5) * mist * 0.05 * gain;
     float topBlue = smoothstep(0.55, 1.0, uv.y);
     col += vec3(0.02, 0.03, 0.05) * topBlue * gain;
 
@@ -74,11 +76,12 @@ vec3 city(vec2 uv, float blur) {
             float rowH = hash21(vec2(lci.x, lci.y) + u_seed * 5.0);
             if (rowH < 0.6) {
                 vec2 center = (lci + 0.5) * lcell;
-                float r = mix(0.004, 0.007, hash21(lci + u_seed * 9.0));
+                float r = mix(0.004, 0.007, hash21(lci + u_seed * 9.0)) * 1.3;
                 float d = length(uv - center) / r;
                 float light = smoothstep(1.0, 0.0, d);
                 vec3 lcol = mix(u_c1, u_c2, hash21(lci + 3.1));
-                col += lcol * light * 0.5 * gain * bmask;
+                float bright = mix(0.35, 1.0, hash21(lci + 5.7 + u_seed * 2.0));
+                col += lcol * light * 0.4 * bright * gain * bmask;
             }
         }
     }
@@ -171,7 +174,7 @@ vec3 city(vec2 uv, float blur) {
     return col;
 }
 
-float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out float rim, out float spot) {
+float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out float rim, out float spot, out float stillLight) {
     float aspect = u_res.x / u_res.y;
     vec2 p = vec2(uv.x * aspect, uv.y);
     float t = u_time;
@@ -180,6 +183,7 @@ float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out
     float sm = 0.0;
     float rm = 1.0;
     float sp = 0.0;
+    float sl = 0.0;
     vec2 lo = vec2(0.0);
 
     float textArea = smoothstep(0.85, 0.6, uv.x) * smoothstep(0.1, 0.35, uv.y);
@@ -213,7 +217,7 @@ float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out
                     h = cov;
                     float dd = dot(d, d);
                     lo = vec2(-d.x / aspect, -d.y) * 0.16 * (0.35 + 0.65 * dd);
-                    rm = mix(1.0, 0.65, smoothstep(0.82, 0.90, dist));
+                    rm = mix(1.0, 0.82, smoothstep(0.82, 0.90, dist));
                     vec2 spd = d - vec2(-0.35, 0.35);
                     sp = smoothstep(0.25, 0.0, length(spd)) * 0.35;
                     sm = 1.0;
@@ -266,9 +270,11 @@ float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out
                     h = cov;
                     float dd = dot(d, d);
                     lo = vec2(-d.x / aspect, -d.y) * 0.16 * (0.35 + 0.65 * dd);
-                    rm = mix(1.0, 0.65, smoothstep(0.82, 0.90, dist));
+                    rm = mix(1.0, 0.82, smoothstep(0.82, 0.90, dist));
                     sp = 0.0;
                     sm = 0.0;
+                    vec2 lp = (p - (center + vec2(0.0, -0.35 * r))) / max(r * 0.55, 1e-4);
+                    sl = max(sl, smoothstep(1.0, 0.0, length(lp)) * 0.20 * cov);
                 }
             }
         }
@@ -279,6 +285,7 @@ float drops(vec2 uv, out vec2 lensOff, out float trail, out float slideMask, out
     slideMask = sm;
     rim = rm;
     spot = sp;
+    stillLight = sl;
     return h;
 }
 
@@ -286,16 +293,26 @@ void main() {
     vec2 uv = gl_FragCoord.xy / u_res;
 
     vec2 lensOff;
-    float trail, slideMask, rim, spot;
-    float h = drops(uv, lensOff, trail, slideMask, rim, spot);
+    float trail, slideMask, rim, spot, stillLight;
+    float h = drops(uv, lensOff, trail, slideMask, rim, spot, stillLight);
 
     float blur = mix(0.95, 0.35, h);
-    vec3 col = city(uv + lensOff, blur);
+    vec3 local = city(uv, 0.9);
+    vec3 lens = city(uv + lensOff, blur);
+    vec3 haze = u_bg * 2.0 + vec3(dot(local, vec3(0.33))) * 0.25;
+    vec3 floorCol = local * 0.55 + haze;
+    lens = max(lens, floorCol);
+    if (slideMask > 0.5) {
+        vec3 lens2 = city(uv + lensOff * 1.7, blur);
+        lens = max(lens, lens2);
+    }
+    vec3 col = lens;
 
-    // drops are 1.35x brighter than the city, outer 18% darker by 35%
+    // drops are 1.35x brighter than the city, outer 18% darker
     col *= mix(1.0, 1.35, h);
     col *= mix(1.0, rim, h);
     col += vec3(1.0, 0.98, 0.95) * spot * slideMask;
+    col += vec3(1.0, 0.98, 0.95) * stillLight;
 
     // trail beads and stripe as additive light
     vec3 trailCol = mix(u_c1, vec3(0.9, 0.95, 1.0), 0.6) * trail * 0.7;

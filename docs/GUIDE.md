@@ -12,6 +12,22 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.7.0
+
+- Settings window: one place for look, text, helpers, window and privacy. See [Settings window](#settings-window).
+- Lens: the last output as a table. See [Lens](#lens).
+- Pick a text with letters. See [Pick a text with letters](#pick-a-text-with-letters).
+- Completion list. See [Completion list](#completion-list).
+- Postcard. See [Postcard](#postcard).
+- Nine new skies and Kolam of the day. See [Skies and kolam](#skies-and-kolam).
+- One bar: project tasks and snippets. See [One bar and snippets](#one-bar-and-snippets).
+- Tabs: names, order, close. See [Tabs](#tabs).
+- Commands on screen: command on top, map, expected time. See [Commands on screen](#commands-on-screen).
+- Marks, suggestions and badges stay on their row after `clear` and after more than 10 000 lines.
+- The window is dark on a light desktop too.
+- The installer now names the program `vaanam`.
+- Linux packages (.deb and .tar.gz).
+
 ## What it does
 
 - Star map, fix-it and the sky answers: the window knows each command, its result and its time.
@@ -26,6 +42,8 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - Live sky: the default theme "Ursid" is an evening with a meteor shower. The theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
   and stars). Ten more scenes: Kolam, Singularity, Monsoon, Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
   at dusk, with colossal walking machines, a gear moon and a glowing hex floor).
+- Nine new skies from Tamil poems beside Kolam: Karthigai (oil lamps), Kurinji (honey light over blue flowers), Mullai (jasmine vine after rain), Marutham (lotus of light on water), Neithal (a crab draws on the beach, the wave takes it), Paalai (glowing cracks), Margazhi (rice flour before dawn), Koodal (a finger in moonlit sand), Vizha (festival street).
+- Kolam of the day (Ctrl+Alt+O, Cmd+Shift+O): each day has its own kolam in the side panel; each command draws a part of its line; your usual number of commands completes it (30 to 160, from your last days; 40 at the start). Click it or press the key: the big view with the last 28 days; S saves a picture, SVG too. The day starts at 04:00. Off: `"kolam_day": false`.
 - Tabs, split panes, grid layout, scrollback search, zen mode, session restore (tabs come back in their
   folders).
 - SSH picker (Ctrl+Shift+S): fuzzy list from `~/.ssh/config`, recent hosts first; a colored badge on
@@ -71,6 +89,13 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - **The sky answers.** A shooting star when a command of 2 s or more works; a slow warm glow from
   below when one fails; a small moon that crosses the sky and fills up while a program shows
   progress (percent, `12/340`, a bar). Switch: `"sky_moments": false`.
+- **Settings window** (Ctrl+, Cmd+,): five pages: Look, Text, Helpers, Window, Privacy; a search field; pictures of all skies; a change works at once (a few say "after a restart"); it writes `config.json`, unknown keys in the file stay. A round arrow puts a value back to the default. See [Settings window](#settings-window).
+- **Lens** (Ctrl+Shift+Enter, Cmd+Shift+L): the last output as a table. See [Lens](#lens).
+- **Pick a text with letters** (Ctrl+Shift+R, Cmd+J): letters stand on links, paths, hashes and numbers on the screen. Type the letter: copy. Shift and the letter: put it on the line. Alt and the letter: open it. See [Pick a text with letters](#pick-a-text-with-letters).
+- **Completion list** (Ctrl+Space, Ctrl+Space or Cmd+.): files, branches, sub-commands, hosts. Up, Down, Enter. See [Completion list](#completion-list).
+- **Postcard** (Ctrl+Alt+P, Cmd+Shift+P): the last command and its output (or the selection) as a picture on your sky, saved in Pictures/Vaanam and on the clipboard. When the text may hold a secret it asks: press again within 4 seconds. See [Postcard](#postcard).
+- **Commands on screen:** the command stays on top while you scroll its output; a small map at the right edge shows your commands, red = failed; click = go there. A command that ran three times or more before shows how long it will still take. See [Commands on screen](#commands-on-screen).
+- **Tabs:** double click = a name of your own (an empty name gives the automatic one back), drag = another order, middle click = close; a small sign shows running, good, failed. See [Tabs](#tabs).
 - **Star map** (Ctrl+Shift+L, Cmd+Shift+S). Each command of the day is a star, each folder a
   constellation, red = failed. Arrows walk, typing filters, Enter puts the command on the prompt,
   Ctrl+C / Cmd+C copies it, Alt+Enter goes to its folder, Page Up / Page Down shows another day.
@@ -84,8 +109,10 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
   takes you back to that folder. Switch: `"recap": false`.
 - **One bar** (Cmd+K, Ctrl+Shift+P). One field for actions, commands of your past, ssh hosts, folders
   and skies; it also calculates. First character chooses a kind: `>` actions, `$` commands, `@`
-  hosts, `~` folders, `:` skies. Switch: `"one_bar": false` gives the old list. F1 / Cmd+/ still
-  opens the key list.
+  hosts, `~` folders, `:` skies. It also lists the tasks of the project folder (test, build, run,
+  lint) and your snippets. "Save the last command as a snippet" is an action in the bar. A snippet
+  with `<name>` puts the cursor there. Switch: `"one_bar": false` gives the old list. F1 / Cmd+/
+  still opens the key list.
 - **Calculator.** `=3*47` shows `= 141` after the cursor; Ctrl+Enter (macOS also Shift+Enter) copies
   it. Also `= 15% of 240`, `= 2 gib in mb`, `= 100 c in f`, `= 255 in hex`, `= now + 3 days`, a unix
   time, `= #7aa2f7`.
@@ -102,13 +129,51 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - Not tested on a Mac yet: all of the above (kit 18). zsh hooks were written by the rules of zsh and
   read twice, but no zsh was on the build machine.
 
+## Settings window
+
+Open it with Ctrl+, (Cmd+,). It has five pages: Look, Text, Helpers, Window and Privacy. A search field finds a setting. The Look page shows pictures of all skies. A change works at once; a few say "after a restart". It writes `config.json`; unknown keys in the file stay. A round arrow puts a value back to the default.
+
+## Lens
+
+Ctrl+Shift+Enter (Cmd+Shift+L) shows the last output as a table. It reads CSV, TSV, JSON, aligned columns (df, ps, docker), Markdown tables, `ls -l` and `key: value`. Click a head to sort. Type to filter: a word, `column:word`, `cpu:>5`. Copy as CSV, Markdown or JSON. At most 20 000 rows. Esc closes.
+
+## Pick a text with letters
+
+Ctrl+Shift+R (Cmd+J) puts letters on links, paths, hashes and numbers on the screen. Type the letter: copy. Shift and the letter: put it on the line. Alt and the letter: open it.
+
+## Completion list
+
+Ctrl+Space (Ctrl+Space or Cmd+.) lists what can come next: files, branches, sub-commands, hosts. Up, Down and Enter choose.
+
+## Postcard
+
+Ctrl+Alt+P (Cmd+Shift+P) makes a picture of the last command and its output (or the selection) on your sky. It is saved in Pictures/Vaanam and on the clipboard. When the text may hold a secret it asks: press again within 4 seconds.
+
+## Tabs
+
+Double click a tab to give it a name of your own. An empty name gives the automatic one back. Drag a tab to change the order. Middle click closes it. A small sign shows running, good or failed.
+
+## Skies and kolam
+
+Nine new skies from Tamil poems sit beside Kolam: Karthigai (oil lamps), Kurinji (honey light over blue flowers), Mullai (jasmine vine after rain), Marutham (lotus of light on water), Neithal (a crab draws on the beach, the wave takes it), Paalai (glowing cracks), Margazhi (rice flour before dawn), Koodal (a finger in moonlit sand), Vizha (festival street).
+
+Kolam of the day (Ctrl+Alt+O, Cmd+Shift+O): each day has its own kolam in the side panel. Each command draws a part of its line. Your usual number of commands completes it (30 to 160, from your last days; 40 at the start). Click it or press the key: the big view with the last 28 days. S saves a picture, SVG too. The day starts at 04:00. Off: `"kolam_day": false`.
+
+## One bar and snippets
+
+One bar lists the tasks of the project folder (test, build, run, lint) and your snippets. "Save the last command as a snippet" is an action in the bar. A snippet with `<name>` puts the cursor there.
+
+## Commands on screen
+
+The command stays on top while you scroll its output. A small map at the right edge shows your commands; red = failed; click = go there. A command that ran three times or more before shows how long it will still take.
+
 ## Install
 
 ### Rust window (Linux)
 
 It needs a Rust toolchain and the GTK 4 and VTE headers (Debian / Ubuntu: `libgtk-4-dev
-libvte-2.91-gtk4-dev`). `./install.sh --rust` installs only the Rust window, next to a Python
-window if you have one.
+libvte-2.91-gtk4-dev`). Linux needs GTK 4.12 and VTE 0.76 (Ubuntu 24.04, Debian 13 or newer).
+`./install.sh` installs the Rust window as `vaanam`; an old Python window is kept as `vaanam-py`.
 
 ```
 git clone https://github.com/krishavh/vaanam && cd vaanam
@@ -339,6 +404,7 @@ a search field. On macOS, Ctrl+Shift becomes Cmd for most keys. The table is mad
 | Command palette: every action | Ctrl+Shift+P |
 | Ask AI for a command | Ctrl+Shift+Space |
 | Explain the last output | Ctrl+Shift+X |
+| Settings | Ctrl+, |
 
 ### Tabs and panes
 | Action | Keys |
@@ -359,6 +425,8 @@ a search field. On macOS, Ctrl+Shift becomes Cmd for most keys. The table is mad
 | Accept the grey suggestion | Tab or Right or End |
 | Accept one word | Ctrl+Right |
 | Hide the suggestion | Esc |
+| List what can come next | Ctrl+Space |
+| Save the last command as a snippet | (no key) |
 | Type a request in plain English | (no key) |
 | Take the command for your words | Ctrl+Enter |
 
@@ -370,6 +438,9 @@ a search field. On macOS, Ctrl+Shift becomes Cmd for most keys. The table is mad
 | Select all | Ctrl+Shift+A |
 | Find in scrollback | Ctrl+Shift+F |
 | Open a link | Ctrl+Click |
+| Pick a text with letters | Ctrl+Shift+R |
+| Postcard of the last command | Ctrl+Alt+P |
+| Lens: the last output as a table | Ctrl+Shift+Enter |
 | Bigger text | Ctrl++ |
 | Smaller text | Ctrl+- |
 | Normal text size | Ctrl+0 |
@@ -378,6 +449,8 @@ a search field. On macOS, Ctrl+Shift becomes Cmd for most keys. The table is mad
 | Action | Keys |
 | --- | --- |
 | Next sky | Ctrl+Shift+Y |
+| Kolam of the day | Ctrl+Alt+O |
+| Kolam mode: living kolams | Ctrl+Alt+K |
 | Show or hide the side panel | Ctrl+Shift+H |
 | Zen mode: only terminal and sky | Ctrl+Shift+Z |
 | Full screen | F11 |
@@ -459,6 +532,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `sky_moments` (Rust window) | `true` |
 | `day_stars` (Rust window) | `true` |
 | `sky_stars` (Rust window) | `true` |
+| `kolam_day` (Rust window) | `true` |
 | `recap` (Rust window) | `true` |
 | `one_bar` (Rust window) | `true` |
 | `badges` (Rust window) | `true` |
