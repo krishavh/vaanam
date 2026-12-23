@@ -140,6 +140,7 @@ const VERT_SRC: &str = r#"void main() {
 const SCENE_UNIFORMS: &str = r#"uniform float u_time;
 uniform vec2  u_res;
 uniform float u_energy;
+uniform float u_spin;
 uniform vec3  u_c1;
 uniform vec3  u_c2;
 uniform vec3  u_c3;
@@ -264,6 +265,7 @@ pub struct Sky {
     seed: Cell<f32>,
     energy_target: Cell<f32>,
     energy_shown: Cell<f32>,
+    spin: Cell<f32>,
     cursor_set: Cell<[f32; 2]>,
     cursor_shown: Cell<[f32; 2]>,
     par_set: Cell<[f32; 2]>,
@@ -394,6 +396,7 @@ impl Sky {
             seed: Cell::new(rand_f32() * 100.0),
             energy_target: Cell::new(0.0),
             energy_shown: Cell::new(0.0),
+            spin: Cell::new(0.0),
             cursor_set: Cell::new([0.5, 0.5]),
             cursor_shown: Cell::new([0.5, 0.5]),
             par_set: Cell::new([0.0, 0.0]),
@@ -1459,6 +1462,11 @@ impl Sky {
             self.energy_shown.set(et);
         }
 
+        if self.reactive.get() {
+            let sp = next_spin(self.spin.get(), dt, self.energy_shown.get());
+            self.spin.set(sp);
+        }
+
         if dt > 0.0 {
             let kc = 1.0 - (-dt / 0.12).exp();
             let cs = self.cursor_shown.get();
@@ -1848,6 +1856,7 @@ impl Sky {
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_time", time);
                     set_uniform_2f(&st.gl, &mut st.locs, prog, "u_res", ow as f32, oh as f32);
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_energy", energy);
+                    set_uniform_1f(&st.gl, &mut st.locs, prog, "u_spin", self.spin.get());
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c1", c1[0], c1[1], c1[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c2", c2[0], c2[1], c2[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c3", c3[0], c3[1], c3[2]);
@@ -2190,6 +2199,25 @@ fn alpha_step(alpha: f32, on: bool, dt: f32) -> f32 {
     let tau = if on { 0.8 } else { 1.2 };
     let k = 1.0 - (-dt / tau).exp();
     (alpha + (target - alpha) * k).clamp(0.0, 1.0)
+}
+
+/// Radians per second of kolam spin at full energy.
+const SPIN_GAIN: f32 = 2.4;
+/// Upper bound of the spin accumulator (TAU * 64).
+const SPIN_MAX: f32 = std::f32::consts::TAU * 64.0;
+
+/// Advance the kolam spin by one step. Negative or non-finite energy counts as 0.
+fn next_spin(spin: f32, dt: f32, energy: f32) -> f32 {
+    let e = if energy.is_finite() && energy > 0.0 {
+        energy
+    } else {
+        0.0
+    };
+    let mut s = spin + dt * SPIN_GAIN * e;
+    if s >= SPIN_MAX {
+        s -= SPIN_MAX;
+    }
+    s
 }
 
 fn trace_sky() -> bool {
@@ -2815,6 +2843,18 @@ mod tests {
     fn alpha_step_zero_dt() {
         assert_eq!(alpha_step(0.3, true, 0.0), 1.0);
         assert_eq!(alpha_step(0.3, false, 0.0), 0.0);
+    }
+
+    #[test]
+    fn next_spin_rules() {
+        assert_eq!(next_spin(1.0, 0.1, 0.0), 1.0);
+        let s = next_spin(0.0, 0.1, 0.5);
+        assert!((s - 0.12).abs() < 1e-5, "s={}", s);
+        let w = next_spin(SPIN_MAX - 0.01, 0.1, 0.5);
+        assert!(w >= 0.0 && w < SPIN_MAX, "w={}", w);
+        assert!((w - 0.11).abs() < 1e-3, "w={}", w);
+        assert_eq!(next_spin(1.0, 0.1, -0.5), 1.0);
+        assert_eq!(next_spin(1.0, 0.1, f32::NAN), 1.0);
     }
 
     #[test]

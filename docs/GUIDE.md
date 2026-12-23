@@ -35,12 +35,13 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - Focus mode, made for ADHD (Ctrl+Shift+G): 15 minute sprints with a calm time bar, stand-up
   breaks, one pinned goal split into small steps, one key to park a stray thought, and "where was
   I" when you come back. See "Focus mode" below.
-- Kolam mode (Ctrl+Alt+K, Cmd+Shift+K, or the button at the top): living kolams that change all the time.
+- Kolam, the default sky: a living kolam of three parts that turn against each other and change all the time.
+  Ctrl+Alt+K, Cmd+Shift+K or the button at the top switches to another sky and back.
 - Meteors: about every 6 minutes a big one crosses the sky and the window trembles (`meteor_every` minutes,
   0 = never; `meteor_shake`). More often on the nights of the real yearly showers, never in a focus sprint.
 - Reading light: the sky steps back where text is (`reading_light`).
-- Live sky: the default theme "Ursid" is an evening with a meteor shower. The theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
-  and stars). Ten more scenes: Kolam, Singularity, Monsoon, Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
+- Live sky: the theme "Ursid" is an evening with a meteor shower. The theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
+  and stars). Nine more scenes: Singularity, Monsoon, Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
   at dusk, with colossal walking machines, a gear moon and a glowing hex floor).
 - Nine new skies from Tamil poems beside Kolam: Karthigai (oil lamps), Kurinji (honey light over blue flowers), Mullai (jasmine vine after rain), Marutham (lotus of light on water), Neithal (a crab draws on the beach, the wave takes it), Paalai (glowing cracks), Margazhi (rice flour before dawn), Koodal (a finger in moonlit sand), Vizha (festival street).
 - Kolam of the day (Ctrl+Alt+O, Cmd+Shift+O): each day has its own kolam in the side panel; each command draws a part of its line; your usual number of commands completes it (30 to 160, from your last days; 40 at the start). Click it or press the key: the big view with the last 28 days; S saves a picture, SVG too. The day starts at 04:00. Off: `"kolam_day": false`.

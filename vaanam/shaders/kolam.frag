@@ -1,10 +1,14 @@
-// Kolam: living kolams, drawn by light, always changing.
+// Kolam: living kolams, drawn by light, always turning, always changing.
 //
 // Women in Tamil Nadu draw a kolam on the ground in front of the house at dawn: a grid of dots (pulli)
-// and lines that loop around them. Here light draws them: one large kolam and a few small ones. Each
-// is written stroke by stroke, turns and breathes for a while, is blown away as powder, and the next
-// design begins. No two hours look the same: the designs come from rules, not from a list.
-//
+// and lines that loop around them. Here light draws them. The large one is a wheel of three parts that
+// turn against each other and tilt a little, like the rings of a gyroscope:
+//   the heart      a line kolam or a flower; a new design every 17 seconds
+//   the braid      two lines that wind around a ring of dots
+//   the petals     a lotus rim
+// Two small kolams float beside it and a very large faint one turns far behind. Where two lines cross,
+// one goes over and the other under, in turn, all along the line. The designs come from rules, not from
+// a list:
 //   square loops   sikku kolam on a square grid. Between two dots the line crosses or turns back;
 //                  which one is chosen by a rule with the symmetry of the square.
 //   six-sided      the same on a grid of triangles, with the symmetry of the hexagon
@@ -13,11 +17,16 @@
 //   lines          parallel strokes around a square and its turned twin (padi kolam)
 //
 // u_time   the course of the designs     u_seed    another start each time     u_energy  brighter
+// u_spin   turned by your work: it grows while you type and while output runs
 // u_c1..3  theme colours                 u_side    width of the side panel: the large one moves aside
 // Lengths are in picture heights.
 
 const float PI = 3.14159265, TAU = 6.2831853;
 const float SPAN = 17.0;                                  // seconds for one design
+const float WIDE = 0.0125;                                // half the width of a line, radius of the design = 1
+float g_near;                                             // distance to the nearest line, for the glow
+float g_gap;                                              // how near the upper line cuts the lower one, in grid units
+float g_over;                                             // 1 = this line is on top here, 0 = it dips under another
 
 float h11(float n) { return fract(sin(n * 91.3458) * 47453.5453); }
 float h21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
@@ -32,6 +41,15 @@ mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, -s, s, c); }
 // both with the radius of the design as unit; z = place in the figure 0 (middle) .. 1 (rim);
 // w = how far outside of the grid (0 inside .. 1 one tile away), so that the glow ends softly.
 
+// Two lines cross in the middle of a side (direction s); their normals are s + o and s - o. The first one
+// is on top. Along every line this gives over, under, over, under.
+float cross_(vec2 f, float s, float o, float r) {
+    float a = abs(dot(f, vec2(cos(s + o), sin(s + o))) - r), b = abs(dot(f, vec2(cos(s - o), sin(s - o))) - r);
+    g_near = min(a, b);
+    if (a <= b || a < g_gap * 0.62) { g_over = 1.0; return a; }
+    g_over = smoothstep(g_gap * 0.86, g_gap * 1.04, a); return b;
+}
+
 // ---- loops on a square grid -------------------------------------------------------------------
 bool in4(vec2 c, float R, float shape) {
     c = abs(c);
@@ -43,20 +61,25 @@ float side4(vec2 f, vec2 c, float R, float shape, float seed, float share) {
     vec2 q = abs(f), n = q.x > q.y ? vec2(sign(f.x), 0.0) : vec2(0.0, sign(f.y));
     bool shut = !in4(c + n, R, shape);
     if (!shut) { vec2 m = abs(c + 0.5 * n); m = vec2(min(m.x, m.y), max(m.x, m.y)); shut = h21(floor(m * 2.0 + 0.5) + seed * 17.0) < share; }
-    // crossing: two strands meet at 90 degrees in the middle of the side; else the strand turns back
-    return shut ? abs(length(q) - 0.35355339) : abs(q.x + q.y - 0.5) * 0.70710678;
+    if (shut) { g_over = 1.0; return g_near = abs(length(q) - 0.35355339); }        // the line turns back
+    // crossing: two lines meet at 90 degrees in the middle of the side
+    float s = q.x > q.y ? (f.x > 0.0 ? 0.0 : PI) : (f.y > 0.0 ? PI * 0.5 : -PI * 0.5);
+    return cross_(f, s, PI / 4.0, 0.35355339);
 }
 vec4 loops4(vec2 p, float seed) {
     float R = 3.0 + floor(3.0 * h11(seed + 1.0)), shape = h11(seed + 2.0), share = 0.09 + 0.20 * h11(seed + 3.0);
     float k = shape < 0.40 ? R + 0.62 : (R - 0.45) * 1.30;               // dots from the middle to the rim
     if (h11(seed + 4.0) > 0.5) p *= rot(PI / 4.0);
-    vec2 g = p * k, c0 = floor(g + 0.5); float d = 9.0, o = 9.0, w = 1.0;
-    for (int i = 0; i < 5; i++) {
-        vec2 c = c0 + (i == 0 ? vec2(0.0) : i == 1 ? vec2(1.0, 0.0) : i == 2 ? vec2(-1.0, 0.0) : i == 3 ? vec2(0.0, 1.0) : vec2(0.0, -1.0));
+    vec2 g = p * k, c0 = floor(g + 0.5); float d = 9.0, o = 9.0, w = 1.0, up = 1.0, near = 9.0; g_gap = WIDE * 2.5 * k;
+    for (int i = 0; i < 6; i++) {
+        vec2 c = c0 + (i == 5 ? sign(g - c0) : i == 0 ? vec2(0.0) : i == 1 ? vec2(1.0, 0.0) : i == 2 ? vec2(-1.0, 0.0) : i == 3 ? vec2(0.0, 1.0) : vec2(0.0, -1.0));
         if (!in4(c, R, shape)) continue;
         vec2 f = g - c, e = clamp(f, -0.5, 0.5);
-        float x = length(f - e); w = min(w, x); d = min(d, side4(e, c, R, shape, seed, share) + x); o = min(o, length(f));
+        float x = length(f - e), y = side4(e, c, R, shape, seed, share) + x; w = min(w, x); o = min(o, length(f));
+        near = min(near, g_near + x);
+        if (y < d) { d = y; up = g_over; }
     }
+    g_over = up; g_near = near / k;
     return vec4(d / k, o / k, clamp(length(p), 0.0, 1.0), w);
 }
 
@@ -74,18 +97,22 @@ float side6(vec2 f, vec2 c, float R, float seed, float share) {
         vec2 m = c + 0.5 * n; float w = abs(mod(atan(m.y, m.x) + TAU, PI / 3.0) - PI / 6.0);
         shut = h21(floor(length(m) * vec2(cos(w), sin(w)) * 8.0 + 0.5) + seed * 23.0) < share;
     }
-    return shut ? abs(l - 0.4330127) : abs(l * cos(abs(b) - PI / 6.0) - 0.4330127);
+    if (shut) { g_over = 1.0; return g_near = abs(l - 0.4330127); }
+    return cross_(f, s, PI / 6.0, 0.4330127);
 }
 vec4 loops6(vec2 p, float seed) {
     float R = 2.0 + floor(2.99 * h11(seed + 1.0)), share = 0.06 + 0.19 * h11(seed + 3.0), k = R + 0.60;
-    vec2 g = p * k, c0 = hexc(g); float d = 9.0, o = 9.0, w = 1.0;
+    vec2 g = p * k, c0 = hexc(g); float d = 9.0, o = 9.0, w = 1.0, up = 1.0, near = 9.0; g_gap = WIDE * 2.5 * k;
     for (int i = 0; i < 7; i++) {
         vec2 c = c0; if (i > 0) { float a = float(i) * PI / 3.0; c += vec2(cos(a), sin(a)); }
         if (ring6(c) > R + 0.1) continue;
         vec2 f = g - c, e = f; float out_ = 0.0;
         if (i > 0) { float m = ring6(f) * 2.0; if (m > 1.0) { e = f / m; out_ = length(f - e); } }
-        w = min(w, out_); d = min(d, side6(e, c, R, seed, share) + out_); o = min(o, length(f));
+        float y = side6(e, c, R, seed, share) + out_; w = min(w, out_); o = min(o, length(f));
+        near = min(near, g_near + out_);
+        if (y < d) { d = y; up = g_over; }
     }
+    g_over = up; g_near = near / k;
     return vec4(d / k, o / k, clamp(length(p), 0.0, 1.0), w);
 }
 
@@ -117,12 +144,17 @@ vec4 lotus(vec2 p, float seed, float t) {
 vec4 knot(vec2 p, float seed, float t) {
     float s = floor(5.99 * h11(seed + 1.0)), P = 8.0, Q = 3.0;            // P loops, Q times around
     if (s > 4.5) { P = 16.0; Q = 5.0; } else if (s > 3.5) { P = 13.0; Q = 5.0; } else if (s > 2.5) { P = 13.0; Q = 4.0; } else if (s > 1.5) { P = 11.0; Q = 4.0; } else if (s > 0.5) { P = 10.0; Q = 3.0; }
-    float l = max(length(p), 1e-4), a = atan(p.y, p.x), d = 9.0, A = 0.60, B = 0.355 + 0.02 * sin(t * 0.31);
+    float l = max(length(p), 1e-4), a = atan(p.y, p.x), d = 9.0, d2 = 9.0, up = 1.0, A = 0.60, B = 0.355 + 0.02 * sin(t * 0.31);
     for (int i = 0; i < 5; i++) {
         if (float(i) >= Q) break;
         float th = (a + TAU * float(i)) * P / Q, r = A + B * cos(th), dr = -B * sin(th) * P / Q;
-        d = min(d, abs(l - r) / sqrt(1.0 + dr * dr / max(l * l, 0.02)));
+        float x = abs(l - r) / sqrt(1.0 + dr * dr / max(l * l, 0.02));
+        float ph = mod(th + PI, TAU) - PI, row = floor(abs(ph) * Q / PI + 0.5), u = (ph > 0.0) == (mod(row, 2.0) < 0.5) ? 1.0 : 0.0;
+        if (x < d) { d2 = d; d = x; up = u; } else if (x < d2) d2 = x;
     }
+    g_near = d;
+    if (up < 0.5) { if (d2 < WIDE * 1.5) { d = d2; up = 1.0; } else up = smoothstep(WIDE * 2.1, WIDE * 2.6, d2); }
+    g_over = up;
     float b = mod(a + PI / P, TAU / P) - PI / P, c = mod(a, TAU / P) - PI / P;
     float o = min(length(vec2(l * cos(b) - 0.80, l * sin(b))), min(length(vec2(l * cos(c) - 0.42, l * sin(c))), l));
     return vec4(d, o, clamp(l, 0.0, 1.0), 0.0);
@@ -144,6 +176,7 @@ vec4 lines(vec2 p, float seed) {
 }
 
 vec4 design(vec2 p, float n, float t) {
+    g_over = 1.0; g_near = -1.0;
     float f = mod(n, 8.0);                                 // the loops are the heart: five of eight
     if (f < 0.5 || (f > 2.5 && f < 3.5) || (f > 5.5 && f < 6.5)) return loops4(p, n * 3.7 + 1.0);
     if ((f > 0.5 && f < 1.5) || (f > 4.5 && f < 5.5)) return loops6(p, n * 5.3 + 2.0);
@@ -161,37 +194,119 @@ vec3 tint(float n) {                                       // the powders: turme
     return vec3(0.54, 0.46, 1.00);
 }
 
+vec3 powder(float n, float z, float a, float t) {          // two powders that run into each other along the figure
+    float m = smoothstep(0.15, 0.95, z + 0.16 * sin(a * 3.0 + t * 0.35 + n));
+    return mix(tint(n), tint(n + 1.0), m);
+}
+
+// Light and powder of one figure. s = design, c = colour, on = how much of it is written, e = size of a pixel.
+vec3 stroke(vec4 s, float over, vec3 c, float on, float wave, float edge, float e) {
+    vec3 ink = mix(vec3(1.0, 0.95, 0.87), c, 0.20);
+    float line = (1.0 - smoothstep(WIDE - e, WIDE + e, s.x)) * over, h = 1.0 - min(s.x / WIDE, 1.0);
+    float grain = 0.84 + 0.16 * h21(floor(gl_FragCoord.xy * 0.75));
+    vec3 body = mix(c * 0.92, ink, smoothstep(0.05, 0.75, h)) * (0.62 + 0.46 * h) * grain;
+    float g = g_near < 0.0 ? s.x : g_near, glow = exp(-g * 24.0) * 0.34 + exp(-g * 8.0) * 0.100;
+    return (body * line * (0.88 + 0.75 * wave) + c * glow * (0.80 + 1.20 * wave) * edge) * on;
+}
+
+// Look at a disc that floats: q = place on the picture (radius of the wheel = 1), tilt = how it leans,
+// h = height above the ground. Gives the place on the disc.
+vec2 disc(vec2 q, vec2 tilt, float h) {
+    vec3 n = normalize(vec3(tilt, 1.0)), o = vec3(0.0, 0.0, 3.4), d = vec3(q, -3.4);
+    vec3 P = o + d * ((h * n.z - dot(o, n)) / dot(d, n)); P.z -= h;
+    vec3 u = normalize(vec3(1.0, 0.0, 0.0) - n * n.x);
+    return vec2(dot(P, u), dot(P, cross(n, u)));
+}
+
+// Time in one design: x = number, y = seconds, z = written 0..1, w = blown away 0..1
+vec4 course(float clock, float span) {
+    float n = floor(clock / span), t = clock - n * span;
+    return vec4(n, t, clamp(t / 5.2, 0.0, 1.0), clamp((t - (span - 3.4)) / 3.2, 0.0, 1.0));
+}
+vec2 drift(vec2 q, float n, float gone) {                  // the wind takes the powder
+    if (gone <= 0.0) return q;
+    vec2 w = q * 3.2 + n; return q + gone * gone * 0.16 * (vec2(vnoise(w), vnoise(w + 19.0)) - vec2(0.62, 0.42));
+}
+float left(vec2 q, float n, float gone) {
+    if (gone <= 0.0) return 1.0;
+    return smoothstep(gone * 1.25 - 0.18, gone * 1.25 + 0.02, 0.62 * h21(floor(q * 190.0)) + 0.38 * vnoise(q * 7.0 + n) + 0.10);
+}
+
 // One kolam: middle, radius, its own clock and brightness.
-vec3 kolam(vec2 p, vec2 at, float R, float clock, float turn, float light, float px) {
-    vec2 q = p - at; float reach = length(q) / R;
+vec3 kolam(vec2 q, float clock, float turn, float light, float e) {
+    float reach = length(q);
     if (reach > 1.75) return vec3(0.0);
-    float n = floor(clock / SPAN), t = clock - n * SPAN;
-    float write = clamp(t / 5.2, 0.0, 1.0), gone = clamp((t - (SPAN - 3.4)) / 3.2, 0.0, 1.0);
-    q *= rot(turn) / (R * (1.0 + 0.012 * sin(clock * 0.45) + 0.05 * gone * gone));
-    // blown away: the powder drifts and breaks up
-    if (gone > 0.0) { vec2 w = q * 3.2 + n; q += gone * gone * 0.16 * (vec2(vnoise(w), vnoise(w + 19.0)) - vec2(0.62, 0.42)); }
-    vec4 s = design(q, n, clock); float e = px / R;
-    vec3 c = tint(n), ink = mix(vec3(1.0, 0.95, 0.86), c, 0.12);
+    vec4 k = course(clock, SPAN); float n = k.x, t = k.y, write = k.z, gone = k.w;
+    q *= rot(turn) / (1.0 + 0.012 * sin(clock * 0.45) + 0.05 * gone * gone);
+    q = drift(q, n, gone);
+    vec4 s = design(q, n, clock); float over = g_over, a = atan(q.y, q.x);
+    vec3 c = powder(n, s.z, a, clock);
     // the pen: from the middle outward, opening like a flower
-    float a = atan(q.y, q.x), place = s.z * 0.90 + 0.10 * (0.5 + 0.5 * cos(a * 8.0 + s.z * 5.0));
-    float pen = write * 1.12, on = smoothstep(0.0, 0.030, pen - place), tip = exp(-pow((place - pen) / 0.022, 2.0)) * step(write, 0.999);
-    float keep = on;
-    if (gone > 0.0) keep *= smoothstep(gone * 1.25 - 0.18, gone * 1.25 + 0.02, 0.62 * h21(floor(q * 190.0)) + 0.38 * vnoise(q * 7.0 + n) + 0.10);
-    // a wave of light that runs through the finished figure
+    float place = s.z * 0.90 + 0.10 * (0.5 + 0.5 * cos(a * 8.0 + s.z * 5.0)), pen = write * 1.12;
+    float on = smoothstep(0.0, 0.030, pen - place) * left(q, n, gone), tip = exp(-pow((place - pen) / 0.022, 2.0)) * step(write, 0.999);
     float wave = exp(-pow((s.z - fract((clock - 5.0) / 6.5) * 1.5 + 0.15) / 0.13, 2.0)) * smoothstep(5.0, 6.5, t);
-    float wd = 0.0112, line = 1.0 - smoothstep(wd - e, wd + e, s.x);
-    float grain = 0.80 + 0.20 * h21(floor(gl_FragCoord.xy * 0.75));                    // rice powder
-    float body = line * grain * (0.72 + 0.28 * (1.0 - s.x / wd));
-    float glow = exp(-s.x * 21.0) * 0.36 + exp(-s.x * 7.0) * 0.105;
     float edge = smoothstep(1.36, 1.00, reach) * pow(1.0 - smoothstep(0.02, 0.72, s.w), 1.6);
-    vec3 col = (ink * body * (0.86 + 0.62 * wave) + c * glow * (0.85 + 1.1 * wave) * edge) * keep;
-    col += (ink * line * 1.2 + c * exp(-s.x * 16.0) * 1.3) * tip * edge;
+    vec3 col = stroke(s, over, c, on, wave, edge, e);
+    float line = 1.0 - smoothstep(WIDE - e, WIDE + e, s.x);
+    col += (vec3(1.0, 0.95, 0.86) * line * 1.2 + c * exp(-s.x * 16.0) * 1.3) * tip * edge;
     // the dots are there first, then the line comes
-    float dots = smoothstep(0.0, 0.10, write * 1.7 - s.z * 0.55) * (1.0 - gone);
-    float dr = 0.0165; col += (mix(ink, c, 0.45) * (1.0 - smoothstep(dr - e, dr + e, s.y)) * 0.85 + c * exp(-s.y * 24.0) * 0.16 * edge) * dots;
-    // light on the ground
+    float dots = smoothstep(0.0, 0.10, write * 1.7 - s.z * 0.55) * (1.0 - gone), dr = 0.0175;
+    col += (mix(vec3(1.0, 0.95, 0.86), c, 0.35) * (1.0 - smoothstep(dr - e, dr + e, s.y)) * 0.90 + c * exp(-s.y * 24.0) * 0.18 * edge) * dots;
     col += c * 0.050 * exp(-reach * reach * 2.4) * smoothstep(0.0, 0.5, write) * (1.0 - gone);
     return col * light;
+}
+
+// The braid: two lines that wind around a ring of dots.
+vec3 braid(vec2 q, float clock, float light, float e) {
+    float l = length(q); if (l < 0.55 || l > 1.02) return vec3(0.0);
+    vec4 k = course(clock, 29.0); float n = k.x, write = k.z, gone = k.w;
+    q = drift(q, n, gone); l = length(q);
+    float N = 20.0 + 4.0 * floor(3.99 * h11(n + 5.0)), a = atan(q.y, q.x), A = 0.785, B = 0.046;
+    float th = a * N * 0.5, c0 = cos(th), sl = B * N * 0.5 * sin(th) / l, f = 1.0 / sqrt(1.0 + sl * sl);
+    float x = abs(l - A - B * c0) * f, y = abs(l - A + B * c0) * f;
+    bool first = mod(floor(th / PI), 2.0) < 0.5; float up = first ? x : y, lo = first ? y : x;
+    float over = 1.0, near = min(up, lo), x1 = up;
+    if (lo < up && up > WIDE * 1.5) { x1 = lo; over = smoothstep(WIDE * 2.0, WIDE * 2.5, up); }
+    float b = mod(a, TAU / N) - PI / N;                      // dots stand in the eyes
+    b = mod(a + PI / N, TAU / N) - PI / N;
+    vec4 s = vec4(x1, length(vec2(l * cos(b) - A, l * sin(b))), 0.8, 0.0);
+    float rim = min(abs(l - 0.700), abs(l - 0.870)); if (rim < near) { s.x = rim + WIDE * 0.45; near = s.x; over = 1.0; }
+    g_near = near;
+    vec3 c = powder(n * 2.0 + 2.0, 0.5 + 0.5 * sin(a * 2.0), a, clock);
+    float go = fract(a / TAU + 0.25), pen = write * 1.06, on = smoothstep(0.0, 0.02, pen - go) * left(q, n, gone);
+    float tip = exp(-pow((go - pen) / 0.010, 2.0)) * step(write, 0.999), wave = pow(0.5 + 0.5 * cos(a * 2.0 - clock * 0.8), 14.0);
+    float edge = smoothstep(0.58, 0.68, l) * smoothstep(1.00, 0.90, l);
+    vec3 col = stroke(s, over, c, on, wave, edge, e) + c * exp(-s.x * 18.0) * 1.5 * tip;
+    col += mix(vec3(1.0, 0.95, 0.86), c, 0.35) * (1.0 - smoothstep(0.012 - e, 0.012 + e, s.y)) * 0.85 * on;
+    return col * light;
+}
+
+// The petals of the rim, each with a dot at its tip.
+vec3 rim(vec2 q, float clock, float light, float e) {
+    float l = length(q); if (l < 0.80 || l > 1.30) return vec3(0.0);
+    vec4 k = course(clock, 37.0); float n = k.x, write = k.z, gone = k.w;
+    q = drift(q, n, gone); l = length(q);
+    float N = 24.0 + 4.0 * floor(3.99 * h11(n + 9.0)), a = atan(q.y, q.x), open = 1.0 - pow(1.0 - write, 3.0), w = 2.7 / N;
+    float d = petal(q, N, 0.885, 0.885 + 0.150 * open + 0.001, w * 0.46);
+    d = min(d, petal(q * rot(PI / N), N, 0.885, 0.885 + 0.215 * open + 0.001, w * 0.42));
+    float b = mod(a, TAU / N) - PI / N;
+    g_near = -1.0; vec4 s = vec4(d + WIDE * 0.35, length(vec2(l * cos(b) - 0.885 - 0.245 * open, l * sin(b))), 1.0, 0.0);
+    vec3 c = powder(n * 2.0 + 4.0, 0.5 + 0.5 * cos(a * 3.0), a, clock);
+    float on = smoothstep(0.0, 0.15, write) * left(q, n, gone), wave = pow(0.5 + 0.5 * cos(a + clock * 0.6), 18.0);
+    float edge = smoothstep(0.80, 0.88, l) * smoothstep(1.28, 1.10, l);
+    vec3 col = stroke(s, 1.0, c, on, wave, edge, e);
+    col += (mix(vec3(1.0, 0.95, 0.86), c, 0.3) * (1.0 - smoothstep(0.010 - e, 0.010 + e, s.y)) * 0.9 + c * exp(-s.y * 40.0) * 0.25 * edge) * on;
+    return col * light;
+}
+
+// The wheel: heart, braid and petals at three heights; each leans and turns in its own way.
+vec3 wheel(vec2 q, float T, float spin, float lean, float light, float e) {
+    if (length(q) > 1.6) return vec3(0.0);
+    vec2 w = lean * vec2(sin(T * 0.21), cos(T * 0.17));
+    vec3 col = rim(disc(q, w * 1.25, -0.10) * rot(-spin * 0.55), T * 0.97 + 61.0, 0.62 * light, e);
+    col += braid(disc(q, -w * 0.8, 0.00) * rot(spin * 0.80), T * 1.03 + 37.0, 0.86 * light, e);
+    col += kolam(disc(q, w, 0.10) / 0.660, T, -spin, light, e / 0.660);
+    return col;
 }
 
 void main() {
@@ -201,22 +316,33 @@ void main() {
 
     // the ground: swept earth before sunrise, a little light from an oil lamp at the side
     float n1 = vnoise(p * 3.1 + 7.0), n2 = vnoise(p * 41.0), n3 = h21(gl_FragCoord.xy);
-    vec3 col = mix(vec3(0.026, 0.013, 0.020), vec3(0.050, 0.022, 0.024), n1) * (0.86 + 0.18 * n2 + 0.10 * n3);
+    vec3 col = mix(vec3(0.020, 0.012, 0.026), vec3(0.046, 0.020, 0.032), n1) * (0.86 + 0.18 * n2 + 0.10 * n3);
     float lamp = length((p - vec2(right + 0.02, -0.06)) * vec2(0.8, 1.0));
     col += vec3(0.20, 0.080, 0.022) * exp(-lamp * 2.6) * (0.92 + 0.05 * sin(u_time * 3.1) + 0.03 * sin(u_time * 7.7));
 
-    float L = 1.0 + 0.22 * u_energy, big = min(0.445, 0.30 * right + 0.05);
-    vec2 mid = vec2(right - big - 0.045, 0.50) + vec2(0.010 * sin(T * 0.11), 0.008 * sin(T * 0.17));
-    col += kolam(p, mid, big, T, T * 0.030, 1.00 * L, px);
-    // the small ones: other designs, their own time, quieter; they float slowly
-    float room = right - 2.0 * big - 0.05;
-    float lq = smoothstep(0.10, 0.34, room);
-    col += kolam(p, vec2(0.40 * room + 0.012 * sin(T * 0.09), 0.215 + 0.014 * sin(T * 0.13)), 0.150, T * 0.86 + 71.0, -T * 0.045, 0.40 * lq * L, px);
-    col += kolam(p, vec2(0.46 * room + 0.014 * sin(T * 0.08 + 2.0), 0.775 + 0.012 * sin(T * 0.12 + 1.0)), 0.125, T * 0.93 + 143.0, T * 0.050, 0.26 * lq * L, px);
+    float L = 1.0 + 0.22 * u_energy, big = min(0.455, 0.30 * right + 0.05), spin = T * 0.105 + u_spin;
+    vec2 mid = vec2(right - big - 0.060, 0.50) + vec2(0.010 * sin(T * 0.11), 0.008 * sin(T * 0.17));
+
+    // far behind: one very large kolam, out of focus
+    vec2 far = (p - mid) * rot(T * 0.018) / 1.35; vec4 fs = loops6(far, floor(T / 90.0) + 3.0);
+    float fade = smoothstep(0.0, 0.08, fract(T / 90.0)) * smoothstep(1.0, 0.92, fract(T / 90.0));
+    col += mix(u_c2, tint(floor(T / 90.0)), 0.5) * (1.0 - smoothstep(0.0, 0.030, fs.x)) * (1.0 - smoothstep(0.0, 0.5, fs.w)) * 0.085 * fade;
+
+    float R = big / 1.10; col += wheel((p - mid) / R, T, spin, 0.26, L, px / R);
+    // the small ones: other designs, their own time, quieter; they float slowly. They never touch each other, so
+    // only the nearest one is drawn at a pixel (the program stays short and starts fast).
+    float room = right - 2.0 * big - 0.05, lq = smoothstep(0.10, 0.34, room), sx = asp - 0.5 * u_side;
+    vec4 k = vec4(0.40 * room + 0.012 * sin(T * 0.09), 0.215 + 0.014 * sin(T * 0.13), 0.150, 0.40 * lq * L), c = k;    // x, y, radius, light
+    vec3 z = vec3(T * 0.86 + 71.0, -T * 0.13, 0.0);                                                              // clock, angle, how it leans
+    c = vec4(0.46 * room + 0.014 * sin(T * 0.08 + 2.0), 0.775 + 0.012 * sin(T * 0.12 + 1.0), 0.125, 0.26 * lq * L);
+    if (length(p - c.xy) * k.z < length(p - k.xy) * c.z) { k = c; z = vec3(T * 0.93 + 143.0, T * 0.15, 2.0); }
     if (u_side > 0.05) {
-        col += kolam(p, vec2(asp - 0.5 * u_side, 0.25 + 0.012 * sin(T * 0.10)), 0.150, T * 0.90 + 215.0, T * 0.040, 0.55, px);
-        col += kolam(p, vec2(asp - 0.5 * u_side, 0.76 + 0.012 * sin(T * 0.12)), 0.130, T * 0.97 + 290.0, -T * 0.040, 0.45, px);
+        c = vec4(sx, 0.25 + 0.012 * sin(T * 0.10), 0.150, 0.55);
+        if (length(p - c.xy) * k.z < length(p - k.xy) * c.z) { k = c; z = vec3(T * 0.90 + 215.0, T * 0.12, 4.0); }
+        c = vec4(sx, 0.76 + 0.012 * sin(T * 0.12), 0.130, 0.45);
+        if (length(p - c.xy) * k.z < length(p - k.xy) * c.z) { k = c; z = vec3(T * 0.97 + 290.0, -T * 0.12, 6.0); }
     }
+    col += kolam(disc((p - k.xy) / k.z, 0.34 * vec2(cos(T * 0.23 + z.z), sin(T * 0.19 + z.z)), 0.0), z.x, z.y, k.w, px / k.z);
 
     // powder in the air, caught by the light
     for (int i = 0; i < 14; i++) {

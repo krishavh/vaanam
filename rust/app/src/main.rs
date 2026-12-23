@@ -850,6 +850,12 @@ fn add_tab_restored(
     id
 }
 
+fn with_theme(cfg: &config::Config, name: &str) -> config::Config {
+    let mut c = cfg.clone();
+    c.theme = name.to_string();
+    c
+}
+
 fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
     let (hud, topbar, sshpick, sky, css, frame, terms, omni, askbar, keys_overlay, stars, settings, lens, font, extras) = {
         let mut st = state.borrow_mut();
@@ -902,6 +908,11 @@ fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
         sv.set_accent(next.accent, next.fg);
     }
     if save {
+        let updated = {
+            let s = state.borrow();
+            Rc::new(with_theme(&s.cfg, next.name))
+        };
+        state.borrow_mut().cfg = updated;
         config::save_theme(next.name);
     }
 }
@@ -1081,20 +1092,53 @@ thread_local! {
     static BEFORE_KOLAM: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
+/// The sky to show after Kolam mode is switched off, or on.
+/// When the current sky is kolam, go back to the remembered sky if it is
+/// not kolam itself, else to ursid. Any other sky switches to kolam.
+fn sky_after_kolam(now: &str, before: Option<String>) -> String {
+    if now == "kolam" {
+        match before {
+            Some(b) if b != "kolam" => b,
+            _ => "ursid".to_string(),
+        }
+    } else {
+        "kolam".to_string()
+    }
+}
+
 /// Kolam mode on, or back to the sky that was there before.
 fn action_kolam(state: &Rc<RefCell<State>>) {
     let now = state.borrow().theme.name;
-    let next = if now == "kolam" {
-        BEFORE_KOLAM
-            .with(|b| b.borrow_mut().take())
-            .unwrap_or_else(|| config::Config::default().theme)
-    } else {
+    let before = BEFORE_KOLAM.with(|b| b.borrow_mut().take());
+    let next = sky_after_kolam(now, before);
+    if now != "kolam" {
         BEFORE_KOLAM.with(|b| *b.borrow_mut() = Some(now.to_string()));
-        "kolam".to_string()
-    };
+    }
     set_theme_by_name(state, &next);
     let text = if next == "kolam" { "KOLAM" } else { "KOLAM OFF" };
     toast(state, text, 1600);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sky_after_kolam_cases() {
+        assert_eq!(sky_after_kolam("kolam", Some("sky".to_string())), "sky");
+        assert_eq!(sky_after_kolam("kolam", None), "ursid");
+        assert_eq!(sky_after_kolam("kolam", Some("kolam".to_string())), "ursid");
+        assert_eq!(sky_after_kolam("sky", Some("ember".to_string())), "kolam");
+    }
+
+    #[test]
+    fn with_theme_matches_reload_diff() {
+        let c = config::Config::default();
+        let a = with_theme(&c, "aurora");
+        let b = with_theme(&c, "aurora");
+        assert!(reload::config_diff(&a, &b).is_empty());
+        assert_eq!(reload::config_diff(&c, &a), vec!["theme"]);
+    }
 }
 
 fn action_next_sky(state: &Rc<RefCell<State>>) {

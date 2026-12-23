@@ -2,14 +2,17 @@
 
 # Vaanam
 
-**A terminal under a living sky.** Linux and macOS.
+**A terminal with a living kolam behind the text.** Linux and macOS.
 
-![Vaanam](site/img/hero.png)
+[![Vaanam: light draws a kolam behind the text; it turns, blows away, and a new one begins](site/img/kolam-live.webp)](https://vaanam.genwhy.ai)
+
+[See it live, and draw your own kolam: vaanam.genwhy.ai](https://vaanam.genwhy.ai)
 
 </div>
 
-*Vaanam* means *sky* in Tamil. The whole window is a sky, drawn live by your graphics card, and your
-shell writes on it. The sky knows what you do: a shooting star when a long command works, a warm glow
+*Vaanam* means *sky* in Tamil, and a *kolam* is the line drawing that people in Tamil Nadu make in front of
+the house at dawn. In this window your graphics card draws one behind your text, all the time. Or take one of
+20 other skies. The sky knows what you do: a shooting star when a long command works, a warm glow
 when one fails, a moon that fills up while something builds.
 
 It is a real terminal (GTK 4 and VTE, written in Rust): your shell, your prompt, your programs. No
@@ -48,15 +51,15 @@ keys that are new in 0.7.0 are not tested on a Mac yet.
 
 | | |
 | --- | --- |
-| ![Kolam mode](site/img/kolam.webp) | **Kolam mode.** Press *Kolam* at the top. Living kolams, the line drawings that people in Tamil Nadu make in front of the house at dawn, are written by light behind your text: loops around a grid of dots, six-sided grids, lotus rings, endless knots. They turn, are blown away as powder, and the next one begins. They come from construction rules, not from a list, so they do not run out. |
+| ![Kolam](site/img/kolam.webp) | **Kolam**, the default. A wheel of three parts: a heart, a braid and a ring of petals. They turn against each other and change at different times. Where two lines cross, one goes over and the other under. The designs come from construction rules, not from a list, so they do not run out. The *Kolam* button at the top switches to another sky and back. |
 | ![Nine skies from Tamil poems](site/img/kolam-skies.webp) | **Nine skies from Tamil poems.** Oil lamps on every dot, honey light over blue kurinji flowers, a jasmine vine after rain, a lotus of light on still water, a crab that draws on the beach until the wave comes, rice flour before dawn. [Where they come from](docs/KOLAM.md). |
-| ![Ursid](site/img/ursid.webp) | **Ursid**, the first sky: an evening after the Ursid meteor shower. Every few minutes a fireball comes out of the Little Bear, bursts, lights up the clouds and the palms, and the window trembles for a moment. On the nights of real meteor showers they come more often. |
+| ![Ursid](site/img/ursid.webp) | **Ursid**: an evening after the Ursid meteor shower. Every few minutes a fireball comes out of the Little Bear, bursts, lights up the clouds and the palms, and the window trembles for a moment. On the nights of real meteor showers they come more often. |
 | ![Sky](site/img/sky.webp) | **Sky** follows the real time of day, and at night the moon has its real phase. |
 | ![Singularity](site/img/singularity.webp) | **Singularity**, a black hole that bends the starlight around it. Also: Monsoon (rain on the window), Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha. |
 
 ![Twelve of the kolams](site/img/kolams.webp)
 
-*Twelve of them, a few minutes in Kolam mode.*
+*Twelve of them, from four minutes of the default sky.*
 
 The sky steps back by itself where text is, so everything stays readable.
 

@@ -869,6 +869,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -919,6 +920,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("_vaanam_force_old", "1")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -971,6 +973,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("VAANAM_PROMPT", "vaanam")
             .current_dir(&proj)
             .stdin(std::process::Stdio::piped())
@@ -985,7 +988,9 @@ mod tests {
         }
         let out = child.wait_with_output().unwrap();
         let stdout = String::from_utf8_lossy(&out.stdout);
-        assert!(stdout.contains("~/proj"), "prompt folder missing: {}", stdout);
+        // Without a terminal bash writes the prompt to stderr.
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("~/proj"), "prompt folder missing: {}", stderr);
         assert!(stdout.contains("vte.ext.vaanam.post=1|0|"), "missing post: {}", stdout);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1015,6 +1020,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("VAANAM_PROMPT", "vaanam")
             .current_dir(&repo)
             .stdin(std::process::Stdio::piped())
@@ -1054,6 +1060,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("VAANAM_PROMPT", "vaanam")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1096,6 +1103,7 @@ mod tests {
             .env("HOME", &home)
             .env("HISTFILE", &hist)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("VAANAM_PROMPT", "vaanam")
             .env("_vaanam_force_old", "1")
             .stdin(std::process::Stdio::piped())
@@ -1135,6 +1143,7 @@ mod tests {
             .env("HOME", &home)
             .env("ZDOTDIR", &zdot)
             .env("VAANAM_SHELL_INTEGRATION", "1")
+            .env("TERM", "xterm-256color")
             .env("VAANAM_PROMPT", "vaanam")
             .current_dir(&proj)
             .stdin(std::process::Stdio::piped())

@@ -17,8 +17,8 @@ pub struct Theme {
 }
 
 pub const ORDER: [&str; 21] = [
-    "ursid", "sky", "aurora", "nebula", "horizon", "abyss", "ember", "void",
-    "mecha", "singularity", "monsoon", "kolam",
+    "kolam", "ursid", "sky", "aurora", "nebula", "horizon", "abyss", "ember", "void",
+    "mecha", "singularity", "monsoon",
     "karthigai", "kurinji", "mullai", "marutham", "neithal",
     "paalai", "margazhi", "koodal", "vizha",
 ];
@@ -446,7 +446,7 @@ static THEMES: [Theme; 21] = [
     },
 ];
 
-/// Return the theme for `name`, falling back to aurora.
+/// Return the theme for `name`, falling back to kolam.
 pub fn get(name: &str) -> &'static Theme {
     for t in THEMES.iter() {
         if t.name == name {
@@ -454,7 +454,7 @@ pub fn get(name: &str) -> &'static Theme {
         }
     }
     for t in THEMES.iter() {
-        if t.name == "aurora" {
+        if t.name == "kolam" {
             return t;
         }
     }
@@ -541,8 +541,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_falls_back_to_aurora() {
-        assert_eq!(get("nope").name, "aurora");
+    fn unknown_falls_back_to_kolam() {
+        assert_eq!(get("nope").name, "kolam");
         assert_eq!(next("nope").name, ORDER[1]);
     }
 
@@ -670,25 +670,25 @@ mod tests {
 
     #[test]
     fn get_empty_and_unknown_names() {
-        assert_eq!(get("").name, "aurora");
-        assert_eq!(get(" ").name, "aurora");
-        assert_eq!(get("SKY").name, "aurora");
-        assert_eq!(get(" sky").name, "aurora");
-        assert_eq!(get("sky ").name, "aurora");
-        assert_eq!(get("sky\n").name, "aurora");
-        assert_eq!(get("sk").name, "aurora");
-        assert_eq!(get("sky2").name, "aurora");
+        assert_eq!(get("").name, "kolam");
+        assert_eq!(get(" ").name, "kolam");
+        assert_eq!(get("SKY").name, "kolam");
+        assert_eq!(get(" sky").name, "kolam");
+        assert_eq!(get("sky ").name, "kolam");
+        assert_eq!(get("sky\n").name, "kolam");
+        assert_eq!(get("sk").name, "kolam");
+        assert_eq!(get("sky2").name, "kolam");
     }
 
     #[test]
     fn get_non_ascii_and_long_names() {
-        assert_eq!(get("தமிழ்").name, "aurora");
-        assert_eq!(get("😀").name, "aurora");
-        assert_eq!(get("a\u{0301}").name, "aurora");
+        assert_eq!(get("தமிழ்").name, "kolam");
+        assert_eq!(get("😀").name, "kolam");
+        assert_eq!(get("a\u{0301}").name, "kolam");
         let long = "x".repeat(100_000);
-        assert_eq!(get(&long).name, "aurora");
+        assert_eq!(get(&long).name, "kolam");
         let long_sky = format!("sky{}", "x".repeat(100_000));
-        assert_eq!(get(&long_sky).name, "aurora");
+        assert_eq!(get(&long_sky).name, "kolam");
     }
 
     #[test]
@@ -699,7 +699,7 @@ mod tests {
         let c = get("nope");
         let d = get("nope");
         assert!(std::ptr::eq(c, d));
-        assert_eq!(c.name, "aurora");
+        assert_eq!(c.name, "kolam");
         let e = get("mecha");
         let f = get("mecha");
         assert!(std::ptr::eq(e, f));
@@ -707,20 +707,20 @@ mod tests {
 
     #[test]
     fn next_unknown_and_empty() {
-        assert_eq!(next("").name, "sky");
-        assert_eq!(next(" ").name, "sky");
-        assert_eq!(next("SKY").name, "sky");
-        assert_eq!(next(" sky").name, "sky");
-        assert_eq!(next("sky ").name, "sky");
-        assert_eq!(next("தமிழ்").name, "sky");
-        assert_eq!(next("😀").name, "sky");
+        assert_eq!(next("").name, "ursid");
+        assert_eq!(next(" ").name, "ursid");
+        assert_eq!(next("SKY").name, "ursid");
+        assert_eq!(next(" sky").name, "ursid");
+        assert_eq!(next("sky ").name, "ursid");
+        assert_eq!(next("தமிழ்").name, "ursid");
+        assert_eq!(next("😀").name, "ursid");
         let long = "x".repeat(100_000);
-        assert_eq!(next(&long).name, "sky");
+        assert_eq!(next(&long).name, "ursid");
     }
 
     #[test]
     fn next_wraps_from_last_to_first() {
-        assert_eq!(next("vizha").name, "ursid");
+        assert_eq!(next("vizha").name, "kolam");
         assert_eq!(next("koodal").name, "vizha");
         assert_eq!(next("margazhi").name, "koodal");
         assert_eq!(next("paalai").name, "margazhi");
@@ -729,8 +729,8 @@ mod tests {
         assert_eq!(next("mullai").name, "marutham");
         assert_eq!(next("kurinji").name, "mullai");
         assert_eq!(next("karthigai").name, "kurinji");
-        assert_eq!(next("kolam").name, "karthigai");
-        assert_eq!(next("monsoon").name, "kolam");
+        assert_eq!(next("kolam").name, "ursid");
+        assert_eq!(next("monsoon").name, "karthigai");
         assert_eq!(next("singularity").name, "monsoon");
         assert_eq!(next("mecha").name, "singularity");
         assert_eq!(next("void").name, "mecha");
@@ -752,7 +752,7 @@ mod tests {
         let c = next("nope");
         let d = next("nope");
         assert!(std::ptr::eq(c, d));
-        assert_eq!(c.name, "sky");
+        assert_eq!(c.name, "ursid");
     }
 
     #[test]

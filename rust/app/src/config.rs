@@ -9,6 +9,7 @@ use serde_json::{Map, Value};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[derive(Clone)]
 pub struct Config {
     pub theme: String,
     pub font: String,
@@ -102,7 +103,7 @@ impl std::fmt::Debug for AiConfig {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            theme: "ursid".to_string(),
+            theme: "kolam".to_string(),
             font: crate::os::default_font().to_string(),
             font_scale: 1.0,
             fps: 30,
@@ -553,7 +554,7 @@ mod tests {
     fn defaults_when_empty() {
         let d = tmp_dir("empty");
         let c = load_from(&d);
-        assert_eq!(c.theme, "ursid");
+        assert_eq!(c.theme, "kolam");
         assert_eq!(c.fps, 30);
         assert_eq!(c.idle_fps, 15);
         assert_eq!(c.calm_fps, 12);
@@ -591,7 +592,7 @@ mod tests {
         let d = tmp_dir("badjson");
         let _ = fs::write(d.join("config.json"), "{not json");
         let c = load_from(&d);
-        assert_eq!(c.theme, "ursid");
+        assert_eq!(c.theme, "kolam");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -603,7 +604,7 @@ mod tests {
             r#"{"theme":123,"fps":"fast","reactive":"yes","window":{"width":"wide"}}"#,
         );
         let c = load_from(&d);
-        assert_eq!(c.theme, "ursid");
+        assert_eq!(c.theme, "kolam");
         assert_eq!(c.fps, 30);
         assert!(c.reactive);
         assert_eq!(c.width, 1320);

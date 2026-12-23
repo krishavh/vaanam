@@ -942,7 +942,7 @@ mod tests {
     fn shown_uses_default_when_missing() {
         let root = serde_json::json!({});
         assert_eq!(shown(&root, "fps"), serde_json::json!(30));
-        assert_eq!(shown(&root, "theme"), serde_json::json!("ursid"));
+        assert_eq!(shown(&root, "theme"), serde_json::json!("kolam"));
         assert_eq!(shown(&root, "dim"), Value::Null);
     }
 

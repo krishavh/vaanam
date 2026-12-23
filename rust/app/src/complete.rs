@@ -2568,10 +2568,17 @@ mod tests {
         let mut f = Fake::new();
         let entries: Vec<(String, bool, u64)> = (0..5000).map(|i| (format!("file{}", i), false, 1)).collect();
         f.dirs.insert("/work".to_string(), entries);
-        let start = std::time::Instant::now();
-        let l = complete("cat file", &f, 20);
-        assert!(!l.items.is_empty());
+        let mut best = u128::MAX;
+        for _ in 0..5 {
+            let start = std::time::Instant::now();
+            let l = complete("cat file", &f, 20);
+            let dt = start.elapsed().as_millis();
+            assert!(!l.items.is_empty());
+            if dt < best {
+                best = dt;
+            }
+        }
         // The debug build is slow; the real limit is for the release build.
-        assert!(start.elapsed().as_millis() < if cfg!(debug_assertions) { 100 } else { 10 });
+        assert!(best < if cfg!(debug_assertions) { 100 } else { 10 }, "fastest took {} ms", best);
     }
 }

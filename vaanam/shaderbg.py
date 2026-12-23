@@ -28,6 +28,7 @@ _SCENE_UNIFORMS = """\
 uniform float u_time;      // seconds, wraps never
 uniform vec2  u_res;       // render target size in px
 uniform float u_energy;    // 0..1 smoothed activity (typing/output)
+uniform float u_spin;      // stays 0 here; the Rust window turns the kolam with it
 uniform vec3  u_c1;        // theme colors
 uniform vec3  u_c2;
 uniform vec3  u_c3;

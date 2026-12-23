@@ -3,6 +3,7 @@
   'use strict';
 
   var T = [
+    ['wheel', 'Kolam wheel', '#ff9f7a', [.96, .62, .36], [.72, .22, .36], [1, .93, .82], [.032, .014, .020]],
     ['ursid', 'Ursid', '#5fd6e0', [.98, .72, .40], [.10, .45, 1], [.10, .85, .80], [.030, .035, .070]],
     ['kolam', 'Kolam', '#ff9f7a', [.96, .62, .36], [.72, .22, .36], [1, .93, .82], [.032, .014, .020]],
     ['sky', 'Sky', '#8fb8ff', [1, .74, .45], [.30, .52, .95], [.78, .84, 1], [.015, .020, .060]],
@@ -14,16 +15,26 @@
     ['abyss', 'Abyss', '#4fd8ff', [.15, .90, .85], [.08, .35, .85], [.35, .95, .55], [.008, .028, .038]],
     ['ember', 'Ember', '#ffa24a', [1, .48, .12], [.72, .12, .10], [1, .78, .30], [.045, .022, .015]],
     ['void', 'Void', '#9fb4ff', [.55, .65, .85], [.30, .36, .48], [.85, .92, 1], [.020, .024, .039]],
-    ['mecha', 'Mecha', '#4d9bff', [.95, .20, .16], [.16, .48, 1], [.76, .86, 1], [.012, .016, .034]]
+    ['mecha', 'Mecha', '#4d9bff', [.95, .20, .16], [.16, .48, 1], [.76, .86, 1], [.012, .016, .034]],
+    ['karthigai', 'Karthigai', '#ffb45a', [1, .62, .2], [.8, .26, .1], [1, .9, .66], [.012, .01, .024]],
+    ['kurinji', 'Kurinji', '#a99cff', [1, .72, .26], [.36, .34, .92], [.93, .92, 1], [.01, .012, .034]],
+    ['mullai', 'Mullai', '#9fdc8c', [.55, .85, .5], [.8, .3, .34], [.97, .98, .92], [.01, .022, .02]],
+    ['marutham', 'Marutham', '#ff9e90', [.98, .55, .5], [.34, .5, .62], [1, .9, .8], [.012, .022, .036]],
+    ['neithal', 'Neithal', '#ff9e66', [1, .5, .26], [.22, .4, .62], [1, .88, .72], [.02, .024, .04]],
+    ['paalai', 'Paalai', '#ff9a4c', [1, .42, .14], [.5, .24, .12], [1, .82, .52], [.034, .018, .012]],
+    ['margazhi', 'Margazhi', '#ffc06c', [1, .7, .3], [.3, .42, .66], [.95, .95, .92], [.01, .014, .026]],
+    ['koodal', 'Koodal', '#b4c6f6', [.62, .72, .95], [.26, .32, .5], [.96, .94, .86], [.016, .02, .036]],
+    ['vizha', 'Vizha', '#ffbe62', [1, .74, .32], [.62, .12, .1], [1, .94, .84], [.03, .014, .014]]
   ].map(function (t) { return { name: t[0], label: t[1], accent: t[2], c1: t[3], c2: t[4], c3: t[5], bg: t[6] }; });
 
   var HEAD = '#version 300 es\nprecision highp float;\nprecision highp int;\nprecision highp sampler2D;\n' +
-    'uniform float u_time; uniform vec2 u_res; uniform float u_energy; uniform vec3 u_c1; uniform vec3 u_c2; uniform vec3 u_c3; uniform vec3 u_bg;\n' +
+    'uniform float u_time; uniform vec2 u_res; uniform float u_energy; uniform float u_spin; uniform vec3 u_c1; uniform vec3 u_c2; uniform vec3 u_c3; uniform vec3 u_bg;\n' +
     'uniform vec2 u_cursor; uniform float u_seed; uniform float u_daytime; uniform float u_moonage; uniform vec4 u_fireball;\n' +
     'uniform sampler2D u_mask; uniform vec2 u_mask_size; uniform float u_side;\nout vec4 fragColor;\n';
   var VERT = '#version 300 es\nvoid main(){vec2 p=vec2(float((gl_VertexID<<1)&2),float(gl_VertexID&2));gl_Position=vec4(p*2.0-1.0,0.0,1.0);}';
   var JOIN = '#version 300 es\nprecision highp float;\nuniform sampler2D a; uniform sampler2D b; uniform vec2 r; out vec4 o;\n' +
     'void main(){vec2 u=gl_FragCoord.xy/r;o=vec4(texture(a,u).rgb,texture(b,u).r);}';
+  var W = ['at', 'rot', 'turn', 'show', 'clock', 'dive', 'mouse'];          // only the wheel has these
   var U = ['time', 'res', 'energy', 'c1', 'c2', 'c3', 'bg', 'cursor', 'seed', 'daytime', 'moonage', 'fireball', 'mask', 'mask_size', 'side'];
   var FLIGHT = 1.2, FIRE_END = 14;
 
@@ -38,14 +49,14 @@
 
     var coarse = matchMedia('(pointer: coarse)').matches;
     var still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    var budget = coarse ? 5e5 : 1.5e6;
+    var full = coarse ? 5e5 : 1.5e6, budget = full, good = 0, fails = {};
     var programs = new Map(), sources = new Map();
     var vao, blank, plate = null, plateSize = [0, 0], plateWait = null;
     var par, lost = false, paused = still, raf = 0, token = 0;
     var now = null, cur = null, time = 40, last = 0, drawn = 0, slow = 0, frames = 0;
     var seed = Math.random() * 10, cursor = [.2, .8];
     var fire = { age: -1, s: 1, z: 0, hit: false };
-    var size = { w: 0, h: 0 };
+    var size = { w: 0, h: 0 }, wheel = null, rate = 14, snap = opts.snap || null, snapRun = null;
 
     function setup() {
       par = gl.getExtension('KHR_parallel_shader_compile');
@@ -79,19 +90,30 @@
         })();
       });
     }
+    function text(name) {
+      if (!sources.has(name)) {
+        var job = fetch(base + name + '.frag').then(function (r) { if (!r.ok) throw new Error(name + ' ' + r.status); return r.text(); });
+        sources.set(name, job); job.catch(function () { sources.delete(name); });
+      }
+      return sources.get(name);
+    }
     function program(name) {
       if (programs.has(name)) return programs.get(name);
-      var src = sources.get(name) || fetch(base + name + '.frag').then(function (r) {
-        if (!r.ok) throw new Error(name + ' ' + r.status);
-        return r.text();
-      });
-      sources.set(name, src);
+      // the wheel = the designs of kolam.frag + the camera of wheel.frag
+      var src = name === 'wheel' ? Promise.all([text('kolam'), text('wheel')]).then(function (a) { return a[0].split('void main()')[0] + a[1]; }) : text(name);
       var job = src.then(function (s) { return ready(link(HEAD + s)); }).then(function (p) {
-        var at = {}; U.forEach(function (u) { at[u] = gl.getUniformLocation(p, 'u_' + u); });
+        var at = {}; U.concat(name === 'wheel' ? W : []).forEach(function (u) { at[u] = gl.getUniformLocation(p, 'u_' + u); });
+        // one invisible pixel now: some drivers finish their work only at the first drawing, and then the page would stop for a moment
+        if (cur) {
+          var t = texture(gl.NEAREST), f = gl.createFramebuffer(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, f); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0); gl.bindTexture(gl.TEXTURE_2D, blank);
+          gl.viewport(0, 0, 1, 1); gl.useProgram(p); gl.uniform1i(at.mask, 1); gl.drawArrays(gl.TRIANGLES, 0, 3);
+          gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(f); gl.deleteTexture(t);
+        }
         return { p: p, at: at };
       });
       programs.set(name, job);
-      job.catch(function () { programs.delete(name); sources.delete(name); });
+      job.catch(function () { programs.delete(name); });
       return job;
     }
 
@@ -161,6 +183,10 @@
       gl.uniform2f(a.cursor, cursor[0], cursor[1]); gl.uniform1f(a.seed, seed); gl.uniform1f(a.side, 0);
       gl.uniform1f(a.daytime, dayNow()); gl.uniform1f(a.moonage, moonNow());
       gl.uniform4f(a.fireball, fire.age, fire.s, fire.z, FLIGHT);
+      if (t.name === 'wheel' && wheel) {
+        gl.uniform4fv(a.at, wheel.at); gl.uniformMatrix3fv(a.rot, false, wheel.rot); gl.uniform4fv(a.turn, wheel.turn);
+        gl.uniform4fv(a.show, wheel.show); gl.uniform4fv(a.clock, wheel.clock); gl.uniform4fv(a.dive, wheel.dive); gl.uniform2fv(a.mouse, cursor);
+      }
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
     function loop(ts) {
@@ -168,23 +194,43 @@
       if (paused || lost || document.hidden) return;
       raf = requestAnimationFrame(loop);
       if (!cur) return;
-      if (ts - drawn < 30) return;             // about 30 pictures a second, like the app
+      if (ts - drawn < (cur.theme.name === 'wheel' ? rate : 30)) return;   // the wheel follows your hand; the skies run at 30 like the app
       var gap = ts - drawn; drawn = ts;
       var dt = Math.min(Math.max((ts - last) / 1000, 0), .1); last = ts; time += dt;
+      tell('onframe', dt, time);
       if (fire.age >= 0) {
         fire.age += dt;
         if (!fire.hit && fire.age >= FLIGHT) { fire.hit = true; tell('onfire', 'burst'); }
         if (fire.age > FIRE_END) fire.age = -1;
       }
-      if (gap < 400) { slow += gap; if (++frames === 24) { if (slow / 24 > 50 && budget > 1.2e5) { budget = Math.max(1.2e5, budget * .6); resize(); } slow = frames = 0; } }
+      // Too slow: fewer pixels. Fast for a while again: more pixels, but not above a size that was too slow twice.
+      if (gap < 400) {
+        slow += gap;
+        if (++frames === 24) {
+          var mean = slow / 24, quick = cur.theme.name === 'wheel' && rate < 20; slow = frames = 0;
+          if (mean > (quick ? 27 : 50) && budget > 1.6e5) { fails[Math.round(budget)] = (fails[Math.round(budget)] || 0) + 1; budget = Math.max(1.6e5, budget * .7); good = 0; resize(); }
+          else if (mean < (quick ? 19 : 37) && budget < full) { if (++good > 9) { good = 0; var up = Math.min(full, budget / .7); if (!(fails[Math.round(up)] > 1)) { budget = up; resize(); } } }
+          else good = 0;
+        }
+      }
       draw();
+    }
+    /* The old sky stays as a picture on top and a hole opens in it. */
+    function iris() {
+      if (!snap || lost || still) return;
+      draw(); snap.width = canvas.width; snap.height = canvas.height; snap.getContext('2d').drawImage(canvas, 0, 0);
+      var o = opts.iris ? opts.iris() : [.5, .5]; snap.style.setProperty('--ix', o[0] * 100 + '%'); snap.style.setProperty('--iy', o[1] * 100 + '%');
+      if (snapRun) snapRun.cancel();
+      snap.style.visibility = 'visible';
+      snapRun = snap.animate([{ '--ir': '-22%' }, { '--ir': '125%' }], { duration: 1300, easing: 'cubic-bezier(.5,0,.3,1)', fill: 'forwards' });
+      snapRun.onfinish = function () { snap.style.visibility = 'hidden'; snap.width = snap.height = 1; };
     }
     function poke() { if (paused || document.hidden) draw(); else if (!raf) { last = drawn = performance.now(); raf = requestAnimationFrame(loop); } }
     function tell(k, a, b) { if (opts[k]) try { opts[k](a, b); } catch (e) { console.warn(e); } }
     function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
     var api = {
-      list: T.map(function (t) { return { name: t.name, label: t.label, accent: t.accent }; }),
+      list: T.filter(function (t) { return t.name !== 'wheel'; }).map(function (t) { return { name: t.name, label: t.label, accent: t.accent }; }),
       get current() { return now; },
       get paused() { return paused; },
       show: function (name) {
@@ -195,26 +241,25 @@
         if (name === 'ursid') need.push(Promise.race([loadPlate().catch(function () {}), wait(2500)]));
         return Promise.all(need).then(function (r) {
           if (my !== token) return;
-          canvas.style.opacity = '0';
-          return wait(first ? 0 : 420).then(function () {
-            if (my !== token) return;
-            cur = { theme: theme, prog: r[0] }; slow = frames = 0;
-            if (still) time = 60;
-            if (name === 'kolam') seed = freshKolam();
-            resize(); draw(); poke(); canvas.style.opacity = '1';
-            tell('onchange', name, theme);
-          });
+          if (!first) iris();
+          cur = { theme: theme, prog: r[0] }; slow = frames = 0;
+          if (still && name !== 'wheel') time = 60;
+          if (name === 'kolam') seed = freshKolam();
+          resize(); tell('onframe', 0, time); draw(); poke(); canvas.style.opacity = '1';
+          tell('onchange', name, theme);
         }).catch(function (e) {
           console.warn('sky ' + name + ':', e.message);
           if (my === token) { now = cur ? cur.theme.name : null; canvas.style.opacity = cur ? '1' : '0'; }
         });
       },
-      preload: function (name) { program(name).catch(function () {}); },
+      preload: function (name) { return program(name).catch(function () {}); },
       fire: function (s) {
         if (fire.age >= 0 && fire.age < 5) return;
         fire = { age: 0, s: s || 1, z: Math.random(), hit: false }; tell('onfire', 'start');
       },
       pointer: function (x, y) { cursor = [x, 1 - y]; },
+      wheel: function (w) { wheel = w; if (paused) draw(); },
+      rate: function (ms) { if (ms !== rate) { rate = ms; slow = frames = 0; } },
       setPaused: function (p) { paused = !!p; poke(); }
     };
 
