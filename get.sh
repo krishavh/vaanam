@@ -9,8 +9,14 @@ main() {
     local dry="${VAANAM_DRY:-0}"
     local yes="${VAANAM_YES:-0}"
 
+    # --into WAY [FILE] comes from `vaanam --update`: deb, arch or file, the way this copy was installed.
+    local into="" file=""
     case "${1:-}" in
         "") ;;
+        --into)
+            into="${2:-}"
+            file="${3:-}"
+            ;;
         --uninstall)
             linux_uninstall "$dry"
             return
@@ -43,7 +49,7 @@ main() {
         return 1
     fi
 
-    linux_install "$repo" "$dry"
+    linux_install "$repo" "$dry" "$into" "$file"
 }
 
 # What the installer of the tarball put into ~/.local. Your settings and history of Vaanam stay.
@@ -75,9 +81,92 @@ linux_uninstall() {
     return 0
 }
 
+# fetch NAME BASE: a file of the release into $tmp, checked with SHA256SUMS.
+fetch() {
+    local name="$1"
+    local base="$2"
+    echo "downloading $name"
+    if ! curl -fsSL -o "$tmp/$name" "$base/$name"; then
+        echo "error: download failed" >&2
+        return 1
+    fi
+    if ! curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
+        echo "error: could not download SHA256SUMS" >&2
+        return 1
+    fi
+
+    local want
+    want="$(grep " $name\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)"
+    if [ -z "$want" ]; then
+        echo "error: no checksum for $name" >&2
+        return 1
+    fi
+    local got
+    got="$(sha256sum "$tmp/$name" | awk '{print $1}')"
+    if [ "$want" != "$got" ]; then
+        echo "error: checksum mismatch" >&2
+        echo "  want: $want" >&2
+        echo "  got:  $got" >&2
+        return 1
+    fi
+}
+
+# A copy that came as a .deb: apt puts the new package over it.
+deb_update() {
+    local name="vaanam_$1_amd64.deb"
+    fetch "$name" "$2" || return 1
+    # apt reads the file as a user of its own.
+    chmod 755 "$tmp"
+    chmod 644 "$tmp/$name"
+    echo "apt installs the package. sudo asks for your password."
+    sudo apt-get install "$tmp/$name"
+}
+
+# A copy that came from one of the two PKGBUILDs: makepkg builds the same one again, pacman installs it.
+arch_update() {
+    local version="$1"
+    local repo="$2"
+    local pkg
+    pkg="$(pacman -Qqo /usr/bin/vaanam 2>/dev/null)"
+    case "$pkg" in
+        vaanam|vaanam-bin) ;;
+        *)
+            echo "error: /usr/bin/vaanam is not of the package vaanam or vaanam-bin" >&2
+            return 1
+            ;;
+    esac
+    if ! curl -fsSL -o "$tmp/PKGBUILD" "https://raw.githubusercontent.com/$repo/main/packaging/arch/$pkg/PKGBUILD"; then
+        echo "error: download failed" >&2
+        return 1
+    fi
+    if ! grep -qx "pkgver=$version" "$tmp/PKGBUILD"; then
+        echo "error: the Arch package of $version is not ready yet. Try again in an hour." >&2
+        return 1
+    fi
+    echo "makepkg makes the package $pkg. sudo asks for your password."
+    (cd "$tmp" && makepkg -si)
+}
+
+# A copy that was built here: the program of the release takes its place, in the same folder.
+file_update() {
+    local new="$1"
+    local file="$2"
+    if [ ! -f "$file" ]; then
+        echo "error: no program at $file" >&2
+        return 1
+    fi
+    if ! "$new" --version >/dev/null 2>&1; then
+        echo "error: the program of the release does not start on this system" >&2
+        return 1
+    fi
+    install -m 755 "$new" "$file.new" && mv -f -- "$file.new" "$file" && echo "installed: $file"
+}
+
 linux_install() {
     local repo="$1"
     local dry="$2"
+    local into="$3"
+    local file="$4"
 
     if [ "$dry" = "1" ]; then
         echo "would: ask GitHub for the newest release of $repo"
@@ -112,36 +201,27 @@ linux_install() {
     local tarball="vaanam-${version}-linux-x86_64.tar.gz"
     local base="https://github.com/$repo/releases/download/$tag"
 
-    echo "downloading $tarball"
-    if ! curl -fsSL -o "$tmp/$tarball" "$base/$tarball"; then
-        echo "error: download failed" >&2
-        return 1
-    fi
-    if ! curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS"; then
-        echo "error: could not download SHA256SUMS" >&2
-        return 1
-    fi
+    case "$into" in
+        deb)
+            deb_update "$version" "$base"
+            return
+            ;;
+        arch)
+            arch_update "$version" "$repo"
+            return
+            ;;
+    esac
 
-    local want
-    want="$(grep " $tarball\$" "$tmp/SHA256SUMS" | awk '{print $1}' | head -n 1)"
-    if [ -z "$want" ]; then
-        echo "error: no checksum for $tarball" >&2
-        return 1
-    fi
-    local got
-    got="$(sha256sum "$tmp/$tarball" | awk '{print $1}')"
-    if [ "$want" != "$got" ]; then
-        echo "error: checksum mismatch" >&2
-        echo "  want: $want" >&2
-        echo "  got:  $got" >&2
-        return 1
-    fi
-
+    fetch "$tarball" "$base" || return 1
     tar -C "$tmp" -xzf "$tmp/$tarball"
     local dir="$tmp/vaanam-${version}-linux-x86_64"
     if [ ! -f "$dir/install.sh" ]; then
         echo "error: install.sh not found in archive" >&2
         return 1
+    fi
+    if [ "$into" = file ]; then
+        file_update "$dir/vaanam" "$file"
+        return
     fi
     bash "$dir/install.sh"
 }

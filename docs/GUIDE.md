@@ -12,6 +12,10 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.2
+
+- The update in place works for every copy on Linux: also a `.deb`, an Arch package and one that you built. See [Update](#update).
+
 ## New in 0.9.1
 
 - Update in place: `vaanam --update`, or *Update Vaanam* in the one bar. See [Update](#update).
@@ -248,10 +252,12 @@ menu on a Mac, does the same in a new tab. `vaanam --update check` only tells yo
 
 - Your windows and the programs in them go on. A new window has the new version, an open one keeps the old version until
   you close it. Settings and notes stay.
-- It works for a copy of the installer (`get.sh`) on Linux and macOS. A Mac builds it again: a few minutes. If that
-  stops with an error, the old version stays.
-- For a `.deb`, an Arch package or a copy that you built, it prints the commands and changes nothing. It never uses `sudo`.
-- 0.9.0 and older do not have it: use the install line once more.
+- A copy of the installer (`get.sh`): replaced in `~/.local` on Linux, built again on a Mac (a few minutes).
+- A copy that you built with `install.sh`: the program of the release takes its place.
+- A `.deb`: `apt` installs the new one. An Arch package (`vaanam` or `vaanam-bin`): `makepkg` makes the new one and
+  `pacman` installs it. These two ask for your password with `sudo`; the others do not need it.
+- Every download is checked with its checksum. If something stops with an error, the old version stays and you see why.
+- 0.9.0 and older do not have it: use the install line once more. 0.9.1 has it for a copy of the installer only.
 
 ## Quick links
 

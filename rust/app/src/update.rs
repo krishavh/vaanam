@@ -18,7 +18,7 @@ enum Way {
     Unknown,
 }
 
-fn way(exe: &Path, home: &Path, mac: bool, pacman: bool) -> Way {
+fn way(exe: &Path, home: &Path, mac: bool, tool: &dyn Fn(&str) -> bool) -> Way {
     if mac {
         let ours = exe.starts_with(home.join("Applications/Vaanam.app"));
         return if ours { Way::Installer } else { Way::Unknown };
@@ -27,8 +27,14 @@ fn way(exe: &Path, home: &Path, mac: bool, pacman: bool) -> Way {
         Way::Installer
     } else if exe.starts_with(home.join(".local/share/vaanam/bin")) {
         Way::Source
-    } else if exe.starts_with("/usr/bin") {
-        if pacman { Way::Pacman } else { Way::Deb }
+    } else if exe == Path::new("/usr/bin/vaanam") {
+        if tool("pacman") {
+            Way::Pacman
+        } else if tool("dpkg") {
+            Way::Deb
+        } else {
+            Way::Unknown
+        }
     } else {
         Way::Unknown
     }
@@ -92,22 +98,35 @@ fn update(check: bool) -> Result<(), String> {
     let exe = crate::os::exe().map_err(|e| e.to_string())?;
     let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not set")?);
     let home = home.canonicalize().unwrap_or(home);
-    let way = way(&exe, &home, mac, Path::new("/usr/bin/pacman").exists());
-    if way != Way::Installer {
-        println!("{}", by_hand(way, &new));
-        return Ok(());
-    }
+    let way = way(&exe, &home, mac, &|name| Path::new("/usr/bin").join(name).exists());
+    let place = exe.to_string_lossy();
+    // get.sh knows these words. It comes from the new release, so a later one can do it in another way.
+    let into: &[&str] = match way {
+        Way::Installer => &[],
+        Way::Source => &["--into", "file", &place],
+        Way::Pacman => &["--into", "arch"],
+        Way::Deb => &["--into", "deb"],
+        Way::Unknown => {
+            println!("{}", by_hand(way, &new));
+            return Ok(());
+        }
+    };
     if mac {
         println!("It is built on this Mac: a few minutes. You can go on with your work.");
+    }
+    if way == Way::Source {
+        println!("The program of the release takes the place of the one that you built.");
     }
     let script = curl(&format!("https://raw.githubusercontent.com/{REPO}/v{new}/get.sh"))?;
     if !script.starts_with("#!") {
         return Err("the installer did not arrive".into());
     }
-    let done = Command::new("bash").arg("-c").arg(&script).env("VAANAM_YES", "1").status().map_err(|e| format!("bash: {e}"))?;
-    if !done.success() {
-        let kept = installed(&exe) == numbers(HERE);
-        return Err(format!("the installer stopped.{}", if kept { " Nothing changed: your version is still in its place." } else { "" }));
+    let mut bash = Command::new("bash");
+    bash.arg("-c").arg(&script).arg("get.sh").args(into).env("VAANAM_YES", "1");
+    if !bash.status().map_err(|e| format!("bash: {e}"))?.success() {
+        let kept = if installed(&exe) == numbers(HERE) { " Nothing changed: your version is still in its place." } else { "" };
+        let hand = if way == Way::Installer { String::new() } else { format!("\n{}", by_hand(way, &new)) };
+        return Err(format!("the installer stopped.{kept}{hand}"));
     }
     if installed(&exe) < numbers(&new) {
         return Err(format!("the installer ended, but {} is not version {new}", exe.display()));
@@ -162,15 +181,16 @@ mod tests {
     }
 
     #[test]
-    fn only_a_copy_of_the_installer_is_replaced() {
+    fn each_copy_is_updated_the_way_it_came() {
         let home = Path::new("/home/me");
-        let linux = |p: &str| way(Path::new(p), home, false, false);
+        let linux = |p: &str| way(Path::new(p), home, false, &|t| t == "dpkg");
         assert_eq!(linux("/home/me/.local/bin/vaanam"), Way::Installer);
         assert_eq!(linux("/home/me/.local/share/vaanam/bin/vaanam-rs"), Way::Source);
         assert_eq!(linux("/usr/bin/vaanam"), Way::Deb);
-        assert_eq!(way(Path::new("/usr/bin/vaanam"), home, false, true), Way::Pacman);
+        assert_eq!(way(Path::new("/usr/bin/vaanam"), home, false, &|_| true), Way::Pacman);
+        assert_eq!(way(Path::new("/usr/bin/vaanam"), home, false, &|_| false), Way::Unknown);
         assert_eq!(linux("/home/me/vaanam/rust/app/target/release/vaanam-rs"), Way::Unknown);
-        let mac = |p: &str| way(Path::new(p), home, true, false);
+        let mac = |p: &str| way(Path::new(p), home, true, &|_| true);
         assert_eq!(mac("/home/me/Applications/Vaanam.app/Contents/MacOS/Vaanam"), Way::Installer);
         assert_eq!(mac("/Applications/Vaanam.app/Contents/MacOS/Vaanam"), Way::Unknown);
         assert!(by_hand(Way::Deb, "1.2.3").contains("v1.2.3/vaanam_1.2.3_amd64.deb"));

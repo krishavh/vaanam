@@ -28,7 +28,7 @@ takes the binary of the release. They are not in the AUR.
 
 ## Update
 
-`vaanam --update`, from version 0.9.1 on. It stays the terminal of `Super+Return`. Open windows keep the old version until you close them.
+`vaanam --update`, from version 0.9.1 on (the packages of `packaging/arch` from 0.9.2 on). It stays the terminal of `Super+Return`. Open windows keep the old version until you close them.
 
 ## Remove
 

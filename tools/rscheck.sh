@@ -192,7 +192,18 @@ o=$(R "$B" --theme aurora --script "wait:1500;keys:seq 60;press:Enter;wait:500;k
 if [ "$(uname -s)" = Linux ]; then
   U="$T/up"; mkdir -p "$U/bin" "$U/.local/bin"; cp "$B" "$U/.local/bin/vaanam"
   printf '#!/bin/bash\necho vaanam-rs 99.0.0\n' > "$U/new"; chmod 755 "$U/new"
-  printf '#!/bin/bash\ncase "$*" in *releases/latest) echo "{\\"tag_name\\":\\"v99.0.0\\"}";; *v99.0.0/get.sh) printf "#!/bin/bash\\ninstall -m 755 $HOME/new $HOME/.local/bin/vaanam\\n";; *) exit 22;; esac\n' > "$U/bin/curl"; chmod 755 "$U/bin/curl"
+  cat > "$U/get.sh" <<'END'
+#!/bin/bash
+echo "WAY $*."
+install -m 755 "$HOME/new" "${3:-$HOME/.local/bin/vaanam}"
+END
+  cat > "$U/bin/curl" <<'END'
+#!/bin/bash
+case "$*" in *releases/latest) echo '{"tag_name":"v99.0.0"}';; *v99.0.0/get.sh) cat "$HOME/get.sh";; *) exit 22;; esac
+END
+  chmod 755 "$U/bin/curl"; O="$U/.local/share/vaanam/bin"; mkdir -p "$O"; cp "$B" "$O/vaanam-rs"
+  o=$(R env HOME="$U" PATH="$U/bin:$PATH" "$O/vaanam-rs" --update)
+  chk update-built "$o" "WAY --into file $O/vaanam-rs"; chk update-built-done "$o" "Vaanam 99.0.0 is installed"
   o=$(R env HOME="$U" PATH="$U/bin:$PATH" "$U/.local/bin/vaanam" --update check); chk update-check "$o" "Vaanam 99.0.0 is there"
   o=$(R env HOME="$U" PATH="$U/bin:$PATH" VAANAM_NEW_WINDOW_DRY=1 "$U/.local/bin/vaanam" --theme aurora --script "wait:1500;act:update;wait:2500;text?;state;act:new-window;keys:x;press:Enter;wait:800;state;quit")
   chk update-tab "$o" "TEXT pane=1 Enter closes this tab"; chk update-tab-open "$o" "STATE tabs=2"; chk update-tab-closed "$o" "STATE tabs=1"
