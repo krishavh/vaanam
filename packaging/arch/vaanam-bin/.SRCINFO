@@ -1,6 +1,6 @@
 pkgbase = vaanam-bin
 	pkgdesc = Terminal with a living kolam behind the text; follows the theme on Omarchy (the binary of the release)
-	pkgver = 0.9.1
+	pkgver = 0.9.2
 	pkgrel = 1
 	url = https://github.com/krishavh/vaanam
 	arch = x86_64
@@ -16,11 +16,11 @@ pkgbase = vaanam-bin
 	depends = pango
 	depends = vte4
 	optdepends = ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs
-	provides = vaanam=0.9.1
+	provides = vaanam=0.9.2
 	conflicts = vaanam
 	options = !strip
 	options = !debug
-	source = https://github.com/krishavh/vaanam/releases/download/v0.9.1/vaanam-0.9.1-linux-x86_64.tar.gz
-	sha256sums = c9271d0a3ec4233a8dc517ff60edd6807994935f4f734fb50db29c0ae8ed79cc
+	source = https://github.com/krishavh/vaanam/releases/download/v0.9.2/vaanam-0.9.2-linux-x86_64.tar.gz
+	sha256sums = 6f8bf32d69e7d229b7f63016652b7f6adec91ade9e891fbb053eeb3dea152e90
 
 pkgname = vaanam-bin
