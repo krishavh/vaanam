@@ -610,7 +610,8 @@ impl Hud {
             bar.set_size_request(CONTENT_W, 2);
             bar.set_hexpand(false);
             row.append(&bar);
-            row.set_visible(false);
+            // An empty row keeps its place: rows that come and go moved everything below them, each second.
+            row.set_opacity(0.0);
             root.append(&row);
             top_rows.push(TopRow {
                 row,
@@ -651,7 +652,8 @@ impl Hud {
         root.append(&foot_row);
 
         let outer = gtk4::ScrolledWindow::new();
-        outer.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::Automatic);
+        // It scrolls in a low window, but without a bar: a bar that comes makes the panel wider and the text narrower.
+        outer.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
         outer.set_child(Some(&root));
         outer.add_css_class("vhud-scroll");
         outer.set_hexpand(false);
@@ -907,10 +909,11 @@ impl Hud {
         let mem = (self.mem_frac.get() * 100.0).round() as i32;
         let disk = (self.disk_frac.get() * 100.0).round() as i32;
         let cores = self.cores.borrow().len();
-        let top = self.top_rows.iter().filter(|r| r.row.is_visible()).count();
+        let top = self.top_rows.iter().filter(|r| r.row.opacity() > 0.0).count();
+        let place = self.slot.compute_bounds(&self.root).map_or(0.0, |b| b.y());
         let clock = self.clock.text().to_string();
         format!(
-            "HUD shown={} seq={} cpu={} mem={} disk={} cores={} top={} clock={} renders={}",
+            "HUD shown={} seq={} cpu={} mem={} disk={} cores={} top={} clock={} renders={} place={}",
             self.shown.get(),
             seq,
             cpu,
@@ -919,7 +922,8 @@ impl Hud {
             cores,
             top,
             clock,
-            self.renders.get()
+            self.renders.get(),
+            place
         )
     }
 }
@@ -1061,9 +1065,8 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
 
     // top processes
     for (i, row) in hud.top_rows.iter().enumerate() {
-        if i < snap.top.len() {
-            let (name, pct) = &snap.top[i];
-            row.row.set_visible(true);
+        if let Some((name, pct)) = snap.top.get(i) {
+            row.row.set_opacity(1.0);
             set_value(&row.name, name);
             set_value(&row.pct, &fmt_pct(*pct));
             let frac = (*pct / 100.0).clamp(0.0, 1.0);
@@ -1072,7 +1075,7 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
                 hud.render_top_row(row);
             }
         } else {
-            row.row.set_visible(false);
+            row.row.set_opacity(0.0);
         }
     }
 

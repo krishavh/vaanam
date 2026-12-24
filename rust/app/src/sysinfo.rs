@@ -121,6 +121,8 @@ struct SamplerState {
     mac_rx_bps: f64,
     mac_tx_bps: f64,
     prev_mac_cores: Vec<(u64, u64)>,
+    /// The busy programs of the last look: name and calm value.
+    busy: HashMap<u32, (String, f32)>,
 }
 
 impl SamplerState {
@@ -152,8 +154,27 @@ impl SamplerState {
             mac_rx_bps: 0.0,
             mac_tx_bps: 0.0,
             prev_mac_cores: Vec::new(),
+            busy: HashMap::new(),
         }
     }
+}
+
+/// The four busiest programs, calm enough to read. A value goes half of the way to the new one, a program comes in at
+/// 1 % and leaves below 0.5 %: on a quiet machine the list changed in every second.
+fn calm_top(busy: &mut HashMap<u32, (String, f32)>, now: Vec<(u32, &str, f32)>) -> Vec<(String, f32)> {
+    let old = std::mem::take(busy);
+    for (pid, name, pct) in now {
+        let (value, least) = match old.get(&pid) {
+            Some((_, before)) => ((before + pct) / 2.0, 0.5),
+            None => (pct, 1.0),
+        };
+        if value >= least {
+            busy.insert(pid, (name.to_string(), value));
+        }
+    }
+    let mut top: Vec<(&u32, &(String, f32))> = busy.iter().collect();
+    top.sort_by(|a, b| b.1 .1.total_cmp(&a.1 .1).then(a.0.cmp(b.0)));
+    top.into_iter().take(4).map(|(_, v)| v.clone()).collect()
 }
 
 fn sample_once(st: &mut SamplerState) -> Snapshot {
@@ -253,7 +274,7 @@ fn sample_linux(st: &mut SamplerState) -> Snapshot {
     snap
 }
 
-fn sample_top_linux(st: &SamplerState, now: Instant) -> (Vec<(String, f32)>, HashMap<u32, u64>) {
+fn sample_top_linux(st: &mut SamplerState, now: Instant) -> (Vec<(String, f32)>, HashMap<u32, u64>) {
     let mut cur = HashMap::new();
     let mut names = HashMap::new();
     if let Ok(rd) = fs::read_dir("/proc") {
@@ -287,21 +308,15 @@ fn sample_top_linux(st: &SamplerState, now: Instant) -> (Vec<(String, f32)>, Has
             for (pid, ticks) in &cur {
                 if let Some(prev) = st.prev_proc_ticks.get(pid) {
                     let delta = ticks.saturating_sub(*prev);
-                    if delta > 0 {
-                        let pct = (delta as f64 / (elapsed * st.clk_tck) * 100.0) as f32;
-                        if pct >= 1.0 {
-                            if let Some(name) = names.get(pid) {
-                                top.push((name.clone(), pct));
-                            }
-                        }
+                    let pct = (delta as f64 / (elapsed * st.clk_tck) * 100.0) as f32;
+                    if let Some(name) = names.get(pid) {
+                        top.push((*pid, name.as_str(), pct));
                     }
                 }
             }
         }
     }
-    top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-    top.truncate(4);
-    (top, cur)
+    (calm_top(&mut st.busy, top), cur)
 }
 
 fn read_temp_linux() -> Option<f32> {
@@ -498,19 +513,12 @@ fn sample_mac(st: &mut SamplerState) -> Snapshot {
                 let mut sum_delta = 0.0f64;
                 for (pid, (secs, name)) in &cur {
                     if let Some(prev) = st.prev_ps.get(pid) {
-                        let delta = *secs - *prev;
-                        if delta > 0.0 {
-                            sum_delta += delta;
-                            let pct = (delta / elapsed * 100.0) as f32;
-                            if pct >= 1.0 {
-                                top.push((name.clone(), pct));
-                            }
-                        }
+                        let delta = (*secs - *prev).max(0.0);
+                        sum_delta += delta;
+                        top.push((*pid, name.as_str(), (delta / elapsed * 100.0) as f32));
                     }
                 }
-                top.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
-                top.truncate(4);
-                snap.top = top;
+                snap.top = calm_top(&mut st.busy, top);
                 if snap.cores.is_empty() && st.ncpu > 0.0 {
                     snap.cpu = ((sum_delta / elapsed / st.ncpu * 100.0) as f32).clamp(0.0, 100.0);
                 }
@@ -1086,6 +1094,22 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
         assert!(snap.uptime_s > 0);
         s.stop();
         s.stop();
+    }
+
+    #[test]
+    fn the_list_of_busy_programs_is_calm() {
+        let mut busy = HashMap::new();
+        assert_eq!(calm_top(&mut busy, vec![(1, "a", 40.0), (2, "b", 0.9), (3, "c", 0.0)]), [("a".to_string(), 40.0)]);
+        // One quiet second does not take a program out, and its value comes down in steps.
+        assert_eq!(calm_top(&mut busy, vec![(1, "a", 0.0), (2, "b", 6.0)]), [("a".to_string(), 20.0), ("b".to_string(), 6.0)]);
+        for _ in 0..6 {
+            calm_top(&mut busy, vec![(1, "a", 0.0), (2, "b", 6.0)]);
+        }
+        assert_eq!(calm_top(&mut busy, vec![(1, "a", 0.0), (2, "b", 6.0)]).len(), 1);
+        // A program that ended is gone at once. Never more than four, equal ones in the same order each time.
+        let many: Vec<(u32, &str, f32)> = (10..20).map(|p| (p, "x", 5.0)).collect();
+        assert_eq!(calm_top(&mut busy, many).len(), 4);
+        assert!(!busy.contains_key(&2));
     }
 
     #[test]

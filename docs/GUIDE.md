@@ -12,6 +12,12 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.3
+
+- The side panel stands still. Its list of busy programs got longer and shorter in every second, most of all on a quiet
+  Mac, and moved the kolam under it up and down. Now the four rows keep their place and the values change calmly.
+- A new icon: a dotted kolam in amber, with the prompt in the middle. On Omarchy the icon stays in the colours of your theme.
+
 ## New in 0.9.2
 
 - The update in place works for every copy on Linux: also a `.deb`, an Arch package and one that you built. See [Update](#update).

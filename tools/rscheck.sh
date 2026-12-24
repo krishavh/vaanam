@@ -188,6 +188,9 @@ o=$(R "$B" --theme aurora --script "wait:1500;drop:/tmp/a b.txt|/tmp/c;wait:200;
 chk drop-quote "$o" "DROP '/tmp/a b.txt' /tmp/c"; chk drop-cd "$o" "DROP cd /tmp"; chk paste-held "$o" "PASTE held: 2 LINES"
 o=$(R "$B" --theme aurora --script "wait:1000;menu?;quit"); chk menu "$o" "MENU Shell: new-tab,new-window"
 o=$(R "$B" --theme aurora --script "wait:1500;keys:seq 60;press:Enter;wait:500;keys:echo last;press:Enter;wait:400;jump:-1;quit"); chk jump "$o" "JUMP ok=true"
+# The side panel of a Mac stands still, however many busy programs its list has.
+o=$(R env VAANAM_TEST_OS=macos "$B" --theme aurora --script "wait:2500;hud?;wait:1100;hud?;wait:1100;hud?;wait:1100;hud?;wait:1100;hud?;wait:1100;hud?;quit")
+chk hud-still "$(echo "$o" | grep -o 'place=[1-9][0-9.]*' | sort | uniq -c)" "^ *6 place="
 # An update in place, with a curl that knows a version 99.0.0: a tab shows it, and New window opens the new program.
 if [ "$(uname -s)" = Linux ]; then
   U="$T/up"; mkdir -p "$U/bin" "$U/.local/bin"; cp "$B" "$U/.local/bin/vaanam"
