@@ -21,6 +21,6 @@ pkgbase = vaanam-bin
 	options = !strip
 	options = !debug
 	source = https://github.com/krishavh/vaanam/releases/download/v0.9.0/vaanam-0.9.0-linux-x86_64.tar.gz
-	sha256sums = SKIP
+	sha256sums = cc90629b8c2c06c7834d89ccc9a380109b7ece58f569ea9868ec9f81bef5bf42
 
 pkgname = vaanam-bin

@@ -11,7 +11,7 @@ makedepends=('cargo')
 optdepends=('ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs')
 options=('!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('cb1ae6189899a63b72e2e3fb341f007c25a9c5bafa03fa14258e6ddb85fc41fb')
 
 prepare() {
   cd "$pkgname-$pkgver/rust/app"

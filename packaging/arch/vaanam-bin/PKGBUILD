@@ -13,7 +13,7 @@ provides=("$_name=$pkgver")
 conflicts=("$_name")
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/$_name-$pkgver-linux-$CARCH.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('cc90629b8c2c06c7834d89ccc9a380109b7ece58f569ea9868ec9f81bef5bf42')
 
 package() {
   cd "$_name-$pkgver-linux-$CARCH"
