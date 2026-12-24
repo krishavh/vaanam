@@ -369,7 +369,7 @@ install_rs_bundle() {
         exit 1
     fi
     local version
-    version="$(read_version)"
+    version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$PROJECT_DIR/rust/app/Cargo.toml" | head -n 1)"
     rm -rf -- "$APP_BUNDLE"
     local macos_dir="$APP_BUNDLE/Contents/MacOS"
     local res_dir="$APP_BUNDLE/Contents/Resources"

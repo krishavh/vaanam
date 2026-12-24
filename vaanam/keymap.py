@@ -54,6 +54,8 @@ SHORTCUTS = (
              "Ctrl+Shift+N", "Cmd+N", ""),
     Shortcut("settings", "Start here", "Settings",
              "Ctrl+,", "Cmd+,", ""),
+    Shortcut("update", "Start here", "Update Vaanam",
+             "", "", "Asks GitHub for the newest version and installs it in a new tab."),
     Shortcut("complete", "Type-ahead and plain English",
              "List what can come next",
              "Ctrl+Space", "Ctrl+Space or Cmd+.",

@@ -26,6 +26,10 @@ vaanam --omarchy on
 There are also two package recipes, [`packaging/arch`](../packaging/arch): `vaanam` builds from source, `vaanam-bin`
 takes the binary of the release. They are not in the AUR.
 
+## Update
+
+`vaanam --update`, from version 0.9.1 on. It stays the terminal of `Super+Return`. Open windows keep the old version until you close them.
+
 ## Remove
 
 ```

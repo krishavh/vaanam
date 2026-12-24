@@ -121,15 +121,27 @@ fn plate(panel_x: f64, win_w: f64, win_h: f64) -> Option<[f32; 4]> {
     Some([x0 as f32, y0 as f32, w as f32, h as f32])
 }
 
-fn set_text_if_changed(label: &gtk4::Label, text: &str) {
-    if label.text().as_str() != text {
-        label.set_text(text);
+/// A value that changes while the panel is open. An `Inscription` is drawn again but never asks for a new
+/// layout; a `Label` does, and on macOS each layout of a window works out the size of the window again, so
+/// the whole window jerked once a second.
+fn value(class: &str, text: &str, xalign: f32) -> gtk4::Inscription {
+    let v = gtk4::Inscription::new(Some(text));
+    v.add_css_class(class);
+    v.set_xalign(xalign);
+    v.set_text_overflow(gtk4::InscriptionOverflow::EllipsizeEnd);
+    v.set_min_lines(1);
+    v
+}
+
+fn set_value(v: &gtk4::Inscription, text: &str) {
+    if v.text().as_deref() != Some(text) {
+        v.set_text(Some(text));
     }
 }
 
-fn set_markup_if_changed(label: &gtk4::Label, markup: &str) {
-    if label.text().as_str() != markup {
-        label.set_markup(markup);
+fn set_text_if_changed(label: &gtk4::Label, text: &str) {
+    if label.text().as_str() != text {
+        label.set_text(text);
     }
 }
 
@@ -343,8 +355,8 @@ fn build_css(theme: &Theme) -> String {
 
 struct TopRow {
     row: gtk4::Box,
-    name: gtk4::Label,
-    pct: gtk4::Label,
+    name: gtk4::Inscription,
+    pct: gtk4::Inscription,
     bar: gtk4::Picture,
     frac: Rc<Cell<f32>>,
 }
@@ -360,14 +372,14 @@ pub struct Hud {
     fg: Rc<Cell<[f32; 3]>>,
 
     clock: gtk4::Label,
-    sec: gtk4::Label,
+    sec: gtk4::Inscription,
     date: gtk4::Label,
-    ring_num: gtk4::Label,
-    info: gtk4::Label,
-    mem_val: gtk4::Label,
-    disk_val: gtk4::Label,
-    rx_val: gtk4::Label,
-    tx_val: gtk4::Label,
+    ring_num: gtk4::Inscription,
+    info: gtk4::Inscription,
+    mem_val: gtk4::Inscription,
+    disk_val: gtk4::Inscription,
+    rx_val: gtk4::Inscription,
+    tx_val: gtk4::Inscription,
     slot: gtk4::Box,
     foot_left: gtk4::Label,
     foot_right: gtk4::Label,
@@ -438,8 +450,8 @@ impl Hud {
         let clock = gtk4::Label::new(Some("--:--"));
         clock.add_css_class("vhud-clock");
         clock.set_valign(gtk4::Align::End);
-        let sec = gtk4::Label::new(Some("--"));
-        sec.add_css_class("vhud-sec");
+        let sec = value("vhud-sec", "--", 0.0);
+        sec.set_min_chars(3);
         sec.set_valign(gtk4::Align::End);
         sec.set_margin_bottom(10);
         clock_row.append(&clock);
@@ -472,11 +484,10 @@ impl Hud {
         ring_area.set_hexpand(false);
         ring_area.set_halign(gtk4::Align::Start);
         ring_area.set_valign(gtk4::Align::Center);
-        let ring_num = gtk4::Label::new(Some("0%"));
-        ring_num.add_css_class("vhud-ring-num");
-        ring_num.set_halign(gtk4::Align::Center);
+        let ring_num = value("vhud-ring-num", "0%", 0.5);
+        ring_num.set_size_request(64, -1);
         ring_num.set_valign(gtk4::Align::Center);
-        ring_num.set_markup(&ring_markup(0.0));
+        ring_num.set_markup(Some(&ring_markup(0.0)));
         ring_overlay.set_child(Some(&ring_area));
         ring_overlay.add_overlay(&ring_num);
         sys_row.append(&ring_overlay);
@@ -489,11 +500,7 @@ impl Hud {
         cores_area.set_size_request(CORES_W, 44);
         cores_area.set_hexpand(false);
         cores_area.set_valign(gtk4::Align::Center);
-        let info = gtk4::Label::new(Some("load 0.00"));
-        info.add_css_class("vhud-info");
-        info.set_halign(gtk4::Align::Start);
-        info.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        info.set_max_width_chars(24);
+        let info = value("vhud-info", "load 0.00", 0.0);
         right_col.append(&cores_area);
         right_col.append(&info);
         sys_row.append(&right_col);
@@ -514,12 +521,8 @@ impl Hud {
         let mem_key = gtk4::Label::new(Some("Memory"));
         mem_key.add_css_class("vhud-key");
         mem_key.set_halign(gtk4::Align::Start);
-        mem_key.set_hexpand(true);
-        let mem_val = gtk4::Label::new(Some("0 B / 0 B"));
-        mem_val.add_css_class("vhud-val");
-        mem_val.set_halign(gtk4::Align::End);
-        mem_val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        mem_val.set_max_width_chars(20);
+        let mem_val = value("vhud-val", "0 B / 0 B", 1.0);
+        mem_val.set_hexpand(true);
         mem_row.append(&mem_key);
         mem_row.append(&mem_val);
         root.append(&mem_row);
@@ -537,12 +540,8 @@ impl Hud {
         let disk_key = gtk4::Label::new(Some("Disk"));
         disk_key.add_css_class("vhud-key");
         disk_key.set_halign(gtk4::Align::Start);
-        disk_key.set_hexpand(true);
-        let disk_val = gtk4::Label::new(Some("0 B / 0 B"));
-        disk_val.add_css_class("vhud-val");
-        disk_val.set_halign(gtk4::Align::End);
-        disk_val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        disk_val.set_max_width_chars(20);
+        let disk_val = value("vhud-val", "0 B / 0 B", 1.0);
+        disk_val.set_hexpand(true);
         disk_row.append(&disk_key);
         disk_row.append(&disk_val);
         root.append(&disk_row);
@@ -559,10 +558,8 @@ impl Hud {
         let rx_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let rx_arrow = gtk4::Label::new(Some("\u{2193}"));
         rx_arrow.add_css_class("vhud-arrow");
-        let rx_val = gtk4::Label::new(Some("0 B/s"));
-        rx_val.add_css_class("vhud-net");
-        rx_val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        rx_val.set_max_width_chars(20);
+        let rx_val = value("vhud-net", "0 B/s", 0.0);
+        rx_val.set_hexpand(true);
         rx_row.append(&rx_arrow);
         rx_row.append(&rx_val);
         root.append(&rx_row);
@@ -570,10 +567,8 @@ impl Hud {
         let tx_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let tx_arrow = gtk4::Label::new(Some("\u{2191}"));
         tx_arrow.add_css_class("vhud-arrow");
-        let tx_val = gtk4::Label::new(Some("0 B/s"));
-        tx_val.add_css_class("vhud-net");
-        tx_val.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-        tx_val.set_max_width_chars(20);
+        let tx_val = value("vhud-net", "0 B/s", 0.0);
+        tx_val.set_hexpand(true);
         tx_row.append(&tx_arrow);
         tx_row.append(&tx_val);
         root.append(&tx_row);
@@ -602,15 +597,10 @@ impl Hud {
             let row = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
             row.set_size_request(-1, TOP_ROW_H);
             let hrow = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            let name = gtk4::Label::new(Some(""));
-            name.add_css_class("vhud-top-name");
-            name.set_halign(gtk4::Align::Start);
+            let name = value("vhud-top-name", "", 0.0);
             name.set_hexpand(true);
-            name.set_ellipsize(gtk4::pango::EllipsizeMode::End);
-            name.set_max_width_chars(20);
-            let pct = gtk4::Label::new(Some(""));
-            pct.add_css_class("vhud-top-pct");
-            pct.set_halign(gtk4::Align::End);
+            let pct = value("vhud-top-pct", "", 1.0);
+            pct.set_min_chars(7);
             hrow.append(&name);
             hrow.append(&pct);
             row.append(&hrow);
@@ -958,7 +948,7 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         Err(_) => ("--:--".to_string(), "--".to_string(), String::new()),
     };
     set_text_if_changed(&hud.clock, &hhmm);
-    set_text_if_changed(&hud.sec, &ss);
+    set_value(&hud.sec, &ss);
     set_text_if_changed(&hud.date, &date);
 
     // sample
@@ -975,8 +965,8 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
     if (cpu - hud.cpu.get()).abs() > 0.005 {
         hud.cpu.set(cpu);
         hud.render_ring();
+        hud.ring_num.set_markup(Some(&ring_markup(cpu * 100.0)));
     }
-    set_markup_if_changed(&hud.ring_num, &ring_markup(cpu * 100.0));
 
     // cores
     let new_cores: Vec<f32> = snap
@@ -1002,7 +992,7 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         Some(t) => format!("load {:.2} \u{00b7} {}\u{00b0}C", snap.load1, t.round() as i32),
         None => format!("load {:.2}", snap.load1),
     };
-    set_text_if_changed(&hud.info, &info);
+    set_value(&hud.info, &info);
 
     // cpu history
     {
@@ -1029,7 +1019,7 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         sysinfo::human_bytes(snap.mem_used),
         sysinfo::human_bytes(snap.mem_total)
     );
-    set_text_if_changed(&hud.mem_val, &mem_txt);
+    set_value(&hud.mem_val, &mem_txt);
 
     // disk
     let disk_frac = if snap.disk_total > 0 {
@@ -1046,7 +1036,7 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         sysinfo::human_bytes(snap.disk_used),
         sysinfo::human_bytes(snap.disk_total)
     );
-    set_text_if_changed(&hud.disk_val, &disk_txt);
+    set_value(&hud.disk_val, &disk_txt);
 
     // network
     let rx = snap.rx_bps as f32;
@@ -1066,16 +1056,16 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         }
     }
     hud.render_net_spark();
-    set_text_if_changed(&hud.rx_val, &sysinfo::human_rate(snap.rx_bps));
-    set_text_if_changed(&hud.tx_val, &sysinfo::human_rate(snap.tx_bps));
+    set_value(&hud.rx_val, &sysinfo::human_rate(snap.rx_bps));
+    set_value(&hud.tx_val, &sysinfo::human_rate(snap.tx_bps));
 
     // top processes
     for (i, row) in hud.top_rows.iter().enumerate() {
         if i < snap.top.len() {
             let (name, pct) = &snap.top[i];
             row.row.set_visible(true);
-            set_text_if_changed(&row.name, name);
-            set_text_if_changed(&row.pct, &fmt_pct(*pct));
+            set_value(&row.name, name);
+            set_value(&row.pct, &fmt_pct(*pct));
             let frac = (*pct / 100.0).clamp(0.0, 1.0);
             if (frac - row.frac.get()).abs() > 0.005 {
                 row.frac.set(frac);

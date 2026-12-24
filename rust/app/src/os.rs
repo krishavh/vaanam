@@ -15,6 +15,17 @@ pub fn is_mac() -> bool {
     cfg!(target_os = "macos")
 }
 
+/// The path of this program. After an update in place Linux says "/path/vaanam (deleted)" for a window that is still
+/// open; the new program is at the path without that word.
+pub fn exe() -> std::io::Result<std::path::PathBuf> {
+    let path = std::env::current_exe()?;
+    Ok(without_deleted(&path).filter(|p| p.is_file()).unwrap_or(path))
+}
+
+fn without_deleted(path: &Path) -> Option<std::path::PathBuf> {
+    path.to_str()?.strip_suffix(" (deleted)").map(Into::into)
+}
+
 pub fn default_font() -> &'static str {
     if is_mac() {
         "Menlo 13"
@@ -655,6 +666,13 @@ mod tests {
     fn default_font_known_values() {
         let f = default_font();
         assert!(f == "Menlo 13" || f == "Ubuntu Mono 13");
+    }
+
+    #[test]
+    fn own_path_after_an_update() {
+        assert_eq!(without_deleted(Path::new("/a b/vaanam (deleted)")), Some("/a b/vaanam".into()));
+        assert_eq!(without_deleted(Path::new("/a b/vaanam")), None);
+        assert!(exe().unwrap().is_file());
     }
 
     #[test]

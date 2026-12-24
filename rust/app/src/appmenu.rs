@@ -71,7 +71,7 @@ const MENUS: &[(&str, &[&str])] = &[
     ),
     ("AI", &["ask-ai", "explain", "voice", "", "broadcast"]),
     ("Focus", &["focus-start-15", "focus-break", "focus-jot"]),
-    ("Help", &["palette", "shortcuts", "", "settings"]),
+    ("Help", &["palette", "shortcuts", "", "settings", "update"]),
 ];
 
 /// Pure. `supported` = which action ids the window can run.

@@ -146,6 +146,14 @@
    "note": ""
   },
   {
+   "id": "update",
+   "group": "Start here",
+   "label": "Update Vaanam",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Asks GitHub for the newest version and installs it in a new tab."
+  },
+  {
    "id": "complete",
    "group": "Type-ahead and plain English",
    "label": "List what can come next",

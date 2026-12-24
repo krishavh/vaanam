@@ -63,7 +63,8 @@ do_install() {
     install -m 755 "$src_bin" "$LAUNCHER"
 
     mkdir -p "$ICON_DIR"
-    if [ -f "$SCRIPT_DIR/vaanam.svg" ]; then
+    # `vaanam --omarchy on` has the icon in the colours of the theme: an update leaves it.
+    if [ -f "$SCRIPT_DIR/vaanam.svg" ] && [ ! -f "$HOME/.config/omarchy/icons/papercraft/vaanam.svg.tpl" ]; then
         install -m 644 "$SCRIPT_DIR/vaanam.svg" "$ICON_DST"
     fi
 

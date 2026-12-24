@@ -34,6 +34,7 @@ mod sysinfo;
 mod term;
 mod themes;
 mod topbar;
+mod update;
 mod voice;
 mod session;
 mod keeper;
@@ -152,6 +153,7 @@ struct Opts {
     app_id: Option<String>,
     title: Option<String>,
     omarchy: Option<String>,
+    update: Option<String>,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
@@ -180,6 +182,7 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
         app_id: None,
         title: None,
         omarchy: None,
+        update: None,
     };
     while let Some(a) = it.next() {
         // The options that launch scripts give to a terminal, in the spelling of foot, kitty, Alacritty and Ghostty.
@@ -204,6 +207,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
             }
             "--omarchy" => {
                 o.omarchy = Some(it.next().unwrap_or_default());
+                continue;
+            }
+            "--update" => {
+                o.update = Some(it.next().unwrap_or_default());
                 continue;
             }
             _ => {}
@@ -317,7 +324,7 @@ fn usage() {
     println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
     println!("          [--decide JSON|-] [--decide-run LINE] [--fix LINE [--exit N]]");
     println!("          [--app-id ID] [--title TEXT] [--working-directory DIR] [-e PROGRAM ARGS...]");
-    println!("          [--omarchy on|off|status]");
+    println!("          [--omarchy on|off|status] [--update [check]]");
     println!("          [--version] [--help]");
     println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
     println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text? lines?");
@@ -1432,6 +1439,7 @@ fn is_supported(id: &str) -> bool {
             | "voice"
             | "lens"
             | "save-snippet"
+            | "update"
     )
 }
 
@@ -1755,6 +1763,10 @@ fn run_action_inner(
             extras2::open_lens(state);
             true
         }
+        "update" => {
+            action_update(state);
+            true
+        }
         "save-snippet" => {
             extras2::save_snippet(state);
             true
@@ -1947,13 +1959,28 @@ fn new_window_args(cwd: Option<&str>) -> Vec<String> {
     }
 }
 
+/// A tab that shows the update at work. The windows and programs that are open go on.
+fn action_update(state: &Rc<RefCell<State>>) {
+    println!("ACTION update");
+    match os::exe() {
+        Ok(exe) => {
+            let words = [exe.to_string_lossy().into_owned(), "--update".into(), "tab".into()];
+            add_tab(state, None, Some(&exec_line(&words)));
+        }
+        Err(e) => {
+            eprintln!("vaanam-rs: update: {}", e);
+            toast(state, "COULD NOT START THE UPDATE", 2500);
+        }
+    }
+}
+
 fn action_new_window(state: &Rc<RefCell<State>>) {
     println!("ACTION new_window");
     let cwd = active_term(state).and_then(|t| t.cwd());
-    let exe = match std::env::current_exe() {
+    let exe = match os::exe() {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("vaanam-rs: current_exe: {}", e);
+            eprintln!("vaanam-rs: own path: {}", e);
             toast(state, "COULD NOT OPEN A NEW WINDOW", 2500);
             return;
         }
@@ -2533,6 +2560,9 @@ fn main() -> glib::ExitCode {
 
     if let Some(what) = &opts.omarchy {
         std::process::exit(omarchysetup::run(what));
+    }
+    if let Some(what) = &opts.update {
+        std::process::exit(update::run(what));
     }
 
     let mut cfg = config::load();

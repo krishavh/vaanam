@@ -188,6 +188,16 @@ o=$(R "$B" --theme aurora --script "wait:1500;drop:/tmp/a b.txt|/tmp/c;wait:200;
 chk drop-quote "$o" "DROP '/tmp/a b.txt' /tmp/c"; chk drop-cd "$o" "DROP cd /tmp"; chk paste-held "$o" "PASTE held: 2 LINES"
 o=$(R "$B" --theme aurora --script "wait:1000;menu?;quit"); chk menu "$o" "MENU Shell: new-tab,new-window"
 o=$(R "$B" --theme aurora --script "wait:1500;keys:seq 60;press:Enter;wait:500;keys:echo last;press:Enter;wait:400;jump:-1;quit"); chk jump "$o" "JUMP ok=true"
+# An update in place, with a curl that knows a version 99.0.0: a tab shows it, and New window opens the new program.
+if [ "$(uname -s)" = Linux ]; then
+  U="$T/up"; mkdir -p "$U/bin" "$U/.local/bin"; cp "$B" "$U/.local/bin/vaanam"
+  printf '#!/bin/bash\necho vaanam-rs 99.0.0\n' > "$U/new"; chmod 755 "$U/new"
+  printf '#!/bin/bash\ncase "$*" in *releases/latest) echo "{\\"tag_name\\":\\"v99.0.0\\"}";; *v99.0.0/get.sh) printf "#!/bin/bash\\ninstall -m 755 $HOME/new $HOME/.local/bin/vaanam\\n";; *) exit 22;; esac\n' > "$U/bin/curl"; chmod 755 "$U/bin/curl"
+  o=$(R env HOME="$U" PATH="$U/bin:$PATH" "$U/.local/bin/vaanam" --update check); chk update-check "$o" "Vaanam 99.0.0 is there"
+  o=$(R env HOME="$U" PATH="$U/bin:$PATH" VAANAM_NEW_WINDOW_DRY=1 "$U/.local/bin/vaanam" --theme aurora --script "wait:1500;act:update;wait:2500;text?;state;act:new-window;keys:x;press:Enter;wait:800;state;quit")
+  chk update-tab "$o" "TEXT pane=1 Enter closes this tab"; chk update-tab-open "$o" "STATE tabs=2"; chk update-tab-closed "$o" "STATE tabs=1"
+  chk update-new-window "$o" "NEW-WINDOW exe=$U/.local/bin/vaanam cwd"
+fi
 # a run that was killed, timed out or aborted (exit code 124 or more) is a failure, even when its lines were right
 if [ -s "$T/.crashes" ]; then while read -r l; do f=$((f+1)); echo "FAIL crash-or-timeout: $l"; done < "$T/.crashes"; else p=$((p+1)); fi
 echo "RESULT rscheck: $p passed, $f failed"

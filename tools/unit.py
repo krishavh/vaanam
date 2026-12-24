@@ -1740,7 +1740,7 @@ def t_keymap():
     skip = {"ghost-accept", "ghost-word", "ghost-hide", "plain-english", "goto-tab", "new-window",
             "resolve", "open-link", "word-move", "line-move", "word-delete", "line-delete",
             "starmap", "kolam", "kolam-day", "settings", "complete", "grab", "postcard",
-            "lens", "save-snippet", "cmd-prev", "cmd-next", "copy-output", "peek"}
+            "lens", "save-snippet", "update", "cmd-prev", "cmd-next", "copy-output", "peek"}
     missing = [sc.id for sc in keymap.SHORTCUTS
                if sc.id not in skip and ('Action("%s"' % sc.id) not in src]
     ok("keymap: window has actions for every shortcut", not missing, missing)

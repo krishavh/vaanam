@@ -165,7 +165,8 @@ impl Config {
             reading_light: true,
             prompt: "own".to_string(),
             meteor_every: 6.0,
-            meteor_shake: true,
+            // On a Mac the tremble of the whole window is too strong: only the light of the meteor stays.
+            meteor_shake: !crate::os::is_mac(),
             sticky: true,
             cursor_trail: true,
             expected_time: true,
@@ -1012,7 +1013,9 @@ mod tests {
         let d = tmp_dir("meteor");
         let c = load_from(&d);
         assert!((c.meteor_every - 6.0).abs() < 1e-6);
-        assert!(c.meteor_shake);
+        assert_eq!(c.meteor_shake, !crate::os::is_mac());
+        let _ = fs::write(d.join("config.json"), r#"{"meteor_shake":true}"#);
+        assert!(load_from(&d).meteor_shake, "who wants it can have it, also on a Mac");
         let _ = fs::write(d.join("config.json"), r#"{"meteor_every":0,"meteor_shake":false}"#);
         let c = load_from(&d);
         assert_eq!(c.meteor_every, 0.0);

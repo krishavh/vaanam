@@ -13,6 +13,8 @@ brew install gtk4 vte3 rust
 ./install-mac.sh --uninstall
 ```
 
+Later: `vaanam --update`, or *Help > Update Vaanam*. It builds the newest version and replaces the app.
+
 `--python` installs the old Python app in place of the Rust window. `--with-router` also builds
 the model helper.
 

@@ -12,6 +12,13 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.1
+
+- Update in place: `vaanam --update`, or *Update Vaanam* in the one bar. See [Update](#update).
+- macOS: the open side panel does not make the window lay itself out again every second any more. This was the
+  likely cause of a jerk once a second.
+- macOS: the window does not tremble any more when a big meteor passes. `meteor_shake` puts it back.
+
 ## New in 0.9.0
 
 - Omarchy: Vaanam follows the theme of the desktop, dark or light, and can be the default terminal.
@@ -233,6 +240,18 @@ vaanam --doctor         # shows which optional features work on this machine
 `parking-lot.md` in `~/.local/share/vaanam`). `./install.sh --uninstall --purge` removes those too.
 To run without installing: `./bin/vaanam`. `--no-import` keeps the installer from reading your
 current terminal's settings.
+
+## Update
+
+`vaanam --update` installs the newest release in the place of this one. *Update Vaanam* in the one bar, and in the Help
+menu on a Mac, does the same in a new tab. `vaanam --update check` only tells you if there is a newer one.
+
+- Your windows and the programs in them go on. A new window has the new version, an open one keeps the old version until
+  you close it. Settings and notes stay.
+- It works for a copy of the installer (`get.sh`) on Linux and macOS. A Mac builds it again: a few minutes. If that
+  stops with an error, the old version stays.
+- For a `.deb`, an Arch package or a copy that you built, it prints the commands and changes nothing. It never uses `sudo`.
+- 0.9.0 and older do not have it: use the install line once more.
 
 ## Quick links
 
@@ -534,7 +553,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `idle_fps` | `15` |
 | `render_scale` | `1.0` (Python window: `0.5`) |
 | `meteor_every` (Rust window) | `6` |
-| `meteor_shake` (Rust window) | `true` |
+| `meteor_shake` (Rust window) | `true`, on a Mac `false` |
 | `reading_light` (Rust window) | `true` |
 | `glass_blur` | `5.0` |
 | `dim` | `null` |
@@ -619,7 +638,8 @@ Config keys (defaults): `focus.sprint_minutes` 15, `focus.break_minutes` 2,
 
 ## Privacy and safety
 
-No telemetry. The app talks only to the servers in your config. AI commands are inserted, not run.
+No telemetry. The app talks only to the servers in your config, and to GitHub when you start an update; it never looks for
+one by itself. AI commands are inserted, not run.
 Voice can run window actions and start an ssh session to a host from your own ssh config, nothing
 else. Cluster checks are one TCP connect per interval.
 
