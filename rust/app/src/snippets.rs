@@ -515,7 +515,7 @@ mod tests {
         assert_eq!(fill("{a}", &[("a", "")]).unwrap(), "''");
     }
 
-    // review-fix: escaped brace after dollar is parsed as a blank
+    // escaped brace after dollar is parsed as a blank
     #[test]
     fn test_fill_dollar_escaped_brace() {
         assert_eq!(fill("${{a}}", &[]).unwrap(), "${a}");

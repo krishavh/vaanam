@@ -1,4 +1,8 @@
 // Post pass: upscale scene, ripples, frosted glass, cursor glow, vignette, intro, fade, grain, rounded corners.
+//
+// u_ground: the ground of a desktop theme (rgb). w = 0: the scene has its own ground (every sky). w = 1: a dark theme,
+// all that is drawn so far is light and is laid on the ground. w = 2: a light theme, the same light is taken away
+// from the paper, as ink does. So the ground is the exact colour of the theme wherever nothing is drawn.
 
 float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -120,9 +124,10 @@ void main() {
             float env = rise * fall;
             float noise = 0.75 + 0.25 * (sin(uv.x * 12.0 + u_time * 0.7) * 0.5 + sin(uv.x * 23.0 - u_time * 1.1) * 0.5);
             float amount = strength * 0.60 * env * exp(-uv.y * 3.6) * noise;
-            sceneCol += vec3(0.95, 0.32, 0.10) * amount;
+            vec3 warm = u_ground.w > 1.5 ? vec3(0.05, 0.68, 0.90) : vec3(0.95, 0.32, 0.10);    // on paper: what it takes away
+            sceneCol += warm * amount;
             float low = 1.0 - smoothstep(0.0, 0.12, uv.y);
-            sceneCol = mix(sceneCol, vec3(0.95, 0.32, 0.10), 0.25 * env * strength * low);
+            sceneCol = mix(sceneCol, warm, 0.25 * env * strength * low);
         }
     }
 
@@ -204,6 +209,10 @@ void main() {
             fcol += vec3(0.10, 0.85, 0.80) * exp(-td / 0.008) * train * h;
         }
         fcol = mix(fcol, fcol * u_accent * 1.5, 0.25);
+        if (u_ground.w > 0.5) {                            // in the accent of the theme
+            float m = max(fcol.r, max(fcol.g, fcol.b));
+            fcol = mix(u_accent, vec3(1.0), smoothstep(0.7, 1.5, m)) * m;
+        }
         sceneCol += fcol;
     }
 
@@ -331,6 +340,10 @@ void main() {
 
     // Fade.
     col *= u_fade;
+
+    // The ground of the theme.
+    if (u_ground.w > 1.5) col = u_ground.rgb * (1.0 - clamp(col, 0.0, 1.0));
+    else if (u_ground.w > 0.5) col = 1.0 - (1.0 - u_ground.rgb) * (1.0 - clamp(col, 0.0, 1.0));
 
     // Film grain / dither.
     float grain = (hash12(gl_FragCoord.xy + vec2(u_time * 13.7, u_time * 7.3)) - 0.5) * (1.5 / 255.0);

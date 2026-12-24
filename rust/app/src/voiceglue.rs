@@ -345,7 +345,7 @@ pub(crate) fn spoken_plan(intent: &intents::Intent, known_action: bool) -> Spoke
 pub(crate) fn handle_spoken(state: &Rc<RefCell<State>>, sentence: &str) {
     let clusters: Vec<(String, Vec<String>)> = Vec::new();
     let hosts = ssh_hosts();
-    let themes: Vec<String> = themes::ORDER.iter().map(|s| s.to_string()).collect();
+    let themes: Vec<String> = themes::choices().into_iter().map(str::to_string).collect();
     let intent = intents::parse(sentence, &clusters, &hosts, &themes);
     {
         let mut s = state.borrow_mut();

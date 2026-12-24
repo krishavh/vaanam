@@ -1,0 +1,26 @@
+pkgbase = vaanam-bin
+	pkgdesc = Terminal with a living kolam behind the text; follows the theme on Omarchy (the binary of the release)
+	pkgver = 0.9.0
+	pkgrel = 1
+	url = https://github.com/krishavh/vaanam
+	arch = x86_64
+	license = MIT
+	depends = cairo
+	depends = glib2
+	depends = glibc
+	depends = graphene
+	depends = gtk4
+	depends = hicolor-icon-theme
+	depends = libgcc
+	depends = libglvnd
+	depends = pango
+	depends = vte4
+	optdepends = ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs
+	provides = vaanam=0.9.0
+	conflicts = vaanam
+	options = !strip
+	options = !debug
+	source = https://github.com/krishavh/vaanam/releases/download/v0.9.0/vaanam-0.9.0-linux-x86_64.tar.gz
+	sha256sums = SKIP
+
+pkgname = vaanam-bin

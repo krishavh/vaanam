@@ -2332,7 +2332,7 @@ mod tests {
         assert!(evs.iter().any(|e| e.name == "welcome-back"));
     }
 
-    // review-fix: break messages cycle through only half the list
+    // break messages cycle through only half the list
     #[test]
     fn focus_pick_break_message_all_six_distinct() {
         let c = Clocks::new();

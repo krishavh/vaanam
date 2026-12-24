@@ -675,7 +675,7 @@ impl SshPick {
         root.append(&hint);
 
         let css = gtk4::CssProvider::new();
-        css.load_from_string(&css_text("#7fe0c0"));
+        crate::omarchy::style(&css, &css_text("#7fe0c0"));
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -776,7 +776,7 @@ impl SshPick {
 
     pub fn set_accent(&self, hex: &str) {
         *self.accent.borrow_mut() = hex.to_string();
-        self.css.load_from_string(&css_text(hex));
+        crate::omarchy::style(&self.css, &css_text(hex));
     }
 
     pub fn is_open(&self) -> bool {

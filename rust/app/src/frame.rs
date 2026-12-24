@@ -102,7 +102,7 @@ impl Frame {
     /// `system_bar` = true keeps the bar of the system (then only wraps, everything else does nothing).
     pub fn new(win: &gtk4::ApplicationWindow, overlay: &gtk4::Overlay, system_bar: bool) -> Rc<Self> {
         let provider = CssProvider::new();
-        let _ = provider.load_from_string(CSS);
+        crate::omarchy::style(&provider, CSS);
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,

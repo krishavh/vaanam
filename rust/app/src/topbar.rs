@@ -32,11 +32,11 @@ pub struct TopBar {
 impl TopBar {
     pub fn new(theme: &'static Theme) -> Rc<TopBar> {
         let accent = Rc::new(Cell::new(hex_rgb(theme.accent)));
-        let kolam_on = Rc::new(Cell::new(theme.name == "kolam"));
+        let kolam_on = Rc::new(Cell::new(crate::is_kolam(theme.name)));
         let action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>> = Rc::new(RefCell::new(None));
 
         let provider = CssProvider::new();
-        let _ = provider.load_from_string(&build_css(theme));
+        crate::omarchy::style(&provider, &build_css(theme));
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -147,10 +147,10 @@ impl TopBar {
     }
 
     pub fn set_theme(&self, theme: &'static Theme) {
-        self.kolam_on.set(theme.name == "kolam");
+        self.kolam_on.set(crate::is_kolam(theme.name));
         self.accent.set(hex_rgb(theme.accent));
         self.label.set_text(&spaced_label(theme.name));
-        let _ = self.provider.load_from_string(&build_css(theme));
+        crate::omarchy::style(&self.provider, &build_css(theme));
         for b in &self.buttons {
             b.area.queue_draw();
         }
@@ -242,7 +242,8 @@ fn draw_button(
     let is_hover = hovered.get();
 
     if is_hover {
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+        let [r, g, b] = crate::omarchy::white();
+        cr.set_source_rgba(r, g, b, 0.10);
         let _ = cr.arc(cx, cy, BTN_R, 0.0, TAU);
         let _ = cr.fill();
     }
@@ -250,7 +251,7 @@ fn draw_button(
     let (col, alpha) = if is_hover {
         (accent.get(), 0.95)
     } else {
-        ([1.0, 1.0, 1.0], 0.62)
+        (crate::omarchy::white(), 0.62)
     };
     cr.set_source_rgba(col[0], col[1], col[2], alpha);
     cr.set_line_width(1.6);
@@ -453,7 +454,7 @@ mod tests {
         assert_eq!(tooltip_for("nope", false), "");
     }
 
-    // review-fix: kolam word clipped on narrow widget
+    // kolam word clipped on narrow widget
     #[test]
     fn kolam_word_skipped_when_narrow() {
         let surface = cairo::ImageSurface::create(cairo::Format::ARgb32, 60, 30).unwrap();

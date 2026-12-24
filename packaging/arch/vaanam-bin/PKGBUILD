@@ -1,0 +1,24 @@
+# Maintainer: Vaanam project <support@genwhy.ai>
+pkgname=vaanam-bin
+_name=${pkgname%-bin}
+pkgver=0.9.0
+pkgrel=1
+pkgdesc='Terminal with a living kolam behind the text; follows the theme on Omarchy (the binary of the release)'
+arch=('x86_64')
+url='https://github.com/krishavh/vaanam'
+license=('MIT')
+depends=('cairo' 'glib2' 'glibc' 'graphene' 'gtk4' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'pango' 'vte4')
+optdepends=('ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs')
+provides=("$_name=$pkgver")
+conflicts=("$_name")
+options=('!strip' '!debug')
+source=("$url/releases/download/v$pkgver/$_name-$pkgver-linux-$CARCH.tar.gz")
+sha256sums=('SKIP')
+
+package() {
+  cd "$_name-$pkgver-linux-$CARCH"
+  install -Dm755 vaanam "$pkgdir/usr/bin/vaanam"
+  install -Dm644 net.hd.Vaanam.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 vaanam.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+}

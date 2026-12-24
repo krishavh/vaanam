@@ -235,14 +235,14 @@
   addEventListener('scroll', function () { if (paused && wheel && sky.current === 'wheel') { wheel.jump(); wheel.frame(0); } }, { passive: true });
 
   /* ---- install ---- */
-  var tabs = [$('tab-linux'), $('tab-mac')];
+  var tabs = [$('tab-linux'), $('tab-mac'), $('tab-omarchy')];
   function pick(i, focus) {
     tabs.forEach(function (t, k) { var on = k === i; t.setAttribute('aria-selected', String(on)); t.tabIndex = on ? 0 : -1; $(t.getAttribute('aria-controls')).hidden = !on; });
     if (focus) tabs[i].focus();
   }
   tabs.forEach(function (t, i) {
     t.onclick = function () { pick(i); };
-    t.onkeydown = function (e) { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); pick(1 - i, true); } };
+    t.onkeydown = function (e) { if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { e.preventDefault(); pick((i + (e.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length, true); } };
   });
   if (/mac/i.test((navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '')) pick(1);
   document.querySelectorAll('.copy').forEach(function (b) {

@@ -570,7 +570,7 @@ mod tests {
         assert_eq!(c.key_uses(tamil), 1);
     }
 
-    // review-fix: failed save must not panic and must not create state
+    // failed save must not panic and must not create state
     #[test]
     fn failed_save_does_not_panic() {
         let mut p = std::env::temp_dir();

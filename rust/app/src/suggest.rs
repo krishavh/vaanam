@@ -1597,7 +1597,7 @@ mod tests {
         assert_eq!(format!("cat xy{}", r.suffix), r.text);
     }
 
-    // review-fix: exact host name also a prefix of another host
+    // exact host name also a prefix of another host
     #[test]
     fn host_exact_name_not_renamed() {
         let fx = setup();
@@ -1611,7 +1611,7 @@ mod tests {
         assert_eq!(format!("ssh nova{}", r.suffix), r.text);
     }
 
-    // review-fix: tab separator in subcommand line mis-slices rest
+    // tab separator in subcommand line mis-slices rest
     #[test]
     fn sub_rule_tab_separator() {
         let fx = setup();

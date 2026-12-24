@@ -32,7 +32,7 @@ check_libs() {
         echo "missing libraries: $lost" >&2
         echo "  Debian/Ubuntu: sudo apt install libgtk-4-1 libvte-2.91-gtk4-0 libgl1" >&2
         echo "  Fedora:        sudo dnf install gtk4 vte291-gtk4 mesa-libGL" >&2
-        echo "  Arch:          sudo pacman -S gtk4 vte4 mesa" >&2
+        echo "  Arch, Omarchy: sudo pacman -S --needed gtk4 vte4 mesa" >&2
         echo "  openSUSE:      sudo zypper install gtk4 vte4-gtk4 Mesa-libGL1" >&2
         return 1
     fi
@@ -81,16 +81,31 @@ Categories=System;TerminalEmulator;GTK;
 Keywords=terminal;shell;console;command;prompt;
 StartupWMClass=net.hd.Vaanam
 StartupNotify=true
+X-TerminalArgExec=-e
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=
 EOF
     chmod 644 "$DESKTOP"
 
     echo "installed: $LAUNCHER"
     echo "start it with: vaanam"
+    if [ -d "$HOME/.local/state/omarchy/current/theme" ] || [ -d "$HOME/.config/omarchy/current/theme" ]; then
+        echo "Omarchy: it follows your theme. To open it with Super+Return: vaanam --omarchy on"
+        case ":$PATH:" in
+            *":$BIN_DIR:"*) ;;
+            *) echo "(~/.local/bin is not in your PATH yet: $LAUNCHER --omarchy on)" ;;
+        esac
+    fi
 }
 
 do_uninstall() {
     local removed=0
     local f
+    # On Omarchy: gives Super+Return back to the terminal from before.
+    if [ -x "$LAUNCHER" ] && grep -qa "vaanam --omarchy" "$LAUNCHER"; then
+        "$LAUNCHER" --omarchy off >/dev/null 2>&1 || true
+    fi
     for f in "$LAUNCHER" "$ICON_DST" "$DESKTOP"; do
         if [ -e "$f" ] || [ -L "$f" ]; then
             rm -f -- "$f"

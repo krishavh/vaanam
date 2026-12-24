@@ -95,14 +95,28 @@ pub(crate) fn focus_calm_on(state: &Rc<RefCell<State>>) {
     }
 }
 
+/// Decide whether focus mode should restore the HUD when it ends.
+/// `was_hidden_by_focus` is true when focus hid the HUD.
+/// `hud_currently_shown` is the HUD's state right now.
+/// The user's last choice wins: if the HUD is already shown, do nothing.
+/// If focus hid it and it is still hidden, restore it.
+pub(crate) fn focus_should_restore_hud(was_hidden_by_focus: bool, hud_currently_shown: bool) -> bool {
+    was_hidden_by_focus && !hud_currently_shown
+}
+
 pub(crate) fn focus_calm_off(state: &Rc<RefCell<State>>) {
     state.borrow().focus_calm.set(false);
     let hidden = state.borrow().focus_hud_hidden.get();
-    if hidden {
+    let (hud, shown) = {
+        let s = state.borrow();
+        (s.hud.clone(), s.hud.is_shown())
+    };
+    if focus_should_restore_hud(hidden, shown) {
         state.borrow().focus_hud_hidden.set(false);
-        let hud = state.borrow().hud.clone();
         hud.set_shown(true);
         sync_findbar_margin(state);
+    } else if hidden {
+        state.borrow().focus_hud_hidden.set(false);
     }
 }
 
@@ -303,10 +317,37 @@ pub(crate) fn focus_jot_text(state: &Rc<RefCell<State>>, text: &str) {
     }
 }
 
+/// Decide whether the jot entry should be cleared when the prompt opens.
+/// If the entry is already visible, keep the text the user typed.
+pub(crate) fn focus_jot_should_clear(entry_visible: bool) -> bool {
+    !entry_visible
+}
+
+/// Decide whether the jot entry needs its ancestors shown.
+/// If the entry or its parent is hidden, we must show the bar.
+pub(crate) fn focus_jot_needs_show(entry_visible: bool, parent_visible: bool) -> bool {
+    !entry_visible || !parent_visible
+}
+
 pub(crate) fn focus_jot_prompt(state: &Rc<RefCell<State>>) {
     let entry = state.borrow().focus_jot_entry.clone();
-    entry.set_text("");
-    entry.set_visible(true);
+    let entry_visible = gtk4::prelude::WidgetExt::is_visible(&entry);
+    let parent_visible = gtk4::prelude::WidgetExt::parent(&entry)
+        .map(|p| gtk4::prelude::WidgetExt::is_visible(&p))
+        .unwrap_or(false);
+    if focus_jot_should_clear(entry_visible) {
+        entry.set_text("");
+    }
+    if focus_jot_needs_show(entry_visible, parent_visible) {
+        entry.set_visible(true);
+        let mut w = gtk4::prelude::WidgetExt::parent(&entry);
+        while let Some(p) = w {
+            if !gtk4::prelude::WidgetExt::is_visible(&p) {
+                p.set_visible(true);
+            }
+            w = gtk4::prelude::WidgetExt::parent(&p);
+        }
+    }
     entry.grab_focus();
 }
 
@@ -322,4 +363,31 @@ pub(crate) fn focus_note_input(state: &Rc<RefCell<State>>) {
         s.focus.borrow_mut().note_input();
     }
     focus_update_bar(state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jot_clears_only_when_hidden() {
+        assert!(focus_jot_should_clear(false));
+        assert!(!focus_jot_should_clear(true));
+    }
+
+    #[test]
+    fn jot_shows_when_entry_or_parent_hidden() {
+        assert!(focus_jot_needs_show(false, true));
+        assert!(focus_jot_needs_show(true, false));
+        assert!(focus_jot_needs_show(false, false));
+        assert!(!focus_jot_needs_show(true, true));
+    }
+
+    #[test]
+    fn hud_restored_only_if_focus_hid_it_and_still_hidden() {
+        assert!(focus_should_restore_hud(true, false));
+        assert!(!focus_should_restore_hud(true, true));
+        assert!(!focus_should_restore_hud(false, false));
+        assert!(!focus_should_restore_hud(false, true));
+    }
 }

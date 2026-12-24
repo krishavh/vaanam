@@ -604,7 +604,7 @@ mod tests {
         assert_eq!(strip("\x1b]0;title\x1b[0mhello"), "hello");
     }
 
-    // review-fix: OSC ended by CSI does not swallow following text
+    // OSC ended by CSI does not swallow following text
     #[test]
     fn test_strip_osc_terminated_by_csi() {
         assert_eq!(strip("\x1b]0;title\x1b[0mhello"), "hello");

@@ -1,0 +1,3 @@
+#!/bin/bash
+# Test stand-in for uwsm-app (needs a systemd user session): runs the command after `--`.
+while [ $# -gt 0 ] && [ "$1" != "--" ]; do shift; done; shift; exec "$@"

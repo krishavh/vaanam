@@ -422,7 +422,7 @@ mod tests {
         assert!(best < 500, "fastest took {} ms", best);
     }
 
-    // review-fix: length penalty must use the 512-character candidate cap
+    // length penalty must use the 512-character candidate cap
     #[test]
     fn test_length_penalty_uses_capped_candidate() {
         let long = "a".repeat(2000);

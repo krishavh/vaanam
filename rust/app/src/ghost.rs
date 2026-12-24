@@ -71,9 +71,22 @@ fn is_wide(c: char) -> bool {
     )
 }
 
-/// Split a cursor row into (before, after) at `col` characters. Pads with
-/// spaces when the row is shorter than `col`. Rejects tabs, newlines and
-/// wide characters.
+/// Width of one character in terminal cells: wide characters take two.
+fn cell_width(c: char) -> usize {
+    if is_wide(c) {
+        2
+    } else {
+        1
+    }
+}
+
+/// Width of a text in terminal cells.
+fn text_width(s: &str) -> usize {
+    s.chars().map(cell_width).sum()
+}
+
+/// Split a cursor row into (before, after) at `col` cells. Pads with spaces
+/// when the row is shorter than `col`. Rejects tabs and newlines.
 fn split_row(text: &str, col: usize) -> Option<(String, String)> {
     let mut t = text;
     if let Some(s) = t.strip_suffix('\n') {
@@ -85,25 +98,27 @@ fn split_row(text: &str, col: usize) -> Option<(String, String)> {
     if t.contains('\n') || t.contains('\t') || t.contains('\r') {
         return None;
     }
-    for ch in t.chars() {
-        if is_wide(ch) {
-            return None;
-        }
-    }
-    let chars: Vec<char> = t.chars().collect();
     let mut before = String::new();
     let mut after = String::new();
-    for (i, ch) in chars.iter().enumerate() {
-        if i < col {
-            before.push(*ch);
+    let mut width = 0usize;
+    let mut full = false;
+    for ch in t.chars() {
+        if full {
+            after.push(ch);
+            continue;
+        }
+        let w = cell_width(ch);
+        if width + w <= col {
+            before.push(ch);
+            width += w;
         } else {
-            after.push(*ch);
+            full = true;
+            after.push(ch);
         }
     }
-    if chars.len() < col {
-        for _ in chars.len()..col {
-            before.push(' ');
-        }
+    while width < col {
+        before.push(' ');
+        width += 1;
     }
     Some((before, after))
 }
@@ -117,7 +132,7 @@ fn prompt_ok(before: &str, after: &str) -> bool {
     if before.trim().is_empty() {
         return false;
     }
-    if before.chars().count() > 200 {
+    if text_width(before) > 200 {
         return false;
     }
     let stripped = before.trim_end();
@@ -161,10 +176,11 @@ fn cut_suffix(suffix: &str, room: usize) -> Option<String> {
     Some(out)
 }
 
-/// Cut a list of (text, class) parts to `room` characters in total, using an
-/// ellipsis on the last visible part when it does not fit.
+/// Cut a list of (text, class) parts to `room` terminal cells in total, using
+/// an ellipsis on the last visible part when it does not fit. A wide
+/// character is never split.
 fn cut_parts(parts: Vec<(String, &'static str)>, room: usize) -> Vec<(String, &'static str)> {
-    let total: usize = parts.iter().map(|(t, _)| t.chars().count()).sum();
+    let total: usize = parts.iter().map(|(t, _)| text_width(t)).sum();
     if total <= room {
         return parts;
     }
@@ -174,15 +190,24 @@ fn cut_parts(parts: Vec<(String, &'static str)>, room: usize) -> Vec<(String, &'
         if remaining == 0 {
             break;
         }
-        let chars: Vec<char> = text.chars().collect();
-        if chars.len() <= remaining {
+        let w = text_width(&text);
+        if w <= remaining {
             out.push((text, cls));
-            remaining -= chars.len();
+            remaining -= w;
         } else {
             if remaining == 1 {
                 out.push((ELLIPSIS.to_string(), cls));
             } else {
-                let mut s: String = chars[..remaining - 1].iter().collect();
+                let mut s = String::new();
+                let mut used = 0usize;
+                for ch in text.chars() {
+                    let cw = cell_width(ch);
+                    if used + cw > remaining - 1 {
+                        break;
+                    }
+                    s.push(ch);
+                    used += cw;
+                }
                 s.push(ELLIPSIS);
                 out.push((s, cls));
             }
@@ -190,6 +215,23 @@ fn cut_parts(parts: Vec<(String, &'static str)>, room: usize) -> Vec<(String, &'
         }
     }
     out
+}
+
+/// True when a key may act on the answer that the ghost holds. After Escape
+/// the answer is hidden and must not be used until the user types again.
+fn key_may_use_answer(dismissed: bool, visible: bool) -> bool {
+    !dismissed && visible
+}
+
+/// What an empty typed line shows: a flash message wins over an offer hint.
+fn empty_line_choice(flash_present: bool, offer_present: bool) -> &'static str {
+    if flash_present {
+        "flash"
+    } else if offer_present {
+        "offer"
+    } else {
+        "empty"
+    }
 }
 
 pub struct Ghost {
@@ -649,17 +691,28 @@ impl Ghost {
             *self.last_line.borrow_mut() = None;
             *self.fail.borrow_mut() = None;
             *self.calc.borrow_mut() = None;
-            *self.flash.borrow_mut() = None;
             self.dismissed.set(false);
+            let flash_present = self.flash.borrow().is_some();
             let offer = self.offer.borrow().clone();
-            if let Some(o) = offer {
-                if !remote && !self.dismissed.get() {
-                    *self.suffix.borrow_mut() = Some(o.command.clone());
-                    self.offer_shown.set(true);
-                    *self.why.borrow_mut() = "offer";
+            let offer_ok = offer.is_some() && !remote && !self.dismissed.get();
+            match empty_line_choice(flash_present, offer_ok) {
+                "flash" => {
+                    self.offer_shown.set(false);
+                    *self.suffix.borrow_mut() = None;
+                    *self.why.borrow_mut() = "flash";
                     self.show();
                     return;
                 }
+                "offer" => {
+                    if let Some(o) = offer {
+                        *self.suffix.borrow_mut() = Some(o.command.clone());
+                        self.offer_shown.set(true);
+                        *self.why.borrow_mut() = "offer";
+                        self.show();
+                        return;
+                    }
+                }
+                _ => {}
             }
             self.offer_shown.set(false);
             *self.suffix.borrow_mut() = None;
@@ -982,6 +1035,9 @@ impl Ghost {
     }
 
     pub fn ctrl_enter(self: &Rc<Self>) -> bool {
+        if !key_may_use_answer(self.dismissed.get(), self.label.is_visible()) {
+            return false;
+        }
         let cur_calc = self.calc.borrow().clone();
         if let Some(a) = cur_calc {
             self.label.display().clipboard().set_text(&a.value);
@@ -1013,6 +1069,9 @@ impl Ghost {
     }
 
     pub fn enter_intent(self: &Rc<Self>) -> bool {
+        if !key_may_use_answer(self.dismissed.get(), self.label.is_visible()) {
+            return false;
+        }
         let typed = self.typed.borrow().clone().unwrap_or_default();
         if typed.starts_with('=') {
             let cur_calc = self.calc.borrow().clone();
@@ -1251,7 +1310,10 @@ mod tests {
         assert_eq!(a, "def");
         assert!(split_row("a\tb", 1).is_none());
         assert!(split_row("a\nb", 1).is_none());
-        assert!(split_row("\u{65e5}x", 1).is_none());
+        assert_eq!(
+            split_row("\u{65e5}x", 2),
+            Some(("\u{65e5}".to_string(), "x".to_string()))
+        );
         let (b, a) = split_row("abc\n", 2).expect("split");
         assert_eq!(b, "ab");
         assert_eq!(a, "c");
@@ -1394,7 +1456,10 @@ mod tests {
             split_row("e\u{0301}x", 2),
             Some(("e\u{0301}".to_string(), "x".to_string()))
         );
-        assert_eq!(split_row("\u{1F642}x", 1), None);
+        assert_eq!(
+            split_row("\u{1F642}x", 2),
+            Some(("\u{1F642}".to_string(), "x".to_string()))
+        );
         assert_eq!(
             split_row("abc\n", 2),
             Some(("ab".to_string(), "c".to_string()))
@@ -1502,7 +1567,7 @@ mod tests {
         assert_eq!(cut_suffix("abc", 2).as_deref(), Some("a\u{2026}"));
     }
 
-    // review-fix: cut_suffix counts UTF-16 units but cuts by chars
+    // cut_suffix counts UTF-16 units but cuts by chars
     #[test]
     fn cut_suffix_room_is_chars() {
         let out = cut_suffix("\u{1F642}\u{1F642}", 2).expect("fits");
@@ -1566,7 +1631,7 @@ mod tests {
         );
         assert_eq!(
             cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 2),
-            vec![("\u{65E5}\u{2026}".to_string(), "g")]
+            vec![("\u{2026}".to_string(), "g")]
         );
         assert_eq!(
             cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 1),
@@ -1574,11 +1639,65 @@ mod tests {
         );
         assert_eq!(
             cut_parts(vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")], 3),
-            vec![("\u{65E5}\u{672C}\u{8A9E}".to_string(), "g")]
+            vec![("\u{65E5}\u{2026}".to_string(), "g")]
         );
         assert_eq!(
             cut_parts(vec![("".to_string(), "g"), ("abc".to_string(), "a")], 2),
             vec![("".to_string(), "g"), ("a\u{2026}".to_string(), "a")]
         );
+    }
+
+    #[test]
+    fn cell_width_counts_wide_as_two() {
+        assert_eq!(cell_width('a'), 1);
+        assert_eq!(cell_width('$'), 1);
+        assert_eq!(cell_width('\u{65e5}'), 2);
+        assert_eq!(cell_width('\u{1F642}'), 2);
+        assert_eq!(text_width("abc"), 3);
+        assert_eq!(text_width("\u{65e5}\u{672C}\u{8A9E}"), 6);
+        assert_eq!(text_width("a\u{65e5}b"), 4);
+    }
+
+    #[test]
+    fn split_row_wide_prompt() {
+        let row = "user@host:~/日本語$ ec";
+        let (b, a) = split_row(row, 22).expect("split");
+        assert_eq!(b, row);
+        assert_eq!(a, "");
+        let (b, a) = split_row(row, 20).expect("split");
+        assert_eq!(b, "user@host:~/日本語$ ");
+        assert_eq!(a, "ec");
+        let (b, a) = split_row("🙂x", 2).expect("split");
+        assert_eq!(b, "🙂");
+        assert_eq!(a, "x");
+    }
+
+    #[test]
+    fn cut_parts_counts_cells() {
+        let out = cut_parts(vec![("日本語.txt".to_string(), "g")], 6);
+        let shown: String = out.iter().map(|(t, _)| t.as_str()).collect();
+        assert!(text_width(&shown) <= 6);
+        assert!(shown.ends_with(ELLIPSIS));
+        let out = cut_parts(vec![("日本語".to_string(), "g")], 6);
+        assert_eq!(out, vec![("日本語".to_string(), "g")]);
+        let out = cut_parts(vec![("日本語".to_string(), "g")], 3);
+        assert_eq!(out, vec![("日…".to_string(), "g")]);
+        assert!(text_width("日…") <= 3);
+    }
+
+    #[test]
+    fn key_may_use_answer_after_escape() {
+        assert!(key_may_use_answer(false, true));
+        assert!(!key_may_use_answer(true, true));
+        assert!(!key_may_use_answer(false, false));
+        assert!(!key_may_use_answer(true, false));
+    }
+
+    #[test]
+    fn empty_line_choice_keeps_flash() {
+        assert_eq!(empty_line_choice(true, false), "flash");
+        assert_eq!(empty_line_choice(true, true), "flash");
+        assert_eq!(empty_line_choice(false, true), "offer");
+        assert_eq!(empty_line_choice(false, false), "empty");
     }
 }

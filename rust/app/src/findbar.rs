@@ -139,7 +139,7 @@ impl FindBar {
         root.append(&close);
 
         let css = gtk4::CssProvider::new();
-        let _ = css.load_from_string(CSS);
+        crate::omarchy::style(&css, CSS);
         CSS_LOADED.with(|flag| {
             let mut loaded = flag.borrow_mut();
             if !*loaded {

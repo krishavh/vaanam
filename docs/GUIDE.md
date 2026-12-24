@@ -12,6 +12,15 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.0
+
+- Omarchy: Vaanam follows the theme of the desktop, dark or light, and can be the default terminal.
+  See [Vaanam on Omarchy](OMARCHY.md).
+- `-e PROGRAM`, `--app-id`, `--title` and `--working-directory`, as other terminals have them.
+- No title bar and no round corners on Hyprland, sway, niri and river.
+- `Alt+arrow`, `Alt+digit` and `Ctrl+PageUp`/`PageDown` go to the program while Vaanam has only one pane or tab, and
+  `Ctrl+Space` while a program runs.
+
 ## New in 0.8.0
 
 - Kolam is the default sky, drawn new: a heart, a braid and a ring of petals that turn against each other. Lines go
@@ -199,6 +208,8 @@ cd rust/app && cargo build --release && cd ../..
 ./install.sh --rust     # installs vaanam-rs and takes over font and shell from your current terminal
 vaanam-rs
 ```
+
+On Omarchy: [Vaanam on Omarchy](OMARCHY.md).
 
 ### Rust window (macOS)
 
@@ -558,6 +569,12 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `badges` (Rust window) | `true` |
 | `peek` (Rust window) | `true` |
 | `paste_guard` (Rust window) | `true` |
+| `titlebar` (Rust window) | `"sky"`, or `"system"` for the bar of the desktop. On Hyprland, sway, niri and river there is none. |
+| `top_row` (Rust window) | `"always"`, or `"tabs"`: the row with tabs and buttons only with two tabs or more |
+
+On Omarchy some defaults are different, so that Vaanam looks like the other terminals there: `theme` `"omarchy"`,
+`font` the font of the system, `cursor_shape` `"block"`, `cursor_blink` `false`, `hud` `false`, `top_row` `"tabs"`,
+`meteor_shake` `false`, `confirm_close` `false`. See [Vaanam on Omarchy](OMARCHY.md).
 
 `~/.config/vaanam/local.json` is a second, read-only settings file in the same folder. It takes the
 same keys as `config.json` and is merged on top of it (dicts deep-merge, lists replace). The app

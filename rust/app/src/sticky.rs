@@ -582,7 +582,8 @@ impl Sticky {
         let all = (upper - lo).max(1.0);
         let y0 = ((top - lo) / all) * h as f64;
         let y1 = ((top + page - lo) / all) * h as f64;
-        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10 * alpha);
+        let [r, g, b] = crate::omarchy::white();
+        cr.set_source_rgba(r, g, b, 0.10 * alpha);
         cr.rectangle((w - MAP_BAR_W) as f64, y0, MAP_BAR_W as f64, (y1 - y0).max(1.0));
         fill(cr);
 
@@ -615,7 +616,7 @@ fn install_css(display: &gtk4::gdk::Display) {
         return;
     }
     let provider = gtk4::CssProvider::new();
-    provider.load_from_string(&format!(
+    crate::omarchy::style(&provider, &format!(
         ".vaanam-sticky-header {{ background-color: {}; border-bottom: 1px solid rgba(255,255,255,0.12); padding: 4px 8px; }}",
         HEADER_BG
     ));

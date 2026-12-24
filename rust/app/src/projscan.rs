@@ -538,7 +538,7 @@ fn git_info(texts: &[(&str, &str)]) -> Option<String> {
 mod tests {
     use super::*;
 
-    // review-fix: quoted TOML keys are never matched, name lost
+    // quoted TOML keys are never matched, name lost
     #[test]
     fn quoted_toml_key() {
         let p = scan(

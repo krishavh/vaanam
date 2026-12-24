@@ -181,8 +181,14 @@ uniform vec4  u_glass_par[6];
 uniform vec4  u_veil_rect;
 uniform vec2  u_veil;
 uniform vec4  u_fireball;
+uniform vec4  u_ground;
 out vec4 fragColor;
 "#;
+
+/// Names of the six colours of a desktop theme in kolam.frag.
+const POWDERS: [&str; 6] = [
+    "u_powder[0]", "u_powder[1]", "u_powder[2]", "u_powder[3]", "u_powder[4]", "u_powder[5]",
+];
 
 const FALLBACK_SCENE: &str = r#"void main() {
     vec2 uv = gl_FragCoord.xy / max(u_res, vec2(1.0));
@@ -318,6 +324,8 @@ pub struct Sky {
     corner: Cell<f32>,
     glass_rects: RefCell<Vec<(f32, f32, f32, f32, f32, f32, f32)>>,
     paused: Cell<bool>,
+    /// OpenGL runs on the processor (a virtual machine, a missing driver): a still picture, drawn rarely and small.
+    software: Cell<bool>,
     focused: Cell<bool>,
     susp_gtk: Cell<bool>,
     susp_mac: Cell<bool>,
@@ -453,6 +461,7 @@ impl Sky {
             corner: Cell::new(0.0),
             glass_rects: RefCell::new(Vec::new()),
             paused: Cell::new(false),
+            software: Cell::new(false),
             focused: Cell::new(true),
             susp_gtk: Cell::new(false),
             susp_mac: Cell::new(false),
@@ -935,7 +944,7 @@ impl Sky {
 
     pub fn play_intro(&self) {
         self.note_activity();
-        self.intro.set(0.0);
+        self.intro.set(if self.software.get() { 1.0 } else { 0.0 });
     }
 
     pub fn stats(&self) -> SkyStats {
@@ -1016,34 +1025,20 @@ impl Sky {
     }
 
     fn read_shader(&self, name: &str) -> Option<String> {
-        if let Some(dir) = &self.shader_dir {
-            let path = dir.join(format!("{}.frag", name));
-            if path.is_file() {
-                match std::fs::read_to_string(&path) {
-                    Ok(s) => return Some(s),
-                    Err(e) => {
-                        eprintln!("vaanam-rs: cannot read shader {}: {}", path.display(), e);
-                    }
-                }
-            }
-        }
-        match shaders::builtin(name) {
-            Some(s) => Some(s.to_string()),
-            None => {
-                eprintln!("vaanam-rs: no built-in shader for {}", name);
-                None
-            }
-        }
+        read_shader(self.shader_dir.as_deref(), name)
     }
 
     fn on_realize(self: &Rc<Self>, area: &GLArea) {
         area.make_current();
         if let Some(err) = area.error() {
-            eprintln!("vaanam-rs: GLArea error: {}", err);
+            eprintln!("vaanam-rs: no sky, OpenGL 3.3 or ES 3.0 is missing: {}", err);
+            area.set_error(None);
+            flat_ground(area);
             return;
         }
         if let Err(e) = self.init_gl() {
             eprintln!("vaanam-rs: GL init failed: {}", e);
+            flat_ground(area);
             return;
         }
         self.connect_suspended(area);
@@ -1172,6 +1167,12 @@ impl Sky {
         let vao = unsafe { gl.create_vertex_array().ok() };
         let es = self.area.context().map(|c| c.uses_es()).unwrap_or(false);
         let header = shader_header(es);
+        let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
+        if is_software(&renderer) {
+            self.software.set(true);
+            self.seed.set(0.0);
+            self.time.set(still_time());
+        }
         let post_prog = compile_post(&gl, header, self.shader_dir.as_deref());
         let st = GlState {
             gl,
@@ -1335,6 +1336,9 @@ impl Sky {
             self.calm_after.get(),
             self.still_after.get(),
         );
+        if self.software.get() {
+            return if base > 0.0 && secs_since < 1.5 { 2.0 } else { 0.0 };
+        }
         if fa >= 3.0 && fa < 7.0 {
             return base.max(self.calm_fps.get().max(1) as f64);
         }
@@ -1480,7 +1484,7 @@ impl Sky {
     // ------------------------------------------------------------------ state
 
     fn advance(&self, dt: f32) {
-        let dt_time = dt * (1.0 + 0.08 * self.energy_shown.get());
+        let dt_time = if self.software.get() { 0.0 } else { dt * (1.0 + 0.08 * self.energy_shown.get()) };
         self.time.set(self.time.get() + dt_time);
 
         let mut et = self.energy_target.get();
@@ -1740,15 +1744,17 @@ impl Sky {
             self.last_render_us.set(now_us);
         }
         self.last_time.set(Some(now));
-        let dt = dt.clamp(0.0, 0.1);
-        self.advance(dt);
+        // In software every movement is over at once: one drawing for each change.
+        self.advance(if self.software.get() { 10.0 } else { dt.clamp(0.0, 0.1) });
 
         let scale = area.scale_factor();
         let w = (area.width() * scale).max(1);
         let h = (area.height() * scale).max(1);
-        let (ow, oh) = offscreen_size(w, h, self.render_scale, self.sky_max_pixels);
+        let budget = if self.software.get() { self.sky_max_pixels.min(400_000) } else { self.sky_max_pixels };
+        let (ow, oh) = offscreen_size(w, h, self.render_scale, budget);
 
         let theme_opt = self.theme.try_borrow().ok().and_then(|t| *t);
+        let look = theme_opt.and_then(crate::omarchy::look);
         let (c1, c2, c3, bg, accent, dim, glass_dark, scene_name) = if let Some(t) = theme_opt {
             (
                 t.c1,
@@ -1783,7 +1789,10 @@ impl Sky {
         let cursor_shown = self.cursor_shown.get();
         let cursor_vis = self.cursor_vis.get();
         let par = self.par.get();
-        let accent_shown = self.accent_shown.get().unwrap_or(accent);
+        let mut accent_shown = self.accent_shown.get().unwrap_or(accent);
+        if let Some(l) = look {
+            accent_shown = crate::omarchy::layer(accent_shown, l.ground, l.paper);
+        }
         let day = if let Some(d) = self.daytime_override.get() {
             d
         } else if let Some(d) = self.sky_time {
@@ -1955,6 +1964,12 @@ impl Sky {
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c2", c2[0], c2[1], c2[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_c3", c3[0], c3[1], c3[2]);
                     set_uniform_3f(&st.gl, &mut st.locs, prog, "u_bg", bg[0], bg[1], bg[2]);
+                    if let Some(l) = look {
+                        for (i, c) in l.powder.iter().enumerate() {
+                            set_uniform_3f(&st.gl, &mut st.locs, prog, POWDERS[i], c[0], c[1], c[2]);
+                        }
+                        set_uniform_3f(&st.gl, &mut st.locs, prog, "u_ink", l.ink[0], l.ink[1], l.ink[2]);
+                    }
                     set_uniform_2f(
                         &st.gl,
                         &mut st.locs,
@@ -2024,6 +2039,8 @@ impl Sky {
                     set_uniform_1f(&st.gl, &mut st.locs, post, "u_opacity", opacity);
                     set_uniform_1f(&st.gl, &mut st.locs, post, "u_corner", corner);
                     set_uniform_1f(&st.gl, &mut st.locs, post, "u_energy", energy);
+                    let (g, kind) = look.map_or(([0.0; 3], 0.0), |l| (l.ground, if l.paper { 2.0 } else { 1.0 }));
+                    set_uniform_4f(&st.gl, &mut st.locs, post, "u_ground", g[0], g[1], g[2], kind);
                     set_uniform_3f(
                         &st.gl,
                         &mut st.locs,
@@ -2167,6 +2184,7 @@ fn scene_names() -> Vec<String> {
             out.push(shader.to_string());
         }
     }
+    out.push("kolam@theme".to_string());
     out
 }
 
@@ -2365,6 +2383,27 @@ fn frame_step(
     }
 }
 
+/// Without OpenGL the ground is one colour: that of the theme (`vaanam-flat` in the style of the window).
+fn flat_ground(area: &GLArea) {
+    if let Some(parent) = area.parent() {
+        parent.add_css_class("vaanam-flat");
+    }
+}
+
+fn is_software(renderer: &str) -> bool {
+    let r = renderer.to_ascii_lowercase();
+    ["llvmpipe", "softpipe", "swrast", "swiftshader"].iter().any(|s| r.contains(s))
+}
+
+/// A moment at which all three parts of the kolam are complete (clocks and lengths as in kolam.frag, seed 0).
+fn still_time() -> f32 {
+    let done = |t: f32, length: f32| (7.0..length - 5.0).contains(&t.rem_euclid(length));
+    (0..2000)
+        .map(|t| t as f32)
+        .find(|t| done(*t, 17.0) && done(t * 1.03 + 37.0, 29.0) && done(t * 0.97 + 61.0, 37.0))
+        .unwrap_or(10.0)
+}
+
 fn offscreen_size(w_px: i32, h_px: i32, render_scale: f32, max_pixels: u32) -> (i32, i32) {
     let mut ow = ((w_px as f32 * render_scale) as i32).max(16);
     let mut oh = ((h_px as f32 * render_scale) as i32).max(16);
@@ -2399,7 +2438,11 @@ fn shader_header(es: bool) -> &'static str {
     }
 }
 
+/// The text of a shader. `NAME@theme` is the same scene in the colours of a desktop theme.
 fn read_shader(shader_dir: Option<&Path>, name: &str) -> Option<String> {
+    if let Some(scene) = name.strip_suffix("@theme") {
+        return read_shader(shader_dir, scene).map(|s| format!("#define VAANAM_THEME\n{s}"));
+    }
     if let Some(dir) = shader_dir {
         let path = dir.join(format!("{}.frag", name));
         if path.is_file() {
@@ -3086,6 +3129,15 @@ mod tests {
         assert!(joined[0] < prev[0]);
         let fresh = trail_join_from(old_from, old_to, -1.0, 0.0, prev);
         assert_eq!(fresh, prev);
+    }
+
+    #[test]
+    fn software_renderers_and_a_complete_picture() {
+        assert!(is_software("llvmpipe (LLVM 23.1.7, 256 bits)"));
+        assert!(is_software("ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device), SwiftShader driver)"));
+        assert!(!is_software("Mesa Intel(R) Iris(R) Xe Graphics (TGL GT2)"));
+        let t = still_time();
+        assert!(t.rem_euclid(17.0) >= 7.0 && t.rem_euclid(17.0) < 12.0);
     }
 
     #[test]

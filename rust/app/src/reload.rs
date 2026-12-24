@@ -68,6 +68,7 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
     if old.expected_time != new.expected_time { out.push("expected_time"); }
     if old.kolam_turn != new.kolam_turn { out.push("kolam_turn"); }
+    if old.top_row != new.top_row { out.push("top_row"); }
     out
 }
 
@@ -135,6 +136,9 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         hud.set_shown(new_rc.hud);
         sync_findbar_margin(state);
         sync_frame_room(state);
+    }
+    if changed.contains(&"top_row") {
+        update_tab_strip(&mut state.borrow_mut());
     }
     if changed.contains(&"confirm_close") {
         state.borrow_mut().confirm_close = new_rc.confirm_close;

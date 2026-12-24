@@ -52,6 +52,7 @@ static PROMPT_CHOICES: &[(&str, &str)] = &[
     ("vaanam", "Vaanam"),
 ];
 
+static TOP_ROW_CHOICES: &[(&str, &str)] = &[("always", "Always"), ("tabs", "With 2 tabs or more")];
 static TITLEBAR_CHOICES: &[(&str, &str)] = &[
     ("sky", "Sky"),
     ("system", "System"),
@@ -493,6 +494,15 @@ static ITEMS: &[Item] = &[
         kind: Kind::Choice(TITLEBAR_CHOICES),
         restart: true,
     },
+    Item {
+        key: "top_row",
+        page: Page::Window,
+        group: "Window",
+        label: "Row at the top",
+        help: "Tabs and buttons: always, or only while there is more than one tab.",
+        kind: Kind::Choice(TOP_ROW_CHOICES),
+        restart: false,
+    },
     // Privacy
     Item {
         key: "shell_integration",
@@ -669,6 +679,7 @@ fn default_root() -> &'static Value {
         m.insert("recap".to_string(), serde_json::json!(c.recap));
         m.insert("sky_stars".to_string(), serde_json::json!(c.sky_stars));
         m.insert("titlebar".to_string(), serde_json::json!(c.titlebar));
+        m.insert("top_row".to_string(), serde_json::json!(c.top_row));
         m.insert("meteor_every".to_string(), serde_json::json!(c.meteor_every));
         m.insert("meteor_shake".to_string(), serde_json::json!(c.meteor_shake));
         m.insert("sticky".to_string(), serde_json::json!(c.sticky));

@@ -42,7 +42,7 @@ fn load_recap_css() {
             return;
         }
         let css = gtk4::CssProvider::new();
-        let _ = css.load_from_string(RECAP_CSS);
+        crate::omarchy::style(&css, RECAP_CSS);
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -750,7 +750,7 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
         }
     }
 
-    for name in crate::themes::ORDER.iter() {
+    for name in crate::themes::choices() {
         entries.push(crate::omni::Entry {
             what: crate::omni::What::Sky,
             id: name.to_string(),

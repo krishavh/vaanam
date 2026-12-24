@@ -26,7 +26,7 @@ fn ensure_divider_css() {
         }
         d.set(true);
         let provider = gtk4::CssProvider::new();
-        provider.load_from_string(
+        crate::omarchy::style(&provider,
             "paned.vpane > separator { min-width: 1px; min-height: 1px; background-color: transparent; background-image: image(alpha(currentColor, 0.14)); background-repeat: no-repeat; background-position: center; } paned.vpane.horizontal > separator { background-size: 1px 100%; } paned.vpane.vertical > separator { background-size: 100% 1px; }",
         );
         if let Some(display) = gtk4::gdk::Display::default() {

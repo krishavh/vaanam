@@ -918,7 +918,7 @@ mod tests {
         assert_eq!(got, format!("{}\n{} ls\nout\n{}", p, p, p));
     }
 
-    // review-fix: adjacent restore banners leave a duplicate prompt line
+    // adjacent restore banners leave a duplicate prompt line
     #[test]
     fn strip_restored_adjacent_banners() {
         let banner = banner_line(&restore_banner(1_000_000, 1_000_000));

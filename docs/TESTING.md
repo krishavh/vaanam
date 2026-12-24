@@ -128,6 +128,11 @@ Pictures come from the `shot:PATH` script step. `VAANAM_TEST_FLOW=1` lets a scri
 flow features (stars, alerts), `VAANAM_TEST_STARS=1` fills the star map, and `VAANAM_TEST_OS=macos`
 makes the window act as on a Mac.
 
+## Omarchy
+
+`tools/omarchy/run.sh` starts Arch Linux with Hyprland and the config of Omarchy in a container, presses real keys and
+goes through all themes. `--package` builds the Arch package first. It needs docker and a GPU, and opens nothing on your screen.
+
 ## Do not
 
 - Do not play sound in tests.

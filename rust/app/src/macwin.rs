@@ -177,7 +177,7 @@ mod tests {
         }
     }
 
-    // review-fix: surface_visible never called in tests; off-env short-circuits
+    // surface_visible never called in tests; off-env short-circuits
     #[test]
     fn off_env_short_circuits_before_lookup() {
         // vis_mode must report off-env for the off switch, so surface_visible

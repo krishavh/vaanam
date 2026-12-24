@@ -20,6 +20,9 @@ mod macwin;
 mod meteorglue;
 mod meteors;
 mod nl;
+mod omarchy;
+mod omarchyglue;
+mod omarchysetup;
 mod panes;
 mod routermap;
 mod routermodel;
@@ -144,9 +147,14 @@ struct Opts {
     decide_run: Option<String>,
     fix: Option<String>,
     fix_exit: i32,
+    /// A program to run instead of the shell: `-e PROGRAM ARGS...`.
+    command: Vec<String>,
+    app_id: Option<String>,
+    title: Option<String>,
+    omarchy: Option<String>,
 }
 
-fn parse_args() -> Opts {
+fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
     let mut o = Opts {
         theme: None,
         exec: None,
@@ -168,9 +176,38 @@ fn parse_args() -> Opts {
         decide_run: None,
         fix: None,
         fix_exit: 1,
+        command: Vec::new(),
+        app_id: None,
+        title: None,
+        omarchy: None,
     };
-    let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
+        // The options that launch scripts give to a terminal, in the spelling of foot, kitty, Alacritty and Ghostty.
+        let (name, joined) = split_option(&a);
+        let mut value = || joined.map(str::to_string).or_else(|| it.next());
+        match name {
+            "--app-id" | "--class" => {
+                o.app_id = value();
+                continue;
+            }
+            "--title" | "-T" => {
+                o.title = value();
+                continue;
+            }
+            "--working-directory" | "-D" => {
+                o.cwd = value();
+                continue;
+            }
+            "-e" | "--" => {
+                o.command = it.collect();
+                break;
+            }
+            "--omarchy" => {
+                o.omarchy = Some(it.next().unwrap_or_default());
+                continue;
+            }
+            _ => {}
+        }
         match a.as_str() {
             "--theme" => {
                 if let Some(v) = it.next() {
@@ -250,10 +287,28 @@ fn parse_args() -> Opts {
                 }
             }
             "-h" | "--help" => o.help = true,
+            other if !other.starts_with('-') => {
+                o.command = std::iter::once(a).chain(it).collect();
+                break;
+            }
             other => eprintln!("vaanam-rs: unknown option: {}", other),
         }
     }
     o
+}
+
+/// `--name=value` as its two parts; anything else is a name alone.
+fn split_option(arg: &str) -> (&str, Option<&str>) {
+    match arg.split_once('=') {
+        Some((name, value)) if name.starts_with("--") => (name, Some(value)),
+        _ => (arg, None),
+    }
+}
+
+/// One line for `sh -c` that runs exactly these words, whatever is in them.
+fn exec_line(command: &[String]) -> String {
+    let words = command.iter().map(|w| format!(" '{}'", w.replace('\'', "'\\''")));
+    "exec".to_string() + &words.collect::<String>()
 }
 
 fn usage() {
@@ -261,6 +316,8 @@ fn usage() {
     println!("          [--shot PATH] [--shot-at S] [--self-test] [--script STEPS]");
     println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
     println!("          [--decide JSON|-] [--decide-run LINE] [--fix LINE [--exit N]]");
+    println!("          [--app-id ID] [--title TEXT] [--working-directory DIR] [-e PROGRAM ARGS...]");
+    println!("          [--omarchy on|off|status]");
     println!("          [--version] [--help]");
     println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
     println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text? lines?");
@@ -375,11 +432,31 @@ struct State {
     extras: Rc<extras::Extras>,
 }
 
+/// Dark or light entries, menus and scroll bars. The GTK of Arch warns about the old name of this setting; the
+/// new name makes Ubuntu's theme look for a file that it does not have. So the new one is for Omarchy only.
+fn widgets_dark(dark: bool) {
+    let Some(gs) = gtk4::Settings::default() else {
+        return;
+    };
+    const SCHEME: &str = "gtk-interface-color-scheme";
+    let nick = if dark { "dark" } else { "light" };
+    let value = gs
+        .find_property(SCHEME)
+        .filter(|_| omarchy::here())
+        .and_then(|p| glib::EnumClass::with_type(p.value_type()))
+        .and_then(|c| c.to_value_by_nick(nick));
+    match value {
+        Some(v) => gs.set_property_from_value(SCHEME, &v),
+        None => gs.set_gtk_application_prefer_dark_theme(dark),
+    }
+}
+
 fn apply_css(provider: &CssProvider, theme: &Theme) {
-    let _accent = theme.accent;
+    let [r, g, b] = theme.bg.map(|v| (v * 255.0).round() as u8);
     let css = format!(
         r#"
 window {{ background-color: transparent; }}
+.vaanam-flat {{ background-color: rgb({r},{g},{b}); }}
 .term-page {{ background: transparent; }}
 vte-terminal {{
     background-color: transparent;
@@ -430,7 +507,7 @@ paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: al
 .vaanam-eta {{ font-size: 11px; color: rgba(255,255,255,0.45); }}
 "#
     );
-    provider.load_from_string(&css);
+    crate::omarchy::style(&provider, &css);
 }
 
 fn active_tab(state: &State) -> Option<&Tab> {
@@ -523,7 +600,8 @@ fn find_tab_index(state: &State, id: usize) -> Option<usize> {
 }
 
 fn update_tab_strip(state: &mut State) {
-    state.strip.set_visible(!state.zen.get());
+    let wanted = state.cfg.top_row != "tabs" || state.tabs.len() > 1;
+    state.strip.set_visible(wanted && !state.zen.get());
 }
 
 fn set_active_tab(state: &mut State, id: usize) {
@@ -791,6 +869,11 @@ fn add_tab(
     add_tab_restored(state, cwd, exec, None, None)
 }
 
+/// Room around the text, inside the 10 px that the window has. On Omarchy 14 px in all, as its terminals have.
+fn page_margin() -> i32 {
+    if omarchy::here() { 4 } else { 10 }
+}
+
 fn add_tab_restored(
     state: &Rc<RefCell<State>>,
     cwd: Option<&str>,
@@ -810,10 +893,11 @@ fn add_tab_restored(
 
     let page = panes.widget();
     page.add_css_class("term-page");
-    page.set_margin_top(10);
-    page.set_margin_bottom(10);
-    page.set_margin_start(10);
-    page.set_margin_end(10);
+    let margin = page_margin();
+    page.set_margin_top(margin);
+    page.set_margin_bottom(margin);
+    page.set_margin_start(margin);
+    page.set_margin_end(margin);
     page.set_hexpand(true);
     page.set_vexpand(true);
 
@@ -883,12 +967,15 @@ fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
             st.extras.clone(),
         )
     };
+    omarchy::show(next);
+    widgets_dark(!omarchy::look(next).is_some_and(|l| l.paper));
     hud.set_theme(next);
     topbar.set_theme(next);
     sshpick.set_accent(next.accent);
     frame.set_accent(next.accent);
     if let Some(s) = &sky {
-        s.set_theme(next, true);
+        // The desktop changes at once, so a followed theme does too: the wheel goes on in the new colours.
+        s.set_theme(next, next.name != omarchy::SKY);
     }
     for term in terms {
         term.apply_theme(next);
@@ -1096,14 +1183,21 @@ thread_local! {
 /// When the current sky is kolam, go back to the remembered sky if it is
 /// not kolam itself, else to ursid. Any other sky switches to kolam.
 fn sky_after_kolam(now: &str, before: Option<String>) -> String {
-    if now == "kolam" {
+    if is_kolam(now) {
         match before {
-            Some(b) if b != "kolam" => b,
+            Some(b) if !is_kolam(&b) => b,
             _ => "ursid".to_string(),
         }
+    } else if omarchy::live().is_some() {
+        omarchy::SKY.to_string()
     } else {
         "kolam".to_string()
     }
+}
+
+/// The kolam in its own colours or in those of the desktop theme.
+pub(crate) fn is_kolam(sky: &str) -> bool {
+    sky == "kolam" || sky == omarchy::SKY
 }
 
 /// Kolam mode on, or back to the sky that was there before.
@@ -1111,17 +1205,52 @@ fn action_kolam(state: &Rc<RefCell<State>>) {
     let now = state.borrow().theme.name;
     let before = BEFORE_KOLAM.with(|b| b.borrow_mut().take());
     let next = sky_after_kolam(now, before);
-    if now != "kolam" {
+    if !is_kolam(now) {
         BEFORE_KOLAM.with(|b| *b.borrow_mut() = Some(now.to_string()));
     }
     set_theme_by_name(state, &next);
-    let text = if next == "kolam" { "KOLAM" } else { "KOLAM OFF" };
+    let text = if is_kolam(&next) { "KOLAM" } else { "KOLAM OFF" };
     toast(state, text, 1600);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn args(line: &[&str]) -> Opts {
+        parse_args(line.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn options_as_launch_scripts_give_them() {
+        // omarchy-launch-terminal and xdg-terminal-exec, with the X-TerminalArg* keys of the desktop entry.
+        let o = args(&["--working-directory=/tmp/a b", "--app-id=org.omarchy.btop", "--title=B=1", "-e", "sh", "-c", "x --theme y"]);
+        assert_eq!(o.cwd.as_deref(), Some("/tmp/a b"));
+        assert_eq!(o.app_id.as_deref(), Some("org.omarchy.btop"));
+        assert_eq!(o.title.as_deref(), Some("B=1"));
+        assert_eq!(o.command, ["sh", "-c", "x --theme y"], "everything after -e belongs to the program");
+        assert_eq!(o.theme, None);
+        let o = args(&["--class", "a.b", "--theme", "sky", "htop", "--tree"]);
+        assert_eq!((o.app_id.as_deref(), o.theme.as_deref()), (Some("a.b"), Some("sky")));
+        assert_eq!(o.command, ["htop", "--tree"]);
+        assert!(args(&["-e"]).command.is_empty());
+        assert_eq!(args(&["--omarchy"]).omarchy.as_deref(), Some(""));
+        assert_eq!(args(&["--omarchy", "on"]).omarchy.as_deref(), Some("on"));
+    }
+
+    #[test]
+    fn words_of_a_program_reach_it_unchanged() {
+        let words = ["printf", "%s|", "two words", "it's", "$HOME", "a\\nb", ""].map(String::from);
+        let out = std::process::Command::new("/bin/sh").args(["-c", &exec_line(&words)]).output().expect("sh");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "two words|it's|$HOME|a\\nb||");
+    }
+
+    /// Every key of the table leads to an action that `run_action` knows, or it does nothing. Voice was missing.
+    #[test]
+    fn the_key_of_voice_works() {
+        assert!(is_supported("voice"));
+        assert!(!is_supported("no-such-action"));
+    }
 
     #[test]
     fn sky_after_kolam_cases() {
@@ -1300,6 +1429,7 @@ fn is_supported(id: &str) -> bool {
             | "complete"
             | "postcard"
             | "rename-tab"
+            | "voice"
             | "lens"
             | "save-snippet"
     )
@@ -1748,7 +1878,7 @@ fn sync_focus_margin(state: &Rc<RefCell<State>>) {
         (inset, widgets)
     };
     for w in widgets {
-        w.set_margin_top(10 + inset);
+        w.set_margin_top(page_margin() + inset);
     }
 }
 
@@ -2279,7 +2409,14 @@ fn main() -> glib::ExitCode {
     if let Some((old, new)) = os::clamp_nofile() {
         eprintln!("vaanam-rs: open-file limit {} -> {}", old, new);
     }
-    let opts = parse_args();
+    let mut opts = parse_args(std::env::args().skip(1));
+    if !opts.command.is_empty() {
+        opts.exec = Some(exec_line(&opts.command));
+        opts.no_hud = true;
+        if opts.cwd.is_none() {
+            opts.cwd = std::env::current_dir().ok().and_then(|d| d.to_str().map(str::to_string));
+        }
+    }
 
     if opts.help {
         usage();
@@ -2394,6 +2531,10 @@ fn main() -> glib::ExitCode {
         return glib::ExitCode::SUCCESS;
     }
 
+    if let Some(what) = &opts.omarchy {
+        std::process::exit(omarchysetup::run(what));
+    }
+
     let mut cfg = config::load();
     if let Some(t) = &opts.theme {
         if !t.is_empty() {
@@ -2408,8 +2549,14 @@ fn main() -> glib::ExitCode {
     let cfg = Rc::new(cfg);
     let theme = themes::get(&cfg.theme);
 
+    // The name that window rules see. A name that GApplication does not take still reaches the window.
+    let app_id = opts.app_id.clone().filter(|s| !s.is_empty());
+    let valid = app_id.as_deref().filter(|s| gio::Application::id_is_valid(s));
+    if let Some(name) = &app_id {
+        glib::set_prgname(Some(name.as_str()));
+    }
     let app = Application::builder()
-        .application_id(APP_ID)
+        .application_id(valid.unwrap_or(APP_ID))
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
@@ -2423,7 +2570,7 @@ fn main() -> glib::ExitCode {
         let _ = vteprops::install();
         let win = ApplicationWindow::builder()
             .application(app)
-            .title(APP_TITLE)
+            .title(opts_for_activate.title.as_deref().unwrap_or(APP_TITLE))
             .default_width(cfg_for_activate.width)
             .default_height(cfg_for_activate.height)
             .build();
@@ -2431,7 +2578,13 @@ fn main() -> glib::ExitCode {
         let overlay = Overlay::new();
         win.set_child(Some(&overlay));
 
-        let frame = frame::Frame::new(&win, &overlay, cfg_for_activate.titlebar == "system");
+        // A window manager that tiles draws the borders itself: no title bar, buttons or corners of our own.
+        let tiled = cfg_for_activate.titlebar != "system"
+            && omarchy::tiled_desktop(&std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default());
+        if tiled {
+            win.set_decorated(false);
+        }
+        let frame = frame::Frame::new(&win, &overlay, tiled || cfg_for_activate.titlebar == "system");
 
         let sky = if opts_for_activate.no_sky {
             None
@@ -2455,6 +2608,7 @@ fn main() -> glib::ExitCode {
             let bg = GtkBox::new(Orientation::Vertical, 0);
             bg.set_hexpand(true);
             bg.set_vexpand(true);
+            bg.add_css_class("vaanam-flat");
             overlay.set_child(Some(&bg));
         }
 
@@ -2501,10 +2655,8 @@ fn main() -> glib::ExitCode {
         main_row.append(&hud.widget());
         overlay.add_overlay(&main_row);
 
-        // The window is dark on every desktop, also on a light one.
-        if let Some(gs) = gtk4::Settings::default() {
-            gs.set_gtk_application_prefer_dark_theme(true);
-        }
+        // The window is dark on every desktop, also on a light one; only a followed light theme is light.
+        widgets_dark(!omarchy::look(theme).is_some_and(|l| l.paper));
         let css = CssProvider::new();
         apply_css(&css, theme);
         if let Some(display) = gdk::Display::default() {
@@ -3439,6 +3591,14 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                if omarchyglue::key(&st, keyval, ctrl, shift, alt, cmd) {
+                    return glib::Propagation::Stop;
+                }
+                if omarchyglue::for_the_program(&st, keyval, ctrl, shift, alt, cmd) {
+                    note_typed_active(&st);
+                    return glib::Propagation::Proceed;
+                }
+
                 // Alt+Arrow pane navigation.
                 if crate::os::pane_nav_mods(mac, text_keys, ctrl, shift, alt, cmd) {
                     let dir = match keyval {
@@ -3615,6 +3775,7 @@ fn main() -> glib::ExitCode {
         // Refresh tab titles.
         {
             let st = state.clone();
+            let name_window = tiled && opts_for_activate.title.is_none();
             glib::timeout_add_local(Duration::from_millis(500), move || {
                 let (sv, updates) = {
                     let mut s = st.borrow_mut();
@@ -3631,6 +3792,9 @@ fn main() -> glib::ExitCode {
                 };
                 for (id, title) in updates {
                     sv.set_title(id, &title);
+                }
+                if name_window {
+                    omarchyglue::name_window(&st);
                 }
                 let moon = {
                     let line = flow::debug_line(&st);
@@ -3797,7 +3961,11 @@ fn main() -> glib::ExitCode {
             });
         }
 
-        win.set_size_request(480, 300);
+        if tiled {
+            win.set_size_request(120, 60);
+        } else {
+            win.set_size_request(480, 300);
+        }
         win.present();
 
         {
@@ -3860,6 +4028,7 @@ fn main() -> glib::ExitCode {
         }
 
         meteorglue::start(&state);
+        omarchyglue::start(&state);
 
         // First-run hint.
         {

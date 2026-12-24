@@ -309,6 +309,10 @@ Categories=System;TerminalEmulator;GTK;
 Keywords=terminal;shell;console;command;prompt;
 StartupWMClass=net.hd.Vaanam
 StartupNotify=true
+X-TerminalArgExec=-e
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=
 EOF
     chmod 644 "$RUST_DESKTOP"
 
@@ -449,6 +453,10 @@ do_uninstall() {
     fi
     local removed=0
     local f
+    # On Omarchy: gives Super+Return back to the terminal from before.
+    if [ -x "$RUST_BIN_DST" ] && grep -qa "vaanam --omarchy" "$RUST_BIN_DST"; then
+        "$RUST_BIN_DST" --omarchy off >/dev/null 2>&1 || true
+    fi
     for f in "$LAUNCHER" "$RUST_LAUNCHER" "$RUST_LAUNCHER_ALT" "$RUST_DESKTOP" "$PY_LAUNCHER" "$PY_DESKTOP" "$ICON_DST"; do
         if [ -e "$f" ] || [ -L "$f" ]; then
             rm -f -- "$f"

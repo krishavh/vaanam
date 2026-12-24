@@ -586,7 +586,7 @@ mod tests {
         }
     }
 
-    // review-fix: stale OSC start offset across feed calls
+    // stale OSC start offset across feed calls
     #[test]
     fn test_offset_relative_to_finishing_call() {
         let mut s = Scanner::new();

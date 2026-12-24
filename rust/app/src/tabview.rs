@@ -60,7 +60,7 @@ fn install_css(display: &gdk::Display) {
                 h = TAB_HEIGHT,
                 cs = CLOSE_SIZE,
             );
-            p.load_from_string(&css);
+            crate::omarchy::style(&p, &css);
             *slot = Some(p);
         }
     });

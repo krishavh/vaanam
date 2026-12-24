@@ -340,7 +340,7 @@ pub(crate) fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {
         let _ = std::fs::write(&marker, b"");
         let st2 = st.clone();
         glib::timeout_add_local_once(Duration::from_millis(4500), move || {
-            let text2 = first_run_hint_text();
+            let text2 = omarchysetup::hint().unwrap_or_else(first_run_hint_text);
             toast(&st2, &text2, 2500);
         });
     });

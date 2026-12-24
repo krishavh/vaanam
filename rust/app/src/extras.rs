@@ -307,9 +307,9 @@ pub fn toggle_settings(state: &Rc<RefCell<State>>) {
             return;
         }
     };
-    let skies: Vec<(String, String)> = crate::themes::ORDER
-        .iter()
-        .map(|name| ((*name).to_string(), sky_label(name)))
+    let skies: Vec<(String, String)> = crate::themes::choices()
+        .into_iter()
+        .map(|name| (name.to_string(), sky_label(name)))
         .collect();
     let window = state.borrow().window.clone();
     let fonts = monospace_families(&window);

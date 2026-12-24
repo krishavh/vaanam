@@ -146,7 +146,8 @@ impl FocusBar {
                 let y = h as f64 / 2.0;
                 cr.set_line_cap(cairo::LineCap::Round);
                 cr.set_line_width(2.0);
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.08);
+                let [r, g, b] = crate::omarchy::white();
+                cr.set_source_rgba(r, g, b, 0.08);
                 cr.move_to(1.0, y);
                 cr.line_to(wf - 1.0, y);
                 let _ = cr.stroke();
@@ -207,7 +208,8 @@ impl FocusBar {
                 let y = h as f64 / 2.0;
                 cr.set_line_cap(cairo::LineCap::Round);
                 cr.set_line_width(3.0);
-                cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+                let [r, g, b] = crate::omarchy::white();
+                cr.set_source_rgba(r, g, b, 0.10);
                 cr.move_to(1.5, y);
                 cr.line_to(wf - 1.5, y);
                 let _ = cr.stroke();
@@ -276,7 +278,7 @@ impl FocusBar {
         // -- css -------------------------------------------------------
         let provider = CssProvider::new();
         let css = build_css(theme);
-        let _ = provider.load_from_string(&css);
+        crate::omarchy::style(&provider, &css);
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,

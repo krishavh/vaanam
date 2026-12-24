@@ -201,7 +201,8 @@ main,.top,footer{transition:opacity .8s}
 .rows dd{color:var(--soft);max-width:70ch}
 
 .setup{margin-top:34px;padding:clamp(18px,3vw,34px)}
-.tabs{display:flex;gap:6px;margin-bottom:20px}
+.note code{white-space:nowrap}
+.tabs{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:20px}
 .tabs button{min-height:44px;padding:0 20px;border-radius:12px;border:1px solid transparent;background:none;color:var(--soft)}
 .tabs button[aria-selected=true]{background:rgb(255 255 255/.09);border-color:var(--line);color:var(--ink)}
 .code{position:relative}
@@ -250,6 +251,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
  #skies{align-items:flex-end;padding-bottom:12vh}
  pre{padding-top:62px;padding-right:22px}
 }
+@media (max-width:350px){.links a:last-child{display:none}}
 @media (max-height:520px){
  .gl #places .head p,.place .ta{display:none}
  .place h3{font-size:3rem}
@@ -301,7 +303,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
   <nav class="wrap" aria-label="Main">
     <a class="brand" href="#main"><svg viewBox="-2.6 -2.6 5.2 5.2" aria-hidden="true"><path id="mark"/></svg>Vaanam</a>
     <div class="links">
-      <a href="#draw">Draw</a><a href="#films">Films</a><a href="#places">Skies</a><a href="#features">Features</a><a href="#install">Install</a><a href="https://github.com/krishavh/vaanam">GitHub</a>
+      <a href="#draw">Draw</a><a href="#films">Films</a><a href="#places">Skies</a><a href="#features">Features</a><a href="/omarchy">Omarchy</a><a href="#install">Install</a><a href="https://github.com/krishavh/vaanam">GitHub</a>
     </div>
   </nav>
 </header>
@@ -473,12 +475,16 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;justify-content:space-betw
         <div class="tabs" role="tablist" aria-label="Your system">
           <button type="button" role="tab" id="tab-linux" aria-controls="p-linux" aria-selected="true">Linux</button>
           <button type="button" role="tab" id="tab-mac" aria-controls="p-mac" aria-selected="false" tabindex="-1">macOS</button>
+          <button type="button" role="tab" id="tab-omarchy" aria-controls="p-omarchy" aria-selected="false" tabindex="-1">Omarchy</button>
         </div>
         <div role="tabpanel" id="p-linux" aria-labelledby="tab-linux">
           <p class="note">It takes the newest release, checks it and puts it into <code>~/.local</code>, without sudo. For PCs with an Intel or AMD chip and Ubuntu 24.04, Debian 13, Fedora 40, Arch or newer. There is a .deb on the <a href="https://github.com/krishavh/vaanam/releases">release page</a>. For other machines, <a href="https://github.com/krishavh/vaanam#install">build it from source</a>.</p>
         </div>
         <div role="tabpanel" id="p-mac" aria-labelledby="tab-mac" hidden>
           <p class="note">It builds Vaanam on your Mac, which takes a few minutes and needs <a href="https://brew.sh">Homebrew</a>. The newest skies are not tested on a Mac yet.</p>
+        </div>
+        <div role="tabpanel" id="p-omarchy" aria-labelledby="tab-omarchy" hidden>
+          <p class="note">The same line as for Linux; <code>omarchy pkg add gtk4 vte4</code> brings what it needs. The window takes the colours of your theme and changes with it. <code>vaanam --omarchy on</code> puts it on <kbd>Super+Return</kbd>. <a href="/omarchy">See it in all 23 themes</a>.</p>
         </div>
         <p class="after">Then type <code>vaanam</code>. <kbd>F1</kbd> shows every key, and there is <a href="https://github.com/krishavh/vaanam/blob/main/docs/GUIDE.md">a guide</a>.</p>
       </div>

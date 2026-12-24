@@ -44,18 +44,18 @@ const FALLBACK_H: f64 = 800.0;
 
 #[allow(dead_code)] // wired into the window in a later step
 const CSS: &str = r#"
-.vaanam-peek {
+.vaanam-star-card {
     background-color: rgba(8, 11, 20, 0.92);
     border-radius: 10px;
     border: 1px solid rgba(255, 255, 255, 0.12);
     padding: 8px 10px;
 }
-.vaanam-peek-cmd {
+.vaanam-star-card-cmd {
     font-family: monospace;
     font-size: 10pt;
     color: #e8ecf4;
 }
-.vaanam-peek-detail {
+.vaanam-star-card-detail {
     font-size: 9pt;
     color: rgba(232, 236, 244, 0.55);
 }
@@ -90,7 +90,8 @@ fn load_css() {
             return;
         }
         let css = gtk4::CssProvider::new();
-        let _ = css.load_from_string(CSS);
+        // The map is a night sky on every theme, so its texts stay light.
+        css.load_from_string(CSS);
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -463,14 +464,14 @@ impl StarView {
         root.set_child(Some(&area));
 
         let card = GtkBox::new(Orientation::Vertical, 4);
-        card.add_css_class("vaanam-peek");
+        card.add_css_class("vaanam-star-card");
         card.set_halign(Align::Start);
         card.set_valign(Align::Start);
         card.set_can_target(false);
         card.set_visible(false);
 
         let card_cmd = Label::new(None);
-        card_cmd.add_css_class("vaanam-peek-cmd");
+        card_cmd.add_css_class("vaanam-star-card-cmd");
         card_cmd.set_wrap(true);
         card_cmd.set_wrap_mode(gtk4::pango::WrapMode::WordChar);
         card_cmd.set_lines(3);
@@ -480,7 +481,7 @@ impl StarView {
         card_cmd.set_can_target(false);
 
         let card_detail = Label::new(None);
-        card_detail.add_css_class("vaanam-peek-detail");
+        card_detail.add_css_class("vaanam-star-card-detail");
         card_detail.set_ellipsize(gtk4::pango::EllipsizeMode::End);
         card_detail.set_max_width_chars(120);
         card_detail.set_xalign(0.0);
@@ -1151,7 +1152,9 @@ impl StarView {
         }
 
         // Veil.
-        let _ = cr.set_source_rgba(VEIL_RGBA.0, VEIL_RGBA.1, VEIL_RGBA.2, VEIL_RGBA.3 * fade);
+        // On light paper it is night at once: the veil is nearly closed.
+        let deep = if crate::omarchy::white() == [1.0; 3] { VEIL_RGBA.3 } else { 0.95 };
+        let _ = cr.set_source_rgba(VEIL_RGBA.0, VEIL_RGBA.1, VEIL_RGBA.2, deep * fade);
         let _ = cr.paint();
 
         // Title, summary, filter and hint are real labels in the overlay.

@@ -311,7 +311,7 @@ mod tests {
         assert_eq!(program("env -S make"), "make");
     }
 
-    // review-fix: -c is a bare flag for exec and setsid, not ionice
+    // -c is a bare flag for exec and setsid, not ionice
     #[test]
     fn program_dash_c_bare_flag() {
         assert_eq!(program("exec -c make"), "make");

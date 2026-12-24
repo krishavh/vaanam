@@ -290,7 +290,7 @@ impl OmniView {
         root.append(&hint);
 
         let css = gtk4::CssProvider::new();
-        css.load_from_string(
+        crate::omarchy::style(&css,
             ".vaanam-omni-row { padding: 6px 10px; border-radius: 9px; }\n\
              .vaanam-omni-sel { background-color: rgba(255,255,255,0.08); }\n\
              .vaanam-omni-sign { opacity: 0.55; font-size: 10pt; }\n\
@@ -515,7 +515,7 @@ impl OmniView {
              .vaanam-omni-sel .vaanam-omni-sign {{ color: {}; }}\n",
             hex
         );
-        self.css.load_from_string(&css);
+        crate::omarchy::style(&self.css, &css);
         self.rebuild_rows();
         self.apply_selection();
     }

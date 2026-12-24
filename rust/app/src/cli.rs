@@ -57,7 +57,11 @@ pub(crate) fn run_import(
 ) -> (String, i32) {
     let found = importer::discover(home, mac);
     let merged = importer::merge(&found);
-    let patch = importer::to_config_patch(&merged);
+    let mut patch = importer::to_config_patch(&merged);
+    if let (true, Some(keys)) = (omarchy::here(), patch.as_object_mut()) {
+        // There these follow the desktop (omarchy::defaults); a value in the config would stop that.
+        keys.retain(|k, _| !matches!(k.as_str(), "font" | "font_scale" | "cursor_shape" | "cursor_blink"));
+    }
     let empty = patch
         .as_object()
         .map(|m| m.is_empty())

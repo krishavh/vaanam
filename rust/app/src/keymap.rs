@@ -605,7 +605,7 @@ mod tests {
         assert_eq!(pretty("Delete", false), "Delete");
     }
 
-    // review-fix: Super and Meta modifiers dropped on macOS in pretty and caps
+    // Super and Meta modifiers dropped on macOS in pretty and caps
     #[test]
     fn mac_super_meta_keep_cmd_glyph() {
         assert_eq!(pretty("Super+T", true), "\u{2318}T");

@@ -697,7 +697,7 @@ impl LensView {
             font,
             accent_rgba(&accent, 0.40)
         );
-        self.css.load_from_string(&css);
+        crate::omarchy::style(&self.css, &css);
     }
 
     // -----------------------------------------------------------------------

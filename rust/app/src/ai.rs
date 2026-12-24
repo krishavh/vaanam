@@ -1358,7 +1358,7 @@ mod tests {
         assert_eq!(buf2, "short\n");
     }
 
-    // review-fix: resolve_model runs in worker thread, not caller
+    // resolve_model runs in worker thread, not caller
     #[test]
     fn explain_returns_before_model_lookup() {
         let dir = temp_dir("slowmodel-explain");

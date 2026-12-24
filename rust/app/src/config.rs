@@ -65,6 +65,8 @@ pub struct Config {
     pub cursor_trail: bool,
     pub expected_time: bool,
     pub kolam_turn: f64,
+    /// "always", or "tabs": the row at the top shows only while there is more than one tab.
+    pub top_row: String,
 }
 
 #[derive(Clone)]
@@ -104,6 +106,14 @@ impl std::fmt::Debug for AiConfig {
 
 impl Default for Config {
     fn default() -> Self {
+        let mut c = Config::on_any_desktop();
+        crate::omarchy::defaults(&mut c);
+        c
+    }
+}
+
+impl Config {
+    fn on_any_desktop() -> Self {
         Config {
             theme: "kolam".to_string(),
             font: crate::os::default_font().to_string(),
@@ -160,6 +170,7 @@ impl Default for Config {
             cursor_trail: true,
             expected_time: true,
             kolam_turn: 1.0,
+            top_row: "always".to_string(),
         }
     }
 }
@@ -429,6 +440,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
             "system" => "system".to_string(),
             _ => "sky".to_string(),
         };
+    }
+    if let Some(v) = get_str(m, "top_row") {
+        cfg.top_row = if v == "tabs" { v } else { "always".to_string() };
     }
     if let Some(v) = get_bool(m, "reading_light") {
         cfg.reading_light = v;
@@ -978,7 +992,7 @@ mod tests {
         let _ = fs::remove_dir_all(&d);
     }
 
-    // review-fix: save_theme wipes a config file it cannot parse
+    // save_theme wipes a config file it cannot parse
     #[test]
     fn save_theme_keeps_file_with_trailing_comma() {
         let d = tmp_dir("savetrail");

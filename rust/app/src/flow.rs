@@ -1,7 +1,7 @@
 //! Window reactions to shell events: sky moments, day stars, offers, alerts.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -21,7 +21,33 @@ use crate::term::{ShellEv, Term};
 use crate::{active_tab, toast, State};
 
 thread_local! {
-    static RECAP_DONE: Cell<bool> = Cell::new(false);
+    static RECAP_DONE: RefCell<HashSet<i32>> = RefCell::new(HashSet::new());
+}
+
+/// True when this terminal has not shown the recap card yet.
+fn recap_needed(done: &HashSet<i32>, pid: i32) -> bool {
+    !done.contains(&pid)
+}
+
+/// Remember that this terminal got the recap card.
+fn recap_mark(done: &mut HashSet<i32>, pid: i32) {
+    done.insert(pid);
+}
+
+/// A next-step ghost offer is allowed only on a fresh terminal that did not
+/// just show the recap card.
+fn next_step_allowed(fresh: bool, recap_shown: bool) -> bool {
+    fresh && !recap_shown
+}
+
+/// A cached eta label can be reused only while it is still in the overlay.
+fn eta_label_usable(has_parent: bool) -> bool {
+    has_parent
+}
+
+/// The end row of a command's output, captured when the command ends.
+fn fix_end_row(rec_end_row: Option<i64>, cursor_row: i64) -> i64 {
+    rec_end_row.unwrap_or(cursor_row)
 }
 
 pub fn utc_offset_now() -> i64 {
@@ -233,7 +259,7 @@ fn cwd_names(cwd: &str) -> Vec<String> {
     out
 }
 
-fn output_text(term: &Term, rec: &cmdlog::Rec) -> String {
+fn output_text(term: &Term, rec: &cmdlog::Rec, end_row: i64) -> String {
     let cols = term.widget().column_count();
     if cols <= 0 {
         return String::new();
@@ -247,11 +273,7 @@ fn output_text(term: &Term, rec: &cmdlog::Rec) -> String {
         Some(r) => r,
         None => return String::new(),
     };
-    let end = match rec.end_row {
-        Some(r) => r,
-        None => term.widget().cursor_position().1,
-    };
-    let end = end.max(start);
+    let end = end_row.max(start);
     let rows = end - start + 1;
     let (text, _len) = if rows > 60 {
         let first_end = start + 4;
@@ -474,8 +496,12 @@ fn recent_lines(term: &Term, max: usize) -> Vec<String> {
 }
 
 fn eta_label_for(flow: &Flow, term: &Rc<Term>, pid: i32) -> gtk4::Label {
-    if let Some(l) = flow.eta_labels.borrow().get(&pid) {
-        return l.clone();
+    let cached = flow.eta_labels.borrow().get(&pid).cloned();
+    if let Some(l) = cached {
+        if eta_label_usable(l.parent().is_some()) {
+            return l;
+        }
+        flow.eta_labels.borrow_mut().remove(&pid);
     }
     let label = gtk4::Label::new(None);
     label.add_css_class("vaanam-eta");
@@ -722,9 +748,9 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                 .unwrap_or(false);
             let mut recap_offer_set = false;
             if cfg.recap && !(scripted && !test_flow) {
-                let already = RECAP_DONE.with(|c| c.get());
-                if !already {
-                    RECAP_DONE.with(|c| c.set(true));
+                let pid = term.pid();
+                let needed = RECAP_DONE.with(|c| recap_needed(&c.borrow(), pid));
+                if needed {
                     let now = now_secs();
                     let off = utc_offset_now();
                     let home = std::env::var("HOME").unwrap_or_default();
@@ -767,6 +793,8 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                         let card = state.borrow().recap_card.clone();
                         let accent = state.borrow().theme.accent.to_string();
                         card.show(&back.title, &back.lines, command.as_deref(), &accent);
+                        RECAP_DONE.with(|c| recap_mark(&mut c.borrow_mut(), pid));
+                        recap_offer_set = true;
                         if let Some(cmd) = command {
                             flow.set_offer(
                                 term,
@@ -776,7 +804,6 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                                     fix: false,
                                 }),
                             );
-                            recap_offer_set = true;
                         }
                     }
                 }
@@ -785,10 +812,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                 return;
             }
             let fresh = term.log().recs().is_empty();
-            if !fresh {
-                return;
-            }
-            if recap_offer_set {
+            if !next_step_allowed(fresh, recap_offer_set) {
                 return;
             }
             let cwd = term.cwd();
@@ -892,6 +916,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                     let rec_n = rec.n;
                     let line_c = rec.line.clone();
                     let cwd_c = rec.cwd.clone().unwrap_or_default();
+                    let end_row = fix_end_row(rec.end_row, term.widget().cursor_position().1);
                     let state_w = Rc::downgrade(state);
                     let term_w = Rc::downgrade(term);
                     glib::timeout_add_local_once(
@@ -913,7 +938,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                                 Some(r) => r.clone(),
                                 None => return,
                             };
-                            let output = output_text(&term, &rec);
+                            let output = output_text(&term, &rec, end_row);
                             let commands = {
                                 let eng = state.borrow().engine.clone();
                                 let e = eng.borrow();
@@ -1206,5 +1231,35 @@ mod tests {
         };
         o.learn(7, &again);
         assert!(o.len() >= 1);
+    }
+
+    #[test]
+    fn recap_is_per_terminal() {
+        let mut done = std::collections::HashSet::new();
+        assert!(recap_needed(&done, 100));
+        recap_mark(&mut done, 100);
+        assert!(!recap_needed(&done, 100));
+        // A second tab has a different pid and must still get the card.
+        assert!(recap_needed(&done, 200));
+    }
+
+    #[test]
+    fn recap_without_command_still_blocks_next_step() {
+        // The card was shown, so no ghost next-step offer may appear.
+        assert!(!next_step_allowed(true, true));
+        assert!(next_step_allowed(true, false));
+        assert!(!next_step_allowed(false, false));
+    }
+
+    #[test]
+    fn detached_eta_label_is_not_reused() {
+        assert!(eta_label_usable(true));
+        assert!(!eta_label_usable(false));
+    }
+
+    #[test]
+    fn fix_end_row_is_captured_at_end() {
+        assert_eq!(fix_end_row(Some(42), 99), 42);
+        assert_eq!(fix_end_row(None, 99), 99);
     }
 }

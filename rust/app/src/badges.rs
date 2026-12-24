@@ -43,7 +43,7 @@ fn mark_provider(display: &gtk4::gdk::Display, accent: &str) {
                     ".{} {{ background-color: {}; }}\n.{} {{ background-color: {}; }}",
                     MARK_OK, accent, MARK_BAD, FAIL_COLOR
                 );
-                p.load_from_string(&css);
+                crate::omarchy::style(&p, &css);
             }
             MARK_ACCENT.with(|a| *a.borrow_mut() = accent.to_string());
         }

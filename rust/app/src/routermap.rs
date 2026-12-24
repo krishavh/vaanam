@@ -393,7 +393,7 @@ pub fn to_intent(name: &str, args: &Value, line: &str) -> Option<Intent> {
     match name {
         "theme" => {
             let tname = arg_str(args, "name")?;
-            if !crate::themes::ORDER.iter().any(|x| *x == tname) {
+            if !crate::themes::choices().contains(&tname) {
                 return None;
             }
             Some(Intent { name: "theme".to_string(), query: tname.to_string() })
@@ -584,7 +584,7 @@ mod tests {
         assert_eq!(i.query, "start write code");
     }
 
-    // review-fix: focus_start and focus_jot accept empty or control-char text
+    // focus_start and focus_jot accept empty or control-char text
     #[test]
     fn t_intent_focus_text_checked() {
         assert!(to_intent("focus_start", &args(&[("goal", "")]), "focus").is_none());

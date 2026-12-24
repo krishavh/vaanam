@@ -1380,7 +1380,7 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
         assert_eq!(human_uptime(u64::MAX), "213503982334601d 7h");
     }
 
-    // review-fix: run_cmd hangs when a grandchild keeps stdout open
+    // run_cmd hangs when a grandchild keeps stdout open
     #[test]
     fn run_cmd_does_not_hang_on_grandchild_stdout() {
         let start = Instant::now();

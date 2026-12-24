@@ -123,7 +123,7 @@ impl KeysOverlay {
         root.append(&hint);
 
         let css = gtk4::CssProvider::new();
-        css.load_from_string(
+        crate::omarchy::style(&css,
             ".vaanam-keys-sel { background-color: alpha(currentColor, 0.10); border-left: 2px solid #7fe0c0; }\n.vaanam-keys-progress { font-size: 8pt; letter-spacing: 1.5px; opacity: 0.55; }",
         );
         if let Some(display) = gtk4::gdk::Display::default() {
@@ -220,7 +220,7 @@ impl KeysOverlay {
             ".vaanam-keys-sel {{ background-color: alpha(currentColor, 0.10); border-left: 2px solid {}; }}\n.vaanam-keys-progress {{ font-size: 8pt; letter-spacing: 1.5px; opacity: 0.55; }}",
             hex
         );
-        self.css.load_from_string(&css);
+        crate::omarchy::style(&self.css, &css);
         let text = self.entry.text().to_string();
         self.rebuild(&text);
     }

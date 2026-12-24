@@ -364,7 +364,7 @@ impl PopList {
             css_escape(&font),
             font_px
         );
-        self.provider.load_from_string(&css);
+        crate::omarchy::style(&self.provider, &css);
     }
 
     pub fn widget(&self) -> &GtkBox {
@@ -622,7 +622,7 @@ impl GrabLayer {
             }}\n",
             r, g, b
         );
-        self.provider.load_from_string(&css);
+        crate::omarchy::style(&self.provider, &css);
     }
 
     fn install_draw(self: &Rc<Self>) {

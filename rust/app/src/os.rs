@@ -471,7 +471,7 @@ mod tests {
         );
     }
 
-    // review-fix: Empty PATH and no Homebrew folders returns None
+    // Empty PATH and no Homebrew folders returns None
     #[test]
     fn mac_path_fix_empty_path_no_candidates_gives_system_dirs() {
         let exists = |_p: &str| false;

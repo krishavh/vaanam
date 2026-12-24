@@ -10,3 +10,7 @@ Categories=System;TerminalEmulator;GTK;
 Keywords=terminal;shell;console;command;prompt;
 StartupWMClass=net.hd.Vaanam
 StartupNotify=true
+X-TerminalArgExec=-e
+X-TerminalArgAppId=--app-id=
+X-TerminalArgTitle=--title=
+X-TerminalArgDir=--working-directory=

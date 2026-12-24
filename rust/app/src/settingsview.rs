@@ -576,7 +576,7 @@ impl SettingsView {
             accent,
             accent
         );
-        self.css.load_from_string(&css);
+        crate::omarchy::style(&self.css, &css);
     }
 
     // -----------------------------------------------------------------------
@@ -1002,7 +1002,9 @@ impl SettingsView {
         overlay.set_size_request(SKY_CARD_W, SKY_CARD_H);
         overlay.add_css_class("vaanam-settings-sky-thumb");
 
-        let thumb = self.sky_picture(name).unwrap_or_else(|| self.sky_gradient_widget(name));
+        let thumb = crate::omarchyglue::picture(name, SKY_CARD_W, SKY_CARD_H)
+            .or_else(|| self.sky_picture(name))
+            .unwrap_or_else(|| self.sky_gradient_widget(name));
         overlay.set_child(Some(&thumb));
 
         let shine = GtkBox::new(Orientation::Vertical, 0);
@@ -1065,7 +1067,7 @@ impl SettingsView {
         let class_name = format!("vaanam-sky-grad-{}", name.replace(|c: char| !c.is_ascii_alphanumeric(), "_"));
         box_widget.add_css_class(&class_name);
         let provider = gtk4::CssProvider::new();
-        provider.load_from_string(&format!(
+        crate::omarchy::style(&provider, &format!(
             ".{} {{ background-image: linear-gradient(135deg, {}, {}); border-radius: 12px; }}",
             class_name, c1, c2
         ));

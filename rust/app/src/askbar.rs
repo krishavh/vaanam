@@ -221,7 +221,7 @@ impl AskBar {
         root.append(&hint);
 
         let css = gtk4::CssProvider::new();
-        let _ = css.load_from_string(CSS_BASE);
+        crate::omarchy::style(&css, CSS_BASE);
         CSS_LOADED.with(|flag| {
             let mut loaded = flag.borrow_mut();
             if !*loaded {
@@ -324,7 +324,7 @@ impl AskBar {
             "{}\n.vask-title {{ color: {}; }}\n.vask-entry selection {{ background-color: alpha({}, 0.35); color: inherit; }}",
             CSS_BASE, hex, hex
         );
-        let _ = self.css.load_from_string(&css);
+        crate::omarchy::style(&self.css, &css);
         self.update_title();
     }
 
@@ -629,7 +629,7 @@ mod tests {
         assert_eq!(bar.answer_label.text().as_str(), "");
     }
 
-    // review-fix: set_error already clears stale command and answer text
+    // set_error already clears stale command and answer text
     #[test]
     fn set_error_after_command_does_not_use_partial_command() {
         if gtk4::init().is_err() {

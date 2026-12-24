@@ -99,6 +99,17 @@ pub enum Dropped {
     Text(String),
 }
 
+/// Count of drags over the widget after one more enter.
+fn hover_enter(n: u32) -> u32 {
+    n.saturating_add(1)
+}
+
+/// Count after a leave, and whether the highlight must go.
+fn hover_leave(n: u32) -> (u32, bool) {
+    let n = n.saturating_sub(1);
+    (n, n == 0)
+}
+
 /// Attach file and text drop targets to a widget.
 #[allow(dead_code)] // wired into the window later
 pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
@@ -106,37 +117,44 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
     f: impl Fn(Dropped) + 'static,
 ) {
     let w: gtk4::Widget = widget.upcast_ref::<gtk4::Widget>().clone();
+    let weak = w.downgrade();
     let cb: Rc<dyn Fn(Dropped)> = Rc::new(f);
     let hover = Rc::new(Cell::new(0u32));
 
     let files = gtk4::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         files.connect_enter(move |_t, _x, _y| {
-            hover.set(hover.get().saturating_add(1));
-            w.add_css_class("vaanam-drop");
+            hover.set(hover_enter(hover.get()));
+            if let Some(w) = w.upgrade() {
+                w.add_css_class("vaanam-drop");
+            }
             gdk::DragAction::COPY
         });
     }
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         files.connect_leave(move |_t| {
-            let n = hover.get().saturating_sub(1);
+            let (n, remove) = hover_leave(hover.get());
             hover.set(n);
-            if n == 0 {
-                w.remove_css_class("vaanam-drop");
+            if remove {
+                if let Some(w) = w.upgrade() {
+                    w.remove_css_class("vaanam-drop");
+                }
             }
         });
     }
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         let cb = cb.clone();
         files.connect_drop(move |_t, value, _x, _y| {
             hover.set(0);
-            w.remove_css_class("vaanam-drop");
+            if let Some(w) = w.upgrade() {
+                w.remove_css_class("vaanam-drop");
+            }
             if let Ok(list) = value.get::<gdk::FileList>() {
                 let mut out = Vec::new();
                 for file in list.files() {
@@ -158,32 +176,38 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
 
     let text = gtk4::DropTarget::new(String::static_type(), gdk::DragAction::COPY);
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         text.connect_enter(move |_t, _x, _y| {
-            hover.set(hover.get().saturating_add(1));
-            w.add_css_class("vaanam-drop");
+            hover.set(hover_enter(hover.get()));
+            if let Some(w) = w.upgrade() {
+                w.add_css_class("vaanam-drop");
+            }
             gdk::DragAction::COPY
         });
     }
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         text.connect_leave(move |_t| {
-            let n = hover.get().saturating_sub(1);
+            let (n, remove) = hover_leave(hover.get());
             hover.set(n);
-            if n == 0 {
-                w.remove_css_class("vaanam-drop");
+            if remove {
+                if let Some(w) = w.upgrade() {
+                    w.remove_css_class("vaanam-drop");
+                }
             }
         });
     }
     {
-        let w = w.clone();
+        let w = weak.clone();
         let hover = hover.clone();
         let cb = cb.clone();
         text.connect_drop(move |_t, value, _x, _y| {
             hover.set(0);
-            w.remove_css_class("vaanam-drop");
+            if let Some(w) = w.upgrade() {
+                w.remove_css_class("vaanam-drop");
+            }
             if let Ok(s) = value.get::<String>() {
                 let cleaned = clean_text(&s);
                 if !cleaned.is_empty() {
@@ -463,5 +487,19 @@ mod tests {
     fn guard_not_at_prompt_multiline_goes() {
         let mut g = PasteGuard::new();
         assert_eq!(g.check("a\nb", false, 0), Paste::Go);
+    }
+
+    #[test]
+    fn hover_enter_counts_up() {
+        assert_eq!(hover_enter(0), 1);
+        assert_eq!(hover_enter(1), 2);
+        assert_eq!(hover_enter(u32::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn hover_leave_removes_only_at_zero() {
+        assert_eq!(hover_leave(1), (0, true));
+        assert_eq!(hover_leave(2), (1, false));
+        assert_eq!(hover_leave(0), (0, true));
     }
 }

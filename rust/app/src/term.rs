@@ -219,6 +219,12 @@ fn transparent() -> gdk::RGBA {
     gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
 }
 
+/// The colour of the ground, but clear, so the sky stays visible. VTE writes inverted text (status bars) in this
+/// colour: without it that text was black, hard to read on a light theme.
+fn clear_ground(bg: [f32; 3]) -> gdk::RGBA {
+    gdk::RGBA::new(bg[0], bg[1], bg[2], 0.0)
+}
+
 /// True when VTE counts the vadjustment in pixels (scroll-unit-is-pixels).
 fn pixel_mode(t: &vte4::Terminal) -> bool {
     t.find_property("scroll-unit-is-pixels").is_some()
@@ -653,6 +659,8 @@ fn shell_argv(shell: &str, exec: Option<&str>, mac: bool) -> Vec<String> {
             cmd.to_string(),
         ],
         (true, None) => vec![shell.to_string(), "-l".to_string()],
+        // `-e PROGRAM`: quoted for a POSIX shell, so not for a login shell of another kind.
+        (false, Some(cmd)) if cmd.starts_with("exec '") => vec!["/bin/sh".to_string(), "-c".to_string(), cmd.to_string()],
         (false, Some(cmd)) => vec![shell.to_string(), "-c".to_string(), cmd.to_string()],
         (false, None) => vec![shell.to_string()],
     }
@@ -692,7 +700,7 @@ impl Term {
             term.set_bold_is_bright(false);
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_cell_height_scale(1.12);
+            term.set_cell_height_scale(if crate::omarchy::here() { 1.0 } else { 1.12 });
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_enable_bidi(false);
@@ -921,7 +929,9 @@ impl Term {
                             return;
                         }
                     }
-                    if info.failed || elapsed < 1500 {
+                    // A program of `-e` may be short; then the window closes, unless it did not start (126, 127).
+                    let short_program = info.argv.starts_with("/bin/sh -c exec '") && !matches!(status >> 8, 126 | 127);
+                    if (info.failed || elapsed < 1500) && !short_program {
                         eprintln!(
                             "vaanam-rs: child exited after {} ms, status {}",
                             elapsed, status
@@ -1627,7 +1637,7 @@ impl Term {
     pub fn apply_theme(&self, theme: &'static themes::Theme) {
         self.badges.set_colors(theme.fg, theme.accent);
         let fg = rgba(theme.fg);
-        let bg = transparent();
+        let bg = clear_ground(theme.bg);
         let palette_owned: Vec<gdk::RGBA> = theme
             .palette
             .iter()
@@ -1641,16 +1651,18 @@ impl Term {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_color_cursor(Some(&cursor));
         }));
-        let cursor_fg = rgba("#05060a");
+        let look = crate::omarchy::look(theme);
+        let cursor_fg = if look.is_some() { rgba(theme.palette[0]) } else { rgba("#05060a") };
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_color_cursor_foreground(Some(&cursor_fg));
         }));
-        let accent = rgba(theme.accent);
+        let highlight = rgba(look.map_or(theme.accent, |l| l.selection.0));
+        let highlight_fg = look.map(|l| rgba(l.selection.1));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_highlight(Some(&accent));
+            self.term.set_color_highlight(Some(&highlight));
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_highlight_foreground(None);
+            self.term.set_color_highlight_foreground(highlight_fg.as_ref());
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_color_bold(None);

@@ -446,8 +446,19 @@ static THEMES: [Theme; 21] = [
     },
 ];
 
+/// The skies to choose from: the one that follows the desktop theme first, where there is one.
+pub fn choices() -> Vec<&'static str> {
+    let follow = crate::omarchy::live().map(|l| l.theme.name);
+    follow.into_iter().chain(ORDER).collect()
+}
+
 /// Return the theme for `name`, falling back to kolam.
 pub fn get(name: &str) -> &'static Theme {
+    if name == crate::omarchy::SKY {
+        if let Some(l) = crate::omarchy::live() {
+            return &l.theme;
+        }
+    }
     for t in THEMES.iter() {
         if t.name == name {
             return t;
@@ -461,10 +472,11 @@ pub fn get(name: &str) -> &'static Theme {
     &THEMES[1]
 }
 
-/// Return the theme one step after `name` in ORDER, wrapping around.
+/// Return the theme one step after `name` in `choices`, wrapping around.
 pub fn next(name: &str) -> &'static Theme {
-    let idx = ORDER.iter().position(|n| *n == name).unwrap_or(0);
-    get(ORDER[(idx + 1) % ORDER.len()])
+    let all = choices();
+    let idx = all.iter().position(|n| *n == name).unwrap_or(0);
+    get(all[(idx + 1) % all.len()])
 }
 
 /// Convert "#rrggbb" (or "#rgb") to an [r, g, b] array of floats 0..1.
@@ -640,7 +652,7 @@ mod tests {
         assert_eq!(hex_rgb("ééé"), [1.0, 1.0, 1.0]);
     }
 
-    // review-fix: hex_rgb byte-length check with multi-byte three-byte input
+    // hex_rgb byte-length check with multi-byte three-byte input
     #[test]
     fn hex_three_byte_multibyte_inputs() {
         assert_eq!(hex_rgb("a\u{00e9}"), [1.0, 1.0, 1.0]);

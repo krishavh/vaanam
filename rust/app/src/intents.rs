@@ -1708,7 +1708,7 @@ mod tests {
         assert!((ratio("a", "b") - 0.0).abs() < 1e-9);
     }
 
-    // review-fix: matching_chars recurses per matched char and overflows stack
+    // matching_chars recurses per matched char and overflows stack
     #[test]
     fn ratio_long_inputs_do_not_overflow() {
         let a = "aX".repeat(4000);

@@ -1,0 +1,44 @@
+# Maintainer: Vaanam project <support@genwhy.ai>
+pkgname=vaanam
+pkgver=0.9.0
+pkgrel=1
+pkgdesc='Terminal with a living kolam behind the text; follows the theme on Omarchy'
+arch=('x86_64' 'aarch64')
+url='https://github.com/krishavh/vaanam'
+license=('MIT')
+depends=('cairo' 'glib2' 'glibc' 'graphene' 'gtk4' 'hicolor-icon-theme' 'libgcc' 'libglvnd' 'pango' 'vte4')
+makedepends=('cargo')
+optdepends=('ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs')
+options=('!debug')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+prepare() {
+  cd "$pkgname-$pkgver/rust/app"
+  cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+build() {
+  cd "$pkgname-$pkgver/rust/app"
+  export RUSTUP_TOOLCHAIN=stable
+  # The build folder does not belong in the program.
+  VAANAM_SRC_DIR=/usr/share/vaanam/source cargo build --frozen --release
+}
+
+check() {
+  cd "$pkgname-$pkgver/rust/app"
+  export RUSTUP_TOOLCHAIN=stable
+  # The tests get a home of their own, cargo keeps the crates it has.
+  mkdir -p "$srcdir/home"
+  CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" HOME="$srcdir/home" cargo test --frozen --release
+}
+
+package() {
+  cd "$pkgname-$pkgver"
+  install -Dm755 rust/app/target/release/vaanam-rs "$pkgdir/usr/bin/vaanam"
+  install -Dm644 data/net.hd.Vaanam.desktop -t "$pkgdir/usr/share/applications"
+  install -Dm644 data/net.hd.Vaanam.metainfo.xml -t "$pkgdir/usr/share/metainfo"
+  install -Dm644 data/vaanam.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 README.md docs/GUIDE.md docs/OMARCHY.md -t "$pkgdir/usr/share/doc/$pkgname"
+}

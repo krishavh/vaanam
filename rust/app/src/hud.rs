@@ -400,7 +400,7 @@ impl Hud {
     pub fn new(theme: &'static Theme) -> Rc<Hud> {
         let provider = gtk4::CssProvider::new();
         let css = build_css(theme);
-        provider.load_from_string(&css);
+        crate::omarchy::style(&provider, &css);
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -832,7 +832,7 @@ impl Hud {
         self.accent.set(themes::hex_rgb(theme.accent));
         self.fg.set(themes::hex_rgb(theme.fg));
         let css = build_css(theme);
-        self.provider.load_from_string(&css);
+        crate::omarchy::style(&self.provider, &css);
         self.render_all();
     }
 
@@ -1200,7 +1200,7 @@ mod tests {
         assert_eq!(short_path("/abc", "", 2), "\u{2026}c");
     }
 
-    // review-fix: short_path returns one char when max_chars is 0
+    // short_path returns one char when max_chars is 0
     #[test]
     fn short_path_max_chars_zero() {
         let s = short_path("/abc", "", 0);

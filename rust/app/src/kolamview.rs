@@ -645,7 +645,7 @@ impl KolamView {
         root.set_size_request(1080, 640);
 
         let provider = gtk4::CssProvider::new();
-        provider.load_from_string(
+        crate::omarchy::style(&provider,
             ".kv-root { background: rgba(9,12,21,0.90); border-radius: 20px; \
              border: 1px solid rgba(255,255,255,0.10); padding: 20px; }\n\
              .kv-title { font-family: \"Ubuntu\", sans-serif; font-size: 15pt; \

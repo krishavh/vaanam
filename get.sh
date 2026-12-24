@@ -1,12 +1,25 @@
 #!/bin/bash
 # Vaanam installer for Linux x86_64 and macOS.
 # Usage: curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
+# Remove: curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash -s -- --uninstall   (Linux)
 
 main() {
     set -u
     local repo="krishavh/vaanam"
     local dry="${VAANAM_DRY:-0}"
     local yes="${VAANAM_YES:-0}"
+
+    case "${1:-}" in
+        "") ;;
+        --uninstall)
+            linux_uninstall "$dry"
+            return
+            ;;
+        *)
+            echo "error: unknown argument: $1 (only --uninstall)" >&2
+            return 2
+            ;;
+    esac
 
     local os
     os="$(uname -s)"
@@ -31,6 +44,35 @@ main() {
     fi
 
     linux_install "$repo" "$dry"
+}
+
+# What the installer of the tarball put into ~/.local. Your settings and history of Vaanam stay.
+linux_uninstall() {
+    local bin="$HOME/.local/bin/vaanam"
+    local share="$HOME/.local/share"
+    local f
+    if [ "$1" = "1" ]; then
+        echo "would: vaanam --omarchy off (on Omarchy), then remove $bin, the icon and the desktop entry"
+        return 0
+    fi
+    # On Omarchy: gives Super+Return back to the terminal from before. (Before 0.9.0 the option did not exist.)
+    if [ -x "$bin" ] && grep -qa "vaanam --omarchy" "$bin"; then
+        "$bin" --omarchy off >/dev/null 2>&1
+    fi
+    local removed=0
+    for f in "$bin" "$share/icons/hicolor/scalable/apps/vaanam.svg" "$share/applications/net.hd.Vaanam.desktop"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then
+            rm -f -- "$f" && echo "removed: $f"
+            removed=1
+        fi
+    done
+    [ "$removed" = 1 ] || echo "nothing to remove in ~/.local (a package? then: sudo pacman -R vaanam, or apt remove vaanam)"
+    for f in "${XDG_CONFIG_HOME:-$HOME/.config}/vaanam" "$share/vaanam"; do
+        if [ -d "$f" ]; then
+            echo "kept: $f"
+        fi
+    done
+    return 0
 }
 
 linux_install() {

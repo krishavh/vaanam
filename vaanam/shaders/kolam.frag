@@ -22,6 +22,16 @@
 // u_spin   turned by your work: it grows while you type and while output runs
 // u_c1..3  theme colours                 u_side    width of the side panel: the large one moves aside
 // Lengths are in picture heights.
+//
+// VAANAM_THEME (the window on Omarchy): the powders and the light are the colours of the desktop theme, and the
+// ground is black. The last pass lays this light on the ground of the theme; on light paper it takes it away.
+#ifdef VAANAM_THEME
+uniform vec3 u_powder[6];                                 // yellow, red, magenta, cyan, green, blue of the theme
+uniform vec3 u_ink;                                       // its text colour
+#define CREAM(c) u_ink
+#else
+#define CREAM(c) c
+#endif
 
 const float PI = 3.14159265, TAU = 6.2831853;
 const float SPAN = 17.0;                                  // seconds for one design
@@ -248,6 +258,9 @@ vec4 design(vec2 p, float n, float t) {
 }
 vec3 tint(float n) {                                       // the powders: turmeric, kumkum, lotus, peacock, leaf, dusk
     float k = mod(n, 6.0);
+#ifdef VAANAM_THEME
+    return u_powder[int(k)];
+#endif
     if (k < 0.5) return vec3(1.00, 0.68, 0.24);
     if (k < 1.5) return vec3(1.00, 0.33, 0.20);
     if (k < 2.5) return vec3(1.00, 0.38, 0.60);
@@ -263,7 +276,7 @@ vec3 powder(float n, float z, float a, float t) {          // two powders that r
 
 // Light and powder of one figure. s = design, c = colour, on = how much of it is written, e = size of a pixel.
 vec3 stroke(vec4 s, float over, vec3 c, float on, float wave, float edge, float e) {
-    vec3 ink = mix(vec3(1.0, 0.95, 0.87), c, 0.20);
+    vec3 ink = mix(CREAM(vec3(1.0, 0.95, 0.87)), c, 0.20);
     float line = (1.0 - smoothstep(WIDE - e, WIDE + e, s.x)) * over, h = 1.0 - min(s.x / WIDE, 1.0);
     float grain = 0.84 + 0.16 * h21(floor(gl_FragCoord.xy * 0.75));
     vec3 body = mix(c * 0.92, ink, smoothstep(0.05, 0.75, h)) * (0.62 + 0.46 * h) * grain;
@@ -310,10 +323,10 @@ vec3 kolam(vec2 q, float clock, float turn, float light, float e) {
     float edge = smoothstep(1.36, 1.00, reach) * pow(1.0 - smoothstep(0.02, 0.72, s.w), 1.6);
     vec3 col = stroke(s, over, c, on, wave, edge, e);
     float line = 1.0 - smoothstep(WIDE - e, WIDE + e, s.x);
-    col += (vec3(1.0, 0.95, 0.86) * line * 1.2 + c * exp(-s.x * 16.0) * 1.3) * tip * edge;
+    col += (CREAM(vec3(1.0, 0.95, 0.86)) * line * 1.2 + c * exp(-s.x * 16.0) * 1.3) * tip * edge;
     // the dots are there first, then the line comes
     float dots = smoothstep(0.0, 0.10, write * 1.7 - s.z * 0.55) * (1.0 - gone), dr = 0.0175;
-    col += (mix(vec3(1.0, 0.95, 0.86), c, 0.35) * (1.0 - smoothstep(dr - e, dr + e, s.y)) * 0.90 + c * exp(-s.y * 24.0) * 0.18 * edge) * dots;
+    col += (mix(CREAM(vec3(1.0, 0.95, 0.86)), c, 0.35) * (1.0 - smoothstep(dr - e, dr + e, s.y)) * 0.90 + c * exp(-s.y * 24.0) * 0.18 * edge) * dots;
     col += c * 0.050 * exp(-reach * reach * 2.4) * smoothstep(0.0, 0.5, write) * (1.0 - gone);
     return col * light;
 }
@@ -339,7 +352,7 @@ vec3 braid(vec2 q, float clock, float light, float e) {
     float tip = exp(-pow((go - pen) / 0.010, 2.0)) * step(write, 0.999), wave = pow(0.5 + 0.5 * cos(a * 2.0 - clock * 0.8), 14.0);
     float edge = smoothstep(0.58, 0.68, l) * smoothstep(1.00, 0.90, l);
     vec3 col = stroke(s, over, c, on, wave, edge, e) + c * exp(-s.x * 18.0) * 1.5 * tip;
-    col += mix(vec3(1.0, 0.95, 0.86), c, 0.35) * (1.0 - smoothstep(0.012 - e, 0.012 + e, s.y)) * 0.85 * on;
+    col += mix(CREAM(vec3(1.0, 0.95, 0.86)), c, 0.35) * (1.0 - smoothstep(0.012 - e, 0.012 + e, s.y)) * 0.85 * on;
     return col * light;
 }
 
@@ -357,7 +370,7 @@ vec3 rim(vec2 q, float clock, float light, float e) {
     float on = smoothstep(0.0, 0.15, write) * left(q, n, gone), wave = pow(0.5 + 0.5 * cos(a + clock * 0.6), 18.0);
     float edge = smoothstep(0.80, 0.88, l) * smoothstep(1.28, 1.10, l);
     vec3 col = stroke(s, 1.0, c, on, wave, edge, e);
-    col += (mix(vec3(1.0, 0.95, 0.86), c, 0.3) * (1.0 - smoothstep(0.010 - e, 0.010 + e, s.y)) * 0.9 + c * exp(-s.y * 40.0) * 0.25 * edge) * on;
+    col += (mix(CREAM(vec3(1.0, 0.95, 0.86)), c, 0.3) * (1.0 - smoothstep(0.010 - e, 0.010 + e, s.y)) * 0.9 + c * exp(-s.y * 40.0) * 0.25 * edge) * on;
     return col * light;
 }
 
@@ -379,6 +392,9 @@ void main() {
     vec3 col = mix(vec3(0.020, 0.012, 0.026), vec3(0.046, 0.020, 0.032), n1) * (0.86 + 0.18 * n2 + 0.10 * n3);
     float lamp = length((p - vec2(right + 0.02, -0.06)) * vec2(0.8, 1.0));
     col += vec3(0.20, 0.080, 0.022) * exp(-lamp * 2.6) * (0.92 + 0.05 * sin(u_time * 3.1) + 0.03 * sin(u_time * 7.7));
+#ifdef VAANAM_THEME
+    col = vec3(0.0);                                       // the ground of the theme stays flat and exact
+#endif
 
     float L = 1.0 + 0.22 * u_energy, big = min(0.455, 0.30 * right + 0.05), spin = T * 0.105 + u_spin;
     vec2 mid = vec2(right - big - 0.060, 0.50) + vec2(0.010 * sin(T * 0.11), 0.008 * sin(T * 0.17));
@@ -411,7 +427,7 @@ void main() {
     for (int i = 0; i < 14; i++) {
         float f = float(i); vec2 r = h22(vec2(f, 3.0)); float z = 0.4 + 0.6 * h11(f + 8.0);
         vec2 c = vec2(fract(r.x + u_time * 0.0040 * z + 0.02 * sin(u_time * 0.12 + f)) * asp, fract(r.y + u_time * 0.0062 * z));
-        col += vec3(1.0, 0.80, 0.58) * exp(-pow(length(p - c) / (0.0016 + 0.0022 * z), 2.0)) * 0.16 * z * (0.6 + 0.4 * sin(u_time * 0.7 + f * 2.1));
+        col += CREAM(vec3(1.0, 0.80, 0.58)) * exp(-pow(length(p - c) / (0.0016 + 0.0022 * z), 2.0)) * 0.16 * z * (0.6 + 0.4 * sin(u_time * 0.7 + f * 2.1));
     }
 
     float top = max(col.r, max(col.g, col.b)), soft = min(top, 0.72) + 0.28 * (1.0 - exp(-max(top - 0.72, 0.0) / 0.28));

@@ -106,7 +106,9 @@ fn schedule_next(state: &Rc<RefCell<State>>, delay_s: f64) {
 }
 
 fn fire_big(state: &Rc<RefCell<State>>) {
-    if blocked(state) || idle_too_long(state) {
+    // No fireball on light paper.
+    let paper = crate::omarchy::look(state.borrow().theme).is_some_and(|l| l.paper);
+    if paper || blocked(state) || idle_too_long(state) {
         schedule_next(state, 60.0);
         return;
     }
@@ -132,7 +134,9 @@ fn fire_big(state: &Rc<RefCell<State>>) {
 }
 
 pub fn start(state: &Rc<RefCell<State>>) {
-    schedule_next(state, 7.0);
+    // On Omarchy a new window is an everyday thing, so none begins with a fireball.
+    let first = if crate::omarchy::here() { state.borrow().cfg.meteor_every * 60.0 } else { 7.0 };
+    schedule_next(state, first);
 }
 
 pub fn on_flare(state: &Rc<RefCell<State>>) {
