@@ -1,7 +1,7 @@
 # Maintainer: Vaanam project <support@genwhy.ai>
 pkgname=vaanam-bin
 _name=${pkgname%-bin}
-pkgver=0.9.2
+pkgver=0.9.3
 pkgrel=1
 pkgdesc='Terminal with a living kolam behind the text; follows the theme on Omarchy (the binary of the release)'
 arch=('x86_64')
@@ -13,7 +13,7 @@ provides=("$_name=$pkgver")
 conflicts=("$_name")
 options=('!strip' '!debug')
 source=("$url/releases/download/v$pkgver/$_name-$pkgver-linux-$CARCH.tar.gz")
-sha256sums=('6f8bf32d69e7d229b7f63016652b7f6adec91ade9e891fbb053eeb3dea152e90')
+sha256sums=('64899e72770fef47c01a93417d3b224277b91acdde345a384104aa9687556087')
 
 package() {
   cd "$_name-$pkgver-linux-$CARCH"
