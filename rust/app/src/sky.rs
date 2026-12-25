@@ -316,6 +316,9 @@ pub struct Sky {
     panel_glass_rect: Cell<Option<[f32; 4]>>,
     panel_glass_shown: Cell<f32>,
     panel_glass_target: Cell<f32>,
+    side_shown: Cell<f32>,
+    speed: Cell<f32>,
+    beat: Cell<(f32, f32)>,
     visible_hint: Cell<bool>,
     opacity: Cell<f32>,
     corner: Cell<f32>,
@@ -449,6 +452,9 @@ impl Sky {
             panel_glass_rect: Cell::new(None),
             panel_glass_shown: Cell::new(0.0),
             panel_glass_target: Cell::new(0.0),
+            side_shown: Cell::new(0.0),
+            speed: Cell::new(1.0),
+            beat: Cell::new((0.0, 0.0)),
             visible_hint: Cell::new(true),
             opacity: Cell::new(1.0),
             corner: Cell::new(0.0),
@@ -690,7 +696,15 @@ impl Sky {
     pub fn set_panel_glass(&self, rect_px: Option<[f32; 4]>) {
         // Called 5 times a second: only a change is activity, or the sky never gets calm.
         let new_rect = match rect_px {
-            Some(r) => self.panel_glass_rect.replace(Some(r)) != Some(r),
+            Some(r) => {
+                // Less than 2 pixels is a rounding of the layout, not a new place: the kolam must not follow it.
+                let old = self.panel_glass_rect.get();
+                let same = old.is_some_and(|o| o.iter().zip(&r).all(|(a, b)| (a - b).abs() < 2.0));
+                if !same {
+                    self.panel_glass_rect.set(Some(r));
+                }
+                !same
+            }
             None => false,
         };
         let target = if rect_px.is_some() { 1.0 } else { 0.0 };
@@ -1287,7 +1301,9 @@ impl Sky {
         {
             return true;
         }
-        if (self.panel_glass_shown.get() - self.panel_glass_target.get()).abs() > 1e-3 {
+        if (self.panel_glass_shown.get() - self.panel_glass_target.get()).abs() > 1e-3
+            || (self.side_shown.get() - self.panel_glass_target.get()).abs() > 1e-3
+        {
             return true;
         }
         let fa = self.fireball_age.get();
@@ -1295,6 +1311,12 @@ impl Sky {
             return true;
         }
         false
+    }
+
+    /// Nobody typed for a while, or another window has the focus.
+    fn calm_now(&self) -> bool {
+        let quiet = self.last_activity.get().is_some_and(|t| t.elapsed().as_secs_f64() >= self.calm_after.get());
+        quiet || !self.focused.get()
     }
 
     fn current_target_fps(&self) -> f64 {
@@ -1468,7 +1490,14 @@ impl Sky {
     // ------------------------------------------------------------------ state
 
     fn advance(&self, dt: f32) {
-        let dt_time = if self.software.get() { 0.0 } else { dt * (1.0 + 0.08 * self.energy_shown.get()) };
+        let dt_time = if self.software.get() {
+            0.0
+        } else {
+            let (mut even, mut owed) = self.beat.get();
+            let step = even_step(dt, &mut even, &mut owed);
+            self.beat.set((even, owed));
+            step * self.speed.get() * (1.0 + 0.08 * self.energy_shown.get())
+        };
         self.time.set(self.time.get() + dt_time);
 
         let mut et = self.energy_target.get();
@@ -1668,19 +1697,14 @@ impl Sky {
             self.veil_rect.set(rt);
         }
 
-        let pg = self.panel_glass_shown.get();
         let pgt = self.panel_glass_target.get();
-        if dt > 0.0 {
-            let step = dt / 0.16;
-            let npg = if pgt > pg {
-                (pg + step).min(1.0)
-            } else {
-                (pg - step).max(0.0)
-            };
-            self.panel_glass_shown.set(npg);
-        } else {
-            self.panel_glass_shown.set(pgt);
-        }
+        self.panel_glass_shown.set(go_to(self.panel_glass_shown.get(), pgt, dt / 0.16));
+        // The picture moves aside for the panel in a slow glide, and then it stands.
+        self.side_shown.set(go_to(self.side_shown.get(), pgt, dt / 0.9));
+
+        // Calm = slower, not only fewer pictures: at full speed the rim of the kolam went 2 pixels a step.
+        let want = if self.calm_now() { CALM_SPEED } else { 1.0 };
+        self.speed.set(go_to(self.speed.get(), want, dt / 4.0));
     }
 
     // ------------------------------------------------------------------ render
@@ -1960,8 +1984,12 @@ impl Sky {
                     set_uniform_1i(&st.gl, &mut st.locs, prog, "u_mask", 1);
                     let (pw, ph) = plate.map(|(_, w, h)| (w as f32, h as f32)).unwrap_or((0.0, 0.0));
                     set_uniform_2f(&st.gl, &mut st.locs, prog, "u_mask_size", pw, ph);
+                    let gone = self.side_shown.get();
                     let side = self.panel_glass_rect.get().map(|r| (r[2] + 10.0) * scale as f32 / h.max(1) as f32).unwrap_or(0.0)
-                        * self.panel_glass_shown.get();
+                        * gone * gone * (3.0 - 2.0 * gone);
+                    if trace_frames() {
+                        println!("FRAME {} dt={:.4} time={:.4} spin={:.4} side={:.5}", glib::monotonic_time(), dt, time, self.spin.get(), side);
+                    }
                     set_uniform_1f(&st.gl, &mut st.locs, prog, "u_side", side);
                     st.gl.active_texture(glow::TEXTURE1);
                     st.gl.bind_texture(glow::TEXTURE_2D, plate.map(|(t, _, _)| t));
@@ -2273,6 +2301,35 @@ const SPIN_MAX: f32 = std::f32::consts::TAU * 64.0;
 /// Advance the kolam spin by one step. Negative or non-finite energy counts as 0.
 /// `rate` scales the shader's own turn (0.105 rad/s) and the energy spin; the
 /// range wraps at both ends of -SPIN_MAX..SPIN_MAX.
+/// One step towards `target`, and not past it. At the target it stays there. (The panel fade went one step back
+/// whenever it had arrived: the kolam behind an open side panel jumped to and fro in every picture, up to 0.9.5.)
+fn go_to(now: f32, target: f32, step: f32) -> f32 {
+    if step <= 0.0 {
+        return target;
+    }
+    now + (target - now).clamp(-step, step)
+}
+
+/// The time that a picture moves on. Late or early pictures come all the time; the movement should not show it.
+/// `even` = the usual time between two pictures, `owed` = what the clock is ahead of the picture. A late picture
+/// gives a small step, and the rest is paid back in small parts.
+fn even_step(dt: f32, even: &mut f32, owed: &mut f32) -> f32 {
+    if dt <= 0.0 {
+        return 0.0;
+    }
+    if *even <= 0.0 || dt > 3.0 * *even || dt < 0.33 * *even {
+        // another pace (30 -> 20 pictures), or a pause: begin again from here
+        *even = dt;
+        *owed = 0.0;
+        return dt;
+    }
+    *even += (dt - *even) * 0.08;
+    *owed += dt - *even;
+    let pay = (*owed * 0.08).clamp(-0.15 * *even, 0.15 * *even);
+    *owed -= pay;
+    (*even + pay).max(0.0)
+}
+
 fn next_spin(spin: f32, dt: f32, energy: f32, rate: f32) -> f32 {
     let e = if energy.is_finite() && energy > 0.0 {
         energy
@@ -2292,6 +2349,15 @@ fn next_spin(spin: f32, dt: f32, energy: f32, rate: f32) -> f32 {
         s += span;
     }
     s
+}
+
+/// The speed of the movement when nobody types.
+const CALM_SPEED: f32 = 0.5;
+
+/// VAANAM_TRACE=frames: one line for each picture of the sky, to measure how even its movement is.
+fn trace_frames() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("VAANAM_TRACE").is_ok_and(|v| v.split(',').any(|p| p == "frames")))
 }
 
 fn trace_sky() -> bool {
@@ -2991,6 +3057,40 @@ mod tests {
     fn alpha_step_zero_dt() {
         assert_eq!(alpha_step(0.3, true, 0.0), 1.0);
         assert_eq!(alpha_step(0.3, false, 0.0), 0.0);
+    }
+
+    #[test]
+    fn what_arrived_stays() {
+        let mut v = 0.0f32;
+        for _ in 0..20 {
+            v = go_to(v, 1.0, 0.21);
+        }
+        for _ in 0..1000 {
+            v = go_to(v, 1.0, 0.21);
+            assert_eq!(v, 1.0, "the kolam behind the open side panel must stand still");
+        }
+        assert_eq!(go_to(0.1, 0.0, 0.5), 0.0);
+        assert_eq!(go_to(0.0, 0.0, 0.5), 0.0);
+        assert_eq!(go_to(0.3, 1.0, 0.0), 1.0);
+    }
+
+    #[test]
+    fn a_late_picture_does_not_show() {
+        let (mut even, mut owed) = (0.0, 0.0);
+        let mut sum = 0.0;
+        let mut clock = 0.0;
+        for i in 0..900 {
+            // every 30th picture comes 30 ms late, the next one early
+            let dt = match i % 30 { 7 => 0.063, 8 => 0.012, _ => 0.0333 };
+            let step = even_step(dt, &mut even, &mut owed);
+            clock += dt;
+            sum += step;
+            if i > 60 {
+                assert!((0.026..0.043).contains(&step), "picture {}: {}", i, step);
+            }
+        }
+        assert!((sum - clock).abs() < 0.12, "the picture keeps the time: {} {}", sum, clock);
+        assert_eq!(even_step(2.0, &mut even, &mut owed), 2.0);
     }
 
     #[test]

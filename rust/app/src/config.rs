@@ -28,6 +28,8 @@ pub struct Config {
     pub confirm_close: bool,
     /// Shells live on for ten minutes when the window dies (anchor.rs).
     pub keep_shells: bool,
+    /// Ask GitHub once a day for the number of the newest version.
+    pub update_check: bool,
     pub confirm_risky: bool,
     pub scrollback: i64,
     pub shell: Option<String>,
@@ -121,7 +123,7 @@ impl Config {
             font_scale: 1.0,
             fps: 30,
             idle_fps: 15,
-            calm_fps: 12,
+            calm_fps: 20,
             calm_after: 8.0,
             still_after: 180.0,
             // Full resolution: a frame costs 1 to 5 ms on a small GPU (1600x1000).
@@ -133,6 +135,7 @@ impl Config {
             hud: true,
             confirm_close: true,
             keep_shells: true,
+            update_check: true,
             confirm_risky: true,
             scrollback: 10000,
             shell: None,
@@ -303,6 +306,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "keep_shells") {
         cfg.keep_shells = v;
+    }
+    if let Some(v) = get_bool(m, "update_check") {
+        cfg.update_check = v;
     }
     if let Some(v) = get_bool(m, "confirm_risky") {
         cfg.confirm_risky = v;
@@ -590,7 +596,7 @@ mod tests {
         assert_eq!(c.theme, "kolam");
         assert_eq!(c.fps, 30);
         assert_eq!(c.idle_fps, 15);
-        assert_eq!(c.calm_fps, 12);
+        assert_eq!(c.calm_fps, 20);
         assert!((c.calm_after - 8.0).abs() < 1e-6);
         assert!((c.still_after - 180.0).abs() < 1e-6);
         assert!((c.render_scale - 1.0).abs() < 1e-6);
@@ -693,7 +699,7 @@ mod tests {
     fn calm_defaults_and_parse() {
         let d = tmp_dir("calm");
         let c = load_from(&d);
-        assert_eq!(c.calm_fps, 12);
+        assert_eq!(c.calm_fps, 20);
         assert!((c.calm_after - 8.0).abs() < 1e-6);
         let _ = fs::write(
             d.join("config.json"),

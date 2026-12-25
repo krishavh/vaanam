@@ -992,6 +992,10 @@ pub(crate) fn run_script_step(
         println!("{}", extras::sticky_line(state));
     } else if step == "panic" {
         crate::timers::timeout_add_local_once(Duration::from_millis(1), || panic!("test of the net"));
+    } else if step == "update?" {
+        println!("{}", updateglue::state_line(state));
+    } else if let Some(v) = step.strip_prefix("update:restart:") {
+        updateglue::set(state, updateglue::Phase::Restart(v.to_string()));
     } else if step == "die" {
         // As the system does when memory runs out: no last word.
         // SAFETY: ends this process.

@@ -35,8 +35,10 @@ pub fn fill_of(rows: &[usize], cols: usize) -> (f64, usize, usize, usize) {
     if nonblank == 0 {
         return (0.0, 0, 0, 0);
     }
-    let fill = (nonblank as f64 / n as f64) * (0.35 + 0.65 * (longest as f64 / cols as f64));
-    let strength = smoothstep(0.10, 0.55, fill) * 0.85;
+    // The veil lies only around the text. So a few lines are enough for the full strength: what counts is that
+    // this text can be read, not how much of the window it fills. A lone prompt keeps the whole sky.
+    let wide = 0.88 + 0.12 * (longest as f64 / cols as f64).min(1.0);
+    let strength = smoothstep(0.5, 5.0, nonblank as f64) * wide * 0.85;
     (strength, first, last, longest)
 }
 
@@ -65,7 +67,7 @@ pub(crate) fn measure_and_apply(state: &Rc<RefCell<State>>) {
     let (rect, strength) = {
         let s = state.borrow();
         match active_tab(&s) {
-            Some(t) => measure_tab(&t.panes),
+            Some(t) => measure_tab(&t.panes, &sky.widget().clone().upcast::<gtk4::Widget>()),
             None => ([0.0, 0.0, 0.0, 0.0], 0.0),
         }
     };
@@ -130,7 +132,8 @@ fn text_box(
     Some((x0, y0, x1, y1))
 }
 
-fn measure_tab(panes: &Rc<PaneTree>) -> ([f32; 4], f32) {
+/// `sky` is the widget that the rect belongs to: it lies under the whole window, also under the side panel.
+fn measure_tab(panes: &Rc<PaneTree>, sky: &gtk4::Widget) -> ([f32; 4], f32) {
     let terms = panes.terms();
     let mut best_strength = 0.0f32;
     let mut min_x = f32::MAX;
@@ -161,6 +164,10 @@ fn measure_tab(panes: &Rc<PaneTree>) -> ([f32; 4], f32) {
             best_strength = s;
         }
         if s > 0.0 {
+            // Where this pane is on the sky. Without it the light lay on the first pane, whoever had the text.
+            let Some(at) = vte.compute_bounds(sky) else { continue };
+            let (dx, dy) = (at.x(), at.y());
+            let (x0, y0, x1, y1) = (x0 + dx - 14.0, y0 + dy - 8.0, x1 + dx + 14.0, y1 + dy + 8.0);
             any = true;
             if x0 < min_x { min_x = x0; }
             if y0 < min_y { min_y = y0; }
@@ -171,10 +178,7 @@ fn measure_tab(panes: &Rc<PaneTree>) -> ([f32; 4], f32) {
     if !any {
         return ([0.0, 0.0, 0.0, 0.0], 0.0);
     }
-    let (ww, wh) = {
-        let s = panes.widget();
-        (s.width().max(1) as f32, s.height().max(1) as f32)
-    };
+    let (ww, wh) = (sky.width().max(1) as f32, sky.height().max(1) as f32);
     let rect = [
         (min_x / ww).clamp(0.0, 1.0),
         (1.0 - max_y / wh).clamp(0.0, 1.0),
@@ -264,5 +268,17 @@ mod tests {
         let rows = vec![80usize; 60];
         let (s, _, _, _) = fill_of(&rows, 80);
         assert!(s <= 0.85 + 1e-9);
+    }
+
+    #[test]
+    fn a_few_lines_get_the_full_light() {
+        let mut rows = vec![0usize; 40];
+        assert!(fill_of(&rows, 100).0 == 0.0);
+        for r in rows.iter_mut().take(5) {
+            *r = 12;
+        }
+        assert!(fill_of(&rows, 100).0 > 0.7, "five short lines on a bright kolam must be easy to read");
+        rows.truncate(1);
+        assert!(fill_of(&[4, 0, 0, 0], 100).0 < 0.05, "a lone prompt keeps the whole sky");
     }
 }

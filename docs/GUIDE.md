@@ -12,6 +12,16 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.5: the kolam stands still, and an update button
+
+- **The big kolam does not shake any more.** With the side panel open it jumped about 150 pixels to and fro in every picture, on
+  the Mac and on Linux. One wrong comparison made it step back each time it had arrived. Its turning is even now too: a late
+  picture does not show, and when nobody types it turns more slowly.
+- **Update with one press, restart with one press.** The button at the top right tells you when a new version is there. After the
+  restart your tabs, shells and running programs are still there. See [Update](#update).
+- **Text is easy to read on every sky.** The reading light, which dims the picture behind the text, lay on the wrong half of a split
+  window and was too weak for a few lines. Now it lies on the text.
+
 ## New in 0.9.4: your shells do not end with the window
 
 - **Nothing shakes the window.** The impact of the big meteors is gone, and the big meteors are off. The side panel has a fixed
@@ -284,8 +294,12 @@ current terminal's settings.
 `vaanam --update` installs the newest release in the place of this one. *Update Vaanam* in the one bar, and in the Help
 menu on a Mac, does the same in a new tab. `vaanam --update check` only tells you if there is a newer one.
 
+**The button.** At the top right there is a small arrow. When a newer version is there it becomes *Update to 1.2.3*: press it, and
+the installer works in a tab. Then it says *Restart to 1.2.3*: press it, and the new version opens with your tabs, your shells and
+the programs in them, still running.
+
 - Your windows and the programs in them go on. A new window has the new version, an open one keeps the old version until
-  you close it. Settings and notes stay.
+  you press *Restart* or close it. Settings and notes stay.
 - A copy of the installer (`get.sh`): replaced in `~/.local` on Linux, built again on a Mac (a few minutes).
 - A copy that you built with `install.sh`: the program of the release takes its place.
 - A `.deb`: `apt` installs the new one. An Arch package (`vaanam` or `vaanam-bin`): `makepkg` makes the new one and
@@ -604,6 +618,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `cursor_shape` | `"ibeam"` |
 | `cursor_blink` | `true` |
 | `restore_session` | `true` |
+| `update_check` (Rust window) | `true`: ask GitHub once a day for the newest version number |
 | `keep_shells` (Rust window) | `true`: shells live on for ten minutes when the window dies |
 | `restore_scrollback` (Rust window) | `true` |
 | `restore_lines` (Rust window) | `2000` |
@@ -678,8 +693,10 @@ Config keys (defaults): `focus.sprint_minutes` 15, `focus.break_minutes` 2,
 
 ## Privacy and safety
 
-No telemetry. The app talks only to the servers in your config, and to GitHub when you start an update; it never looks for
-one by itself. AI commands are inserted, not run.
+No telemetry. The app talks only to the servers in your config and to GitHub. Once a day it asks GitHub for the number of the
+newest version, for the update button; the question says nothing about you or your computer (GitHub sees your IP address, as
+every web server does). `"update_check": false` switches this off.
+AI commands are inserted, not run.
 Voice can run window actions and start an ssh session to a host from your own ssh config, nothing
 else. Cluster checks are one TCP connect per interval.
 

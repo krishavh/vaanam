@@ -438,6 +438,15 @@ static ITEMS: &[Item] = &[
         restart: true,
     },
     Item {
+        key: "update_check",
+        page: Page::Window,
+        group: "Window",
+        label: "Look for updates",
+        help: "Ask GitHub once a day for the newest version number. Nothing about you is sent.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
         key: "window.width",
         page: Page::Window,
         group: "Window",
@@ -608,6 +617,7 @@ fn default_root() -> &'static Value {
             "keep_shells".to_string(),
             serde_json::json!(c.keep_shells),
         );
+        m.insert("update_check".to_string(), serde_json::json!(c.update_check));
         m.insert(
             "confirm_risky".to_string(),
             serde_json::json!(c.confirm_risky),

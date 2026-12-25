@@ -1,5 +1,5 @@
 //! `vaanam --update`: the newest version, in the place of this one. The installer of the web page does the work, so
-//! there is one way to install and not two. It asks GitHub, and only when the user starts it: no check in the background.
+//! there is one way to install and not two. The window asks for the newest number once a day (updateglue.rs), nothing more.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -61,6 +61,81 @@ fn curl(url: &str) -> Result<String, String> {
         return Err(format!("no answer from GitHub. {}", String::from_utf8_lossy(&out.stderr).trim()));
     }
     String::from_utf8(out.stdout).map_err(|e| e.to_string())
+}
+
+// ---- for the button in the window (updateglue.rs)
+
+const DAY: u64 = 24 * 3600;
+
+fn kept_path() -> PathBuf {
+    crate::focus_data_dir().join("update.json")
+}
+
+/// Written before a restart: the next window says that it is the new version.
+pub fn mark_path() -> PathBuf {
+    crate::focus_data_dir().join("restart.mark")
+}
+
+/// True once after a restart of the update button.
+pub fn restarted() -> bool {
+    std::fs::remove_file(mark_path()).is_ok()
+}
+
+fn kept(text: &str, now: u64) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let t = v.get("t")?.as_u64()?;
+    let [a, b, c] = numbers(v.get("newest")?.as_str()?)?;
+    (t <= now && now - t < DAY).then(|| format!("{a}.{b}.{c}"))
+}
+
+/// The number of the newest release: at most one question to GitHub a day for all windows, unless `now` is wanted.
+pub fn newest(at_once: bool) -> Result<String, String> {
+    if let Ok(v) = std::env::var("VAANAM_TEST_NEWEST") {
+        return Ok(v);
+    }
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    if !at_once {
+        if let Some(v) = std::fs::read_to_string(kept_path()).ok().and_then(|s| kept(&s, t)) {
+            return Ok(v);
+        }
+    }
+    let new = tag(&curl(&format!("https://api.github.com/repos/{REPO}/releases/latest"))?).ok_or("no version in the answer")?;
+    if let Some(dir) = kept_path().parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(kept_path(), serde_json::json!({"t": t, "newest": new}).to_string());
+    Ok(new)
+}
+
+pub fn newer(version: &str) -> bool {
+    numbers(version) > numbers(HERE)
+}
+
+/// The version of the program that is in our place now.
+pub fn on_disk() -> Option<String> {
+    let [a, b, c] = installed(&crate::os::exe().ok()?)?;
+    Some(format!("{a}.{b}.{c}"))
+}
+
+/// Start the program again, a moment after this one ended. A Mac app starts through `open`, so that it comes to the front.
+pub fn start_after_us(exe: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).filter(|_| crate::os::is_mac());
+    let mut sh = Command::new("/bin/sh");
+    sh.arg("-c").arg("sleep 0.8; if [ -n \"$2\" ] && open -n \"$2\"; then exit 0; fi; exec \"$1\"").arg("vaanam-restart").arg(exe);
+    sh.arg(app.map(|p| p.as_os_str()).unwrap_or_default());
+    for name in ["VAANAM_RESTORE", "VAANAM_TEST_NEWEST"] {
+        sh.env_remove(name);
+    }
+    sh.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    // SAFETY: setsid is safe between fork and exec; the new process must not end with our session.
+    unsafe {
+        sh.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    sh.spawn().map(|_| ())
 }
 
 fn by_hand(way: Way, new: &str) -> String {
@@ -132,8 +207,8 @@ fn update(check: bool) -> Result<(), String> {
         return Err(format!("the installer ended, but {} is not version {new}", exe.display()));
     }
     let key = crate::keymap::pretty(&crate::keymap::first_key("new-window", mac), mac);
-    println!("\nVaanam {new} is installed. A new window ({key}) has it.");
-    println!("Windows that are open keep the old version until you close them.");
+    println!("\nVaanam {new} is installed. Press Restart at the top of the window: your tabs, shells and programs go on.");
+    println!("A new window ({key}) has it too. A window of 0.9.4 or older has no button: close it and open it again.");
     Ok(())
 }
 
@@ -194,6 +269,17 @@ mod tests {
         assert_eq!(mac("/home/me/Applications/Vaanam.app/Contents/MacOS/Vaanam"), Way::Installer);
         assert_eq!(mac("/Applications/Vaanam.app/Contents/MacOS/Vaanam"), Way::Unknown);
         assert!(by_hand(Way::Deb, "1.2.3").contains("v1.2.3/vaanam_1.2.3_amd64.deb"));
+    }
+
+    #[test]
+    fn the_answer_of_today_is_kept_for_a_day() {
+        let text = r#"{"t": 1000, "newest": "1.2.3"}"#;
+        assert_eq!(kept(text, 1000 + DAY - 1).as_deref(), Some("1.2.3"));
+        assert_eq!(kept(text, 1000 + DAY), None);
+        assert_eq!(kept(text, 10), None, "a clock that went back asks again");
+        assert_eq!(kept(r#"{"t": 1000, "newest": "1.2;id"}"#, 1000), None);
+        assert_eq!(kept("", 0), None);
+        assert!(newer("99.0.0") && !newer(HERE) && !newer("0.1.0") && !newer("x"));
     }
 
     #[test]

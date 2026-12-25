@@ -225,6 +225,11 @@ fn tell(what: u8, pid: i32, fd: Option<RawFd>) {
     }
 }
 
+/// An anchor holds the shells of this window.
+pub fn on() -> bool {
+    LINK.get().is_some()
+}
+
 /// A shell started: keep its terminal alive.
 pub fn hold(pid: i32, fd: BorrowedFd<'_>) {
     tell(HOLD, pid, Some(fd.as_raw_fd()));

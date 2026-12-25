@@ -44,6 +44,7 @@ mod themes;
 mod timers;
 mod topbar;
 mod update;
+mod updateglue;
 mod voice;
 mod session;
 mod keeper;
@@ -410,6 +411,7 @@ struct State {
     session_save_ok: Cell<bool>,
     /// This window saves as soon as the window that owns session.json closes.
     session_waits: Cell<bool>,
+    update: updateglue::Update,
     /// Held by the one window that owns session.json.
     session_lock: RefCell<Option<std::fs::File>>,
     close_guard_key: RefCell<Option<String>>,
@@ -1777,7 +1779,7 @@ fn run_action_inner(
             true
         }
         "update" => {
-            action_update(state);
+            updateglue::press(state);
             true
         }
         "save-snippet" => {
@@ -1973,20 +1975,6 @@ fn new_window_args(cwd: Option<&str>) -> Vec<String> {
 }
 
 /// A tab that shows the update at work. The windows and programs that are open go on.
-fn action_update(state: &Rc<RefCell<State>>) {
-    println!("ACTION update");
-    match os::exe() {
-        Ok(exe) => {
-            let words = [exe.to_string_lossy().into_owned(), "--update".into(), "tab".into()];
-            add_tab(state, None, Some(&exec_line(&words)));
-        }
-        Err(e) => {
-            eprintln!("vaanam-rs: update: {}", e);
-            toast(state, "COULD NOT START THE UPDATE", 2500);
-        }
-    }
-}
-
 fn action_new_window(state: &Rc<RefCell<State>>) {
     println!("ACTION new_window");
     let cwd = active_term(state).and_then(|t| t.cwd());
@@ -2953,6 +2941,7 @@ fn main() -> glib::ExitCode {
             session_save_ok: Cell::new(session_save_allowed(&opts_for_activate, &cfg_for_activate) && !other_window),
             session_waits: Cell::new(other_window),
             session_lock: RefCell::new(session_lock),
+            update: updateglue::Update::new(),
             close_guard_key: RefCell::new(None),
             close_guard_at: Cell::new(None),
             close_guard_skip: Cell::new(false),
@@ -3345,6 +3334,7 @@ fn main() -> glib::ExitCode {
         // Shells of a window that died, with their programs. Any normal window may take them.
         let mut held = if cfg_for_activate.keep_shells && (want_restore || other_window) { anchor::recover() } else { Vec::new() };
         let alive = held.len();
+        let updated = (want_restore || other_window) && update::restarted();
         if want_restore && crash::ended_by_error() && held.is_empty() {
             let st = state.clone();
             crate::timers::timeout_add_local_once(Duration::from_millis(1500), move || {
@@ -3399,7 +3389,8 @@ fn main() -> glib::ExitCode {
             let st = state.clone();
             crate::timers::timeout_add_local_once(Duration::from_millis(1800), move || {
                 let what = if alive == 1 { "YOUR SHELL IS STILL RUNNING".to_string() } else { format!("YOUR {} SHELLS ARE STILL RUNNING", alive) };
-                toast(&st, &format!("THE LAST WINDOW DIED  \u{00b7}  {}", what), 8000);
+                let why = if updated { format!("VAANAM {}", env!("CARGO_PKG_VERSION")) } else { "THE LAST WINDOW DIED".to_string() };
+                toast(&st, &format!("{}  \u{00b7}  {}", why, what), 8000);
             });
         }
         if !restored {
@@ -4200,6 +4191,7 @@ fn main() -> glib::ExitCode {
         }
 
         meteorglue::start(&state);
+        updateglue::start(&state, (opts_for_activate.script.is_some() && std::env::var("VAANAM_TEST_UPDATE").is_err()) || opts_for_activate.self_test || opts_for_activate.seconds.is_some() || opts_for_activate.shot.is_some());
         omarchyglue::start(&state);
 
         // First-run hint.

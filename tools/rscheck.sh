@@ -90,7 +90,7 @@ o=$(VAANAM_TEST_OS=macos R "$B" --theme aurora --script "wait:500;combo:Cmd+D;pa
 chk mac-limit "$o" "open-file limit"; chk mac-split "$o" "COMBO Cmd+D -> split-right"; chk mac-split-down "$o" "PANES n=3"; chk mac-next "$o" "COMBO Cmd+] -> next-pane"; chk mac-alt "$o" "COMBO Alt+Right -> ghost-word"
 # top bar, risk gate, command-line doors (2026-12-20)
 o=$(R "$B" --theme aurora --script "wait:1200;topbar?;act:next-sky;wait:300;topbar?;act:zen;wait:300;topbar?;act:zen;wait:300;topbar?;state;quit")
-chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=kolam,ssh,voice,palette,starmap,next-sky,toggle-hud'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
+chk topbar "$o" 'TOPBAR shown=true sky="A U R O R A" buttons=kolam,ssh,voice,palette,starmap,next-sky,toggle-hud,update'; chk topbar-zen "$o" "TOPBAR shown=false"; chk topbar-back "$o" "strip_visible=true .*zen=false"
 # `git reset --hard` outside a repository is harmless if the gate ever fails. The `touch` after `||` shows whether the line ran (no `;` in a script step).
 o=$(R "$B" --theme aurora --script "wait:1500;keys:git reset --hard || touch risk-ran.txt;wait:500;press:Enter;wait:600;risk?;toast?;quit")
 chk risk-hold "$o" "RISK held=1 last=git-destroy"; chk risk-toast "$o" "ENTER AGAIN TO RUN"
@@ -239,6 +239,17 @@ K "wait:1500;keys:MARK=alive-42;press:Enter;act:split-right;wait:800;keys:sleep 
 o=$(K "wait:3000;toast?;state;keys:hello-cat;press:Enter;wait:300;text?;goto:1;act:prev-pane;keys:echo is-\$MARK;press:Enter;wait:500;lines?;quit")
 chk died-toast "$o" "YOUR 3 SHELLS ARE STILL RUNNING"; chk died-tabs "$o" "STATE tabs=2"; chk died-shell "$o" "is-alive-42"; chk died-program "$o" "hello-cat"
 python3 -c "import time;time.sleep(1)"; chk normal-end "left=$(pgrep -ax sleep | grep -c 777.25) $(ls "$S15/run" | wc -l)" "left=0 0"; rm -rf -- "$S15"
+# The big kolam stands where it is while the side panel is open (it jumped 150 pixels in every picture up to 0.9.4).
+o=$(VAANAM_TRACE=frames R "$B" --theme kolam --script "wait:12000;quit" | grep '^FRAME' | tail -n 120 | awk '{print $6}' | sort -u | wc -l); chk kolam-still "places=$o" "places=1$"
+o=$(VAANAM_TEST_OS=macos VAANAM_TRACE=frames R "$B" --theme kolam --script "wait:12000;quit" | grep '^FRAME' | tail -n 120 | awk '{print $6}' | sort -u | wc -l); chk mac-kolam-still "places=$o" "places=1$"
+# The update button: it sees a newer version, and the restart keeps the shells.
+o=$(VAANAM_TEST_UPDATE=1 VAANAM_TEST_NEWEST=99.0.0 R "$B" --theme aurora --script "wait:9500;update?;quit"); chk update-seen "$o" "words=Update to 99.0.0"
+o=$(VAANAM_TEST_NEWEST=0.1.0 R "$B" --theme aurora --script "wait:1200;update?;act:update;wait:900;toast?;quit"); chk update-idle "$o" "phase=Idle words=-"; chk update-newest "$o" "IS THE NEWEST VERSION"
+S16=$(mktemp -d); mkdir -p "$S16/run"; printf 'PS1="$ "\n' > "$S16/.bashrc"; cp "$B" "$S16/vaanam-live"
+HOME=$S16 VAANAM_CONFIG_DIR=$S16 XDG_DATA_HOME=$S16/data VAANAM_ANCHOR_DIR=$S16/run VAANAM_RESTORE=1 SHELL=/bin/bash timeout -k 5 60 "$S16/vaanam-live" --theme aurora --script "wait:1500;keys:sleep 888.25;press:Enter;newtab;wait:1200;update:restart:99.0.0;act:update;wait:9000" > /dev/null 2>&1
+python3 -c "import time;time.sleep(6)"; w=$(pgrep -f "^$S16/vaanam-live\$" | sort -n | head -1)
+chk restart-live "new=${w:+yes} alive=$(pgrep -ax sleep | grep -c 888.25) sockets=$(ls "$S16/run" | wc -l)" "new=yes alive=1 sockets=0"
+[ -n "$w" ] && kill -TERM "$w"; python3 -c "import time;time.sleep(1.5)"; chk restart-end "left=$(pgrep -ax sleep | grep -c 888.25)" "left=0"; rm -rf -- "$S16"
 echo "RESULT rscheck: $p passed, $f failed"
 rm -rf "$T" "$VAANAM_ANCHOR_DIR"
 [ "$f" -eq 0 ]

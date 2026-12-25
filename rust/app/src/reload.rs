@@ -63,6 +63,7 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.reading_light != new.reading_light { out.push("reading_light"); }
     if old.prompt != new.prompt { out.push("prompt"); }
     if old.meteor_every != new.meteor_every { out.push("meteor_every"); }
+    if old.update_check != new.update_check { out.push("update_check"); }
     if old.sticky != new.sticky { out.push("sticky"); }
     if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
     if old.expected_time != new.expected_time { out.push("expected_time"); }
@@ -165,7 +166,7 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
         "mac_text_keys", "kolam_day", "my_kolam", "sky_moments", "day_stars", "next_step", "fix_it",
         "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
-        "reading_light", "meteor_every", "sticky",
+        "reading_light", "meteor_every", "update_check", "sticky",
         "cursor_trail", "expected_time", "kolam_turn",
     ];
     let restart: Vec<&str> = changed

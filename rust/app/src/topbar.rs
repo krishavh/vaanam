@@ -22,6 +22,7 @@ pub struct TopBar {
     root: gtk4::Box,
     left: gtk4::Box,
     label: Label,
+    pill: Label,
     buttons: Vec<Button>,
     accent: Rc<Cell<[f64; 3]>>,
     kolam_on: Rc<Cell<bool>>,
@@ -122,8 +123,23 @@ impl TopBar {
             buttons.push(Button { id, area });
         }
 
+        // The words of the update button. They show only when there is something to do.
+        let pill = Label::new(None);
+        pill.add_css_class("topbar-update");
+        pill.set_valign(Align::Center);
+        pill.set_visible(false);
+        pill.set_cursor_from_name(Some("pointer"));
+        let press = GestureClick::new();
+        press.set_button(1);
+        let action_pill = action.clone();
+        press.connect_released(move |_g, _n, _x, _y| {
+            crate::crash::guard("update", || fire_action(&action_pill, "update"));
+        });
+        pill.add_controller(press);
+
         root.append(&left);
         root.append(&spacer);
+        root.append(&pill);
         root.append(&label);
         root.append(&buttons_box);
 
@@ -131,6 +147,7 @@ impl TopBar {
             root,
             left,
             label,
+            pill,
             buttons,
             accent,
             kolam_on,
@@ -161,6 +178,22 @@ impl TopBar {
         crate::omarchy::style(&self.provider, &build_css(theme));
         for b in &self.buttons {
             b.area.queue_draw();
+        }
+    }
+
+    /// The update button: words = there is something to do, None = only the small arrow.
+    pub fn set_update(&self, words: Option<&str>, tip: &str, busy: bool) {
+        self.pill.set_text(words.unwrap_or(""));
+        self.pill.set_visible(words.is_some());
+        self.pill.set_tooltip_text(Some(tip));
+        if busy {
+            self.pill.add_css_class("topbar-update-busy");
+        } else {
+            self.pill.remove_css_class("topbar-update-busy");
+        }
+        for b in self.buttons.iter().filter(|b| b.id == "update") {
+            b.area.set_visible(words.is_none());
+            b.area.set_tooltip_text(Some(tip));
         }
     }
 
@@ -334,6 +367,20 @@ fn draw_button(
             let _ = cr.close_path();
             let _ = cr.fill();
         }
+        "update" => {
+            // an arrow down onto a line
+            cr.set_line_width(1.6);
+            let _ = cr.move_to(cx, cy - 6.5);
+            let _ = cr.line_to(cx, cy + 2.5);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 4.0, cy - 1.2);
+            let _ = cr.line_to(cx, cy + 2.8);
+            let _ = cr.line_to(cx + 4.0, cy - 1.2);
+            let _ = cr.stroke();
+            let _ = cr.move_to(cx - 6.0, cy + 6.5);
+            let _ = cr.line_to(cx + 6.0, cy + 6.5);
+            let _ = cr.stroke();
+        }
         "toggle-hud" => {
             let _ = cr.rectangle(cx - 6.5, cy - 5.5, 13.0, 11.0);
             let _ = cr.stroke();
@@ -358,8 +405,10 @@ fn build_css(theme: &Theme) -> String {
     format!(
         ".vaanam-topbar {{ min-height: 44px; margin-bottom: 6px; }}\n\
          .topbar-sky {{ color: rgba({}, {}, {}, 0.45); font-size: 8.5pt; margin-left: 10px; margin-right: 10px; }}\n\
-         .topbar-btn {{ min-width: 30px; min-height: 30px; margin-left: 3px; margin-right: 3px; }}\n",
-        r, g, b
+         .topbar-btn {{ min-width: 30px; min-height: 30px; margin-left: 3px; margin-right: 3px; }}\n\
+         .topbar-update {{ background-color: {}; color: #0b0d14; font-size: 9.5pt; font-weight: 700; border-radius: 13px; padding: 4px 13px; }}\n\
+         .topbar-update-busy {{ background-color: alpha({}, 0.22); color: {}; }}\n",
+        r, g, b, theme.accent, theme.accent, theme.accent
     )
 }
 
@@ -378,9 +427,9 @@ pub fn spaced_label(name: &str) -> String {
 
 pub fn button_ids(voice: bool) -> Vec<&'static str> {
     if voice {
-        vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
+        vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud", "update"]
     } else {
-        vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud"]
+        vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud", "update"]
     }
 }
 
@@ -393,6 +442,7 @@ pub fn tooltip_for(id: &str, mac: bool) -> String {
         "starmap" => "Star map",
         "next-sky" => "Next sky",
         "toggle-hud" => "Side panel",
+        "update" => "Update",
         _ => return String::new(),
     };
     let key = crate::keymap::pretty(&crate::keymap::first_key(id, mac), mac);
@@ -434,11 +484,11 @@ mod tests {
     fn button_ids_match() {
         assert_eq!(
             button_ids(false),
-            vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud"]
+            vec!["kolam", "ssh", "palette", "starmap", "next-sky", "toggle-hud", "update"]
         );
         assert_eq!(
             button_ids(true),
-            vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud"]
+            vec!["kolam", "ssh", "voice", "palette", "starmap", "next-sky", "toggle-hud", "update"]
         );
     }
 

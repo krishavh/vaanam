@@ -16,7 +16,7 @@ the house at dawn. In this window your graphics card draws one behind your text,
 when one fails, a moon that fills up while something builds.
 
 It is a real terminal (GTK 4 and VTE, written in Rust): your shell, your prompt, your programs. No
-account, no telemetry, nothing leaves your computer.
+account, no telemetry. Your work never leaves your computer.
 
 ## Install
 
@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
 ```
 
 It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
-`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.9.4_amd64.deb`.
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.9.5_amd64.deb`.
 
 **Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
