@@ -1,4 +1,4 @@
-//! Big meteors: schedule, flare shake, shower toast. Part of the window.
+//! Big meteors, only for who switches them on: schedule and shower toast. Nothing here moves the window. Part of the window.
 
 use super::*;
 
@@ -100,7 +100,7 @@ fn schedule_next(state: &Rc<RefCell<State>>, delay_s: f64) {
     }
     let ms = (delay_s * 1000.0) as u64;
     let st = state.clone();
-    glib::timeout_add_local_once(Duration::from_millis(ms.max(40)), move || {
+    crate::timers::timeout_add_local_once(Duration::from_millis(ms.max(40)), move || {
         fire_big(&st);
     });
 }
@@ -122,7 +122,7 @@ fn fire_big(state: &Rc<RefCell<State>>) {
     for i in 0..n {
         let st = state.clone();
         let delay = 400 + (i as u64) * 1200;
-        glib::timeout_add_local_once(Duration::from_millis(delay), move || {
+        crate::timers::timeout_add_local_once(Duration::from_millis(delay), move || {
             if let Some(s) = st.borrow().sky.clone() {
                 s.meteor(0.7);
             }
@@ -134,43 +134,14 @@ fn fire_big(state: &Rc<RefCell<State>>) {
 }
 
 pub fn start(state: &Rc<RefCell<State>>) {
-    // On Omarchy a new window is an everyday thing, so none begins with a fireball.
-    let first = if crate::omarchy::here() { state.borrow().cfg.meteor_every * 60.0 } else { 7.0 };
+    // No window begins with a fireball. The setting can change while the window is open.
+    let first = (state.borrow().cfg.meteor_every * 60.0).max(60.0);
     schedule_next(state, first);
-}
-
-pub fn on_flare(state: &Rc<RefCell<State>>) {
-    do_shake(state);
-}
-
-pub fn do_shake(state: &Rc<RefCell<State>>) {
-    let (main_row, sky, shake_on) = {
-        let s = state.borrow();
-        (s.main_row.clone(), s.sky.clone(), s.cfg.meteor_shake)
-    };
-    if !shake_on {
-        return;
-    }
-    let animations = gtk4::Settings::default()
-        .map(|s| s.is_gtk_enable_animations())
-        .unwrap_or(true);
-    if !animations {
-        return;
-    }
-    main_row.add_css_class("vaanam-shaking");
-    if let Some(s) = &sky {
-        s.shake();
-    }
-    let mr = main_row.clone();
-    glib::timeout_add_local_once(Duration::from_millis(760), move || {
-        mr.remove_css_class("vaanam-shaking");
-    });
 }
 
 pub fn state_line(state: &Rc<RefCell<State>>) -> String {
     let s = state.borrow();
     let every = s.cfg.meteor_every;
-    let shake = s.cfg.meteor_shake;
     let shower = shower_now().map(|sh| sh.name).unwrap_or("-");
     let next = if every <= 0.0 {
         "never".to_string()
@@ -178,7 +149,7 @@ pub fn state_line(state: &Rc<RefCell<State>>) -> String {
         format!("{:.0}", meteors::next_gap(every, 0.5, shower_now().is_some()))
     };
     format!(
-        "METEORS every={} shake={} shower={} next={}",
-        every, shake, shower, next
+        "METEORS every={} shower={} next={}",
+        every, shower, next
     )
 }

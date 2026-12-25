@@ -84,9 +84,10 @@ fn contains_word_ci(hay: &str, word: &str) -> bool {
 // ---- secret detection ---------------------------------------------------
 
 #[allow(dead_code)]
-fn has_dash_password_space(line: &str) -> bool {
+/// `--password X`, `--token X`: the flag with a space after it.
+fn has_flag_value(line: &str, flag: &str) -> bool {
     let b = line.as_bytes();
-    let pat = b"--password";
+    let pat = flag.as_bytes();
     if b.len() < pat.len() {
         return false;
     }
@@ -297,10 +298,7 @@ fn has_kv(line: &str, key: &str) -> bool {
         if !ok {
             continue;
         }
-        let before_ok = i == 0 || !is_word_byte(h[i - 1]);
-        if !before_ok {
-            continue;
-        }
+        // Letters before the key count too: DB_PASSWORD=, GITHUB_TOKEN=.
         let mut j = i + k.len();
         while j < h.len() && h[j].is_ascii_whitespace() {
             j += 1;
@@ -325,6 +323,9 @@ pub fn is_secret_line(line: &str) -> bool {
         "secret",
         "api_key",
         "apikey",
+        "access_key",
+        "secret_key",
+        "_pwd",
     ] {
         if has_kv(line, key) {
             return true;
@@ -333,7 +334,7 @@ pub fn is_secret_line(line: &str) -> bool {
     if contains_ci(line, "authorization:") {
         return true;
     }
-    if has_dash_password_space(line) {
+    if ["--password", "--token", "--api-key"].iter().any(|f| has_flag_value(line, f)) {
         return true;
     }
     if contains_ci(line, "-----begin") {
@@ -1234,5 +1235,15 @@ mod tests {
         let v = r.suggest("ls", None, 100, 10);
         assert_eq!(v.len(), 2);
         assert_eq!(v[0], "ls -la");
+    }
+
+    #[test]
+    fn secrets_with_a_prefix_or_after_a_space() {
+        for l in ["export DB_PASSWORD=hunter2", "PGPASSWORD=x psql -h db", "export GITHUB_TOKEN=abc", "AWS_SECRET_ACCESS_KEY=zz aws s3 ls", "mytool --token abc123", "x --api-key 5"] {
+            assert!(is_secret_line(l), "{}", l);
+        }
+        for l in ["pwd", "echo $PWD", "OLDPWD=/tmp ls", "git log --token-count", "ls tokens/"] {
+            assert!(!is_secret_line(l), "{}", l);
+        }
     }
 }

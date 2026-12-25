@@ -132,6 +132,15 @@ fn merge_ranges(mut ranges: Vec<(usize, usize)>) -> Vec<(usize, usize)> {
 }
 
 #[allow(dead_code)] // omni API: used by tests and the palette
+/// What a new person sees first in the empty bar: things worth to find, not `Copy` and `Quit`.
+fn first_look(id: &str) -> usize {
+    const FIRST: [&str; 10] =
+        ["ask-ai", "split-right", "new-tab", "lens", "starmap", "kolam-day", "next-sky", "ssh", "settings", "shortcuts"];
+    let last = ["quit", "copy", "paste", "select-all", "close-pane"].contains(&id);
+    FIRST.iter().position(|f| *f == id).unwrap_or(if last { 200 } else { 100 })
+}
+
+#[allow(dead_code)] // omni API: used by tests and the palette
 fn start_page(entries: &[Entry], kind_filter: Option<What>, limit: usize) -> Vec<Hit> {
     let mut hits = Vec::new();
     if kind_filter.is_none() || kind_filter == Some(What::Task) {
@@ -207,6 +216,7 @@ fn start_page(entries: &[Entry], kind_filter: Option<What>, limit: usize) -> Vec
                 .uses
                 .cmp(&entries[a].uses)
                 .then_with(|| entries[b].t.cmp(&entries[a].t))
+                .then_with(|| first_look(&entries[a].id).cmp(&first_look(&entries[b].id)))
                 .then_with(|| {
                     entries[a]
                         .title

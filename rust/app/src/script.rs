@@ -149,8 +149,6 @@ pub(crate) fn run_script_step(
         }
     } else if step == "meteors?" {
         println!("{}", meteorglue::state_line(state));
-    } else if step == "shake" {
-        meteorglue::do_shake(state);
     } else if step == "veil?" {
         let sky = state.borrow().sky.clone();
         match sky {
@@ -367,9 +365,10 @@ pub(crate) fn run_script_step(
                 None => "why=no-prompt fg=- prompt=- keyed=false".to_string(),
             }
         };
+        let vi = active_term(state).is_some_and(|t| t.ghost().is_vi());
         println!(
-            "GHOST visible={} typed={} suffix={} {}",
-            visible, typed_s, suffix_s, dbg
+            "GHOST visible={} typed={} suffix={} {} vi={}",
+            visible, typed_s, suffix_s, dbg, vi
         );
     } else if step == "panes?" {
         let s = state.borrow();
@@ -869,7 +868,7 @@ pub(crate) fn run_script_step(
                 .iter()
                 .map(|t| t.panes.len().to_string())
                 .collect();
-            let save_ok = s.session_save_ok;
+            let save_ok = s.session_save_ok.get();
             let last_bytes = s.session_last_bytes.get();
             (restored, tabs, panes.join(","), save_ok, last_bytes)
         };
@@ -991,15 +990,23 @@ pub(crate) fn run_script_step(
         println!("{}", flow::eta_debug(state));
     } else if step == "sticky?" {
         println!("{}", extras::sticky_line(state));
+    } else if step == "panic" {
+        crate::timers::timeout_add_local_once(Duration::from_millis(1), || panic!("test of the net"));
+    } else if step == "die" {
+        // As the system does when memory runs out: no last word.
+        // SAFETY: ends this process.
+        unsafe {
+            libc::kill(libc::getpid(), libc::SIGKILL);
+        }
     } else if step == "save" {
-        if state.borrow().session_save_ok {
+        if state.borrow().session_save_ok.get() {
             save_session(state);
             println!("SAVE ok");
         } else {
             println!("SAVE off");
         }
     } else if step == "quit" {
-        if state.borrow().session_save_ok {
+        if state.borrow().session_save_ok.get() {
             save_session(state);
         }
         return true;
@@ -1009,21 +1016,32 @@ pub(crate) fn run_script_step(
     false
 }
 
+/// The end of a script is a normal end: the shells end too.
+fn leave() -> ! {
+    crate::anchor::bye();
+    std::process::exit(0);
+}
+
+/// The pause after a step. VAANAM_SCRIPT_GAP=MS makes a stress test fast.
+fn step_gap() -> u64 {
+    std::env::var("VAANAM_SCRIPT_GAP").ok().and_then(|v| v.parse().ok()).unwrap_or(600)
+}
+
 pub(crate) fn schedule_script(
     steps: Rc<Vec<String>>,
     idx: Rc<RefCell<usize>>,
     state: Rc<RefCell<State>>,
     delay_ms: u64,
 ) {
-    glib::timeout_add_local(Duration::from_millis(delay_ms), move || {
+    crate::timers::timeout_add_local(Duration::from_millis(delay_ms), move || {
         let i = *idx.borrow();
         if i >= steps.len() {
-            std::process::exit(0);
+            leave();
         }
         let step = steps[i].clone();
         *idx.borrow_mut() = i + 1;
 
-        let mut next_delay = 600u64;
+        let mut next_delay = step_gap();
         if let Some(ms_str) = step.strip_prefix("wait:") {
             match ms_str.parse::<u64>() {
                 Ok(ms) => next_delay = ms,
@@ -1032,12 +1050,12 @@ pub(crate) fn schedule_script(
         } else {
             let quit = run_script_step(&step, &state);
             if quit {
-                std::process::exit(0);
+                leave();
             }
         }
 
         if *idx.borrow() >= steps.len() {
-            std::process::exit(0);
+            leave();
         }
         schedule_script(steps.clone(), idx.clone(), state.clone(), next_delay);
         glib::ControlFlow::Break
@@ -1088,7 +1106,7 @@ pub(crate) fn run_script(
         .filter(|s| !s.is_empty())
         .collect();
     if steps.is_empty() {
-        std::process::exit(0);
+        leave();
     }
     let steps = Rc::new(steps);
     let idx = Rc::new(RefCell::new(0usize));

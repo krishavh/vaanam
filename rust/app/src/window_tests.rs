@@ -444,3 +444,42 @@ mod session_tests {
         );
     }
 }
+
+#[test]
+fn a_script_has_its_own_name_in_the_close_question() {
+    assert_eq!(crate::script_name("./deploy.sh now").as_deref(), Some("deploy.sh"));
+    assert_eq!(crate::script_name("bash -i tools/run.sh").as_deref(), Some("run.sh"));
+    assert_eq!(crate::script_name("").as_deref(), Some("a script"));
+    assert_eq!(crate::script_name("bash"), None);
+    assert_eq!(crate::script_name("/bin/zsh -l"), None);
+    assert_eq!(crate::script_name("sudo -i"), None);
+}
+
+#[test]
+fn one_window_owns_the_session_file() {
+    let d = std::env::temp_dir().join(format!("vaanam-lock-{}", std::process::id()));
+    let p = d.join("session.json");
+    let (first, other) = crate::sessionglue::lock_session(&p);
+    assert!(first.is_some() && !other);
+    let (second, other) = crate::sessionglue::lock_session(&p);
+    assert!(second.is_none() && other, "a second window starts fresh");
+    drop(first);
+    let (third, other) = crate::sessionglue::lock_session(&p);
+    assert!(third.is_some() && !other, "free after the first window closed");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn the_import_leaves_a_file_with_a_mistake_alone() {
+    let d = std::env::temp_dir().join(format!("vaanam-imp-{}", std::process::id()));
+    let cfg = d.join(".config/vaanam");
+    std::fs::create_dir_all(d.join(".config/kitty")).unwrap();
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::write(d.join(".config/kitty/kitty.conf"), "font_family TestMono\nfont_size 13\n").unwrap();
+    let broken = "{\"theme\": \"kolam\",}";
+    std::fs::write(cfg.join("config.json"), broken).unwrap();
+    let (out, code) = crate::cli::run_import(&d, &cfg, false, false);
+    assert_eq!(std::fs::read_to_string(cfg.join("config.json")).unwrap(), broken);
+    assert!(code == 1 && out.contains("nothing changed"), "{} {}", code, out);
+    let _ = std::fs::remove_dir_all(&d);
+}

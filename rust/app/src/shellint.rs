@@ -203,6 +203,8 @@ fi
 
 if [ "${VAANAM_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${_vaanam_loaded:-}" ]; then
     _vaanam_loaded=1
+    # Readline reads ~/.inputrc now, so that vi mode is known at the first prompt.
+    bind -q abort > /dev/null 2>&1
     _vaanam_x=x
     _vaanam_n=0
     _vaanam_k=0
@@ -279,7 +281,9 @@ if [ "${VAANAM_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${_vaanam_loaded:-}" ]; 
             _vaanam_update_prompt "$e"
         fi
         _vaanam_k=$((_vaanam_k + 1))
-        printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}"
+        local vi=
+        [[ -o vi ]] && vi='|vi'
+        printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}${vi}"
         _vaanam_h=${_vaanam_num:-0}
         return $e
     }
@@ -302,7 +306,8 @@ if [ "${VAANAM_SHELL_INTEGRATION:-1}" != "0" ] && [ -z "${_vaanam_loaded:-}" ]; 
     _vaanam_pc=$(declare -p PROMPT_COMMAND 2>/dev/null)
     case $_vaanam_pc in
         "declare -a"*) PROMPT_COMMAND=(_vaanam_post "${PROMPT_COMMAND[@]}") ;;
-        *) PROMPT_COMMAND="_vaanam_post${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
+        # Exported by some .bashrc files: a nested bash has the variable but not the function.
+        *) PROMPT_COMMAND='${_vaanam_loaded:+_vaanam_post}'"${PROMPT_COMMAND:+;$PROMPT_COMMAND}" ;;
     esac
     unset _vaanam_pc
 
@@ -525,7 +530,9 @@ _vaanam_precmd() {
         _vaanam_update_prompt "$e"
     fi
     _vaanam_k=$(( _vaanam_k + 1 ))
-    printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}"
+    local vi=
+    [[ "$(bindkey -lL main 2>/dev/null)" == *viins* ]] && vi='|vi'
+    printf '\033]666;%s=%s\033\\' "vte.ext.vaanam.prompt" "${_vaanam_k}${vi}"
     return $e
 }
 

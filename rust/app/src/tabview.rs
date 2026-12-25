@@ -1,5 +1,6 @@
 //! Tab strip widget for the Vaanam window: soft pill, mood signs, rename, drag and drop.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
@@ -105,7 +106,7 @@ fn stroke(cr: &cairo::Context) {
     }
 }
 
-fn hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
+pub(crate) fn hex_rgb(hex: &str) -> Option<(f64, f64, f64)> {
     let h = hex.trim().trim_start_matches('#');
     if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -126,7 +127,7 @@ fn max_chars_for(n_tabs: usize) -> usize {
     }
 }
 
-fn ellipsize_middle(s: &str, max: usize) -> String {
+pub(crate) fn ellipsize_middle(s: &str, max: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= max || max == 0 {
         return s.to_string();
@@ -221,13 +222,13 @@ impl TabEntry {
 
     fn cancel_timers(&self) {
         if let Some(id) = self.good_timer.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.clear_timer.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.fade_timer.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
     }
 }
@@ -317,43 +318,49 @@ impl TabStrip {
         {
             let weak = Rc::downgrade(&rc);
             rc.new_button.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(ts) = weak.upgrade() {
                     if let Some(cb) = ts.new_cb.borrow().as_ref() {
                         cb();
                     }
                 }
             });
+});
         }
 
         {
             let weak = Rc::downgrade(&rc);
             let scroll = gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::VERTICAL);
-            scroll.connect_scroll(move |_, _dx, dy| {
+            scroll.connect_scroll(move |_, _dx, dy| crate::crash::guard("scroll", || {
                 if let Some(ts) = weak.upgrade() {
                     let adj = ts.scrolled.hadjustment();
                     let step = 40.0;
                     adj.set_value((adj.value() + dy * step).min(adj.upper() - adj.page_size()).max(adj.lower()));
                 }
                 glib::Propagation::Stop
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             rc.scrolled.add_controller(scroll);
         }
 
         {
             let weak = Rc::downgrade(&rc);
             rc.root.connect_map(move |_| {
+ crate::crash::guard("map", || {
                 if let Some(ts) = weak.upgrade() {
                     ts.update_anim_timer();
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&rc);
             rc.root.connect_unmap(move |_| {
+ crate::crash::guard("unmap", || {
                 if let Some(ts) = weak.upgrade() {
                     ts.stop_anim_timer();
                 }
             });
+});
         }
 
         rc
@@ -405,9 +412,11 @@ impl TabStrip {
         ssh_bar.set_can_focus(false);
         ssh_bar.set_visible(false);
         ssh_bar.set_draw_func(|_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.0);
             let _ = (w, h);
         });
+});
 
         let sign = gtk4::DrawingArea::new();
         sign.set_size_request(SIGN_SIZE, SIGN_SIZE);
@@ -507,18 +516,21 @@ impl TabStrip {
             let weak = Rc::downgrade(&tab);
             let weak_ts = self.me.borrow().clone();
             sign.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if let Some(t) = weak.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         draw_sign(&t, &ts, cr, w, h);
                     }
                 }
             });
+});
         }
 
         // SSH bar drawing.
         {
             let weak = Rc::downgrade(&tab);
             ssh_bar.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if let Some(t) = weak.upgrade() {
                     if let Some((r, g, b)) = *t.ssh_color.borrow() {
                         cr.set_source_rgba(r, g, b, 0.9);
@@ -528,12 +540,14 @@ impl TabStrip {
                     }
                 }
             });
+});
         }
 
         // Drag lines drawing.
         {
             let weak_ts = self.me.borrow().clone();
             line_left.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if let Some(ts) = weak_ts.upgrade() {
                     let (r, g, b) = *ts.accent.borrow();
                     cr.set_source_rgba(r, g, b, 0.95);
@@ -541,10 +555,12 @@ impl TabStrip {
                     fill(cr);
                 }
             });
+});
         }
         {
             let weak_ts = self.me.borrow().clone();
             line_right.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if let Some(ts) = weak_ts.upgrade() {
                     let (r, g, b) = *ts.accent.borrow();
                     cr.set_source_rgba(r, g, b, 0.95);
@@ -552,6 +568,7 @@ impl TabStrip {
                     fill(cr);
                 }
             });
+});
         }
 
         // Hover.
@@ -559,18 +576,22 @@ impl TabStrip {
             let weak = Rc::downgrade(&tab);
             let motion = gtk4::EventControllerMotion::new();
             motion.connect_enter(move |_, _, _| {
+ crate::crash::guard("enter", || {
                 if let Some(t) = weak.upgrade() {
                     t.hover.set(true);
                     update_tab_visuals(&t);
                 }
             });
+});
             let weak = Rc::downgrade(&tab);
             motion.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
                 if let Some(t) = weak.upgrade() {
                     t.hover.set(false);
                     update_tab_visuals(&t);
                 }
             });
+});
             root.add_controller(motion);
         }
 
@@ -581,6 +602,7 @@ impl TabStrip {
             let click = gtk4::GestureClick::new();
             click.set_button(1);
             click.connect_released(move |_, _n, _x, _y| {
+ crate::crash::guard("released", || {
                 if let Some(t) = weak_tab.upgrade() {
                     // The second click of a rename: the entry keeps the focus.
                     if t.renaming.get() {
@@ -593,6 +615,7 @@ impl TabStrip {
                     }
                 }
             });
+});
             root.add_controller(click);
         }
 
@@ -603,6 +626,7 @@ impl TabStrip {
             let click = gtk4::GestureClick::new();
             click.set_button(1);
             click.connect_pressed(move |g, n, _x, _y| {
+ crate::crash::guard("pressed", || {
                 if n == 2 {
                     // Ours: the title bar under the tabs would maximise the window.
                     g.set_state(gtk4::EventSequenceState::Claimed);
@@ -613,6 +637,7 @@ impl TabStrip {
                     }
                 }
             });
+});
             root.add_controller(click);
         }
 
@@ -621,6 +646,7 @@ impl TabStrip {
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             close.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         if let Some(cb) = ts.close_cb.borrow().as_ref() {
@@ -629,6 +655,7 @@ impl TabStrip {
                     }
                 }
             });
+});
         }
 
         // Middle click close.
@@ -638,6 +665,7 @@ impl TabStrip {
             let click = gtk4::GestureClick::new();
             click.set_button(2);
             click.connect_pressed(move |g, _n, _x, _y| {
+ crate::crash::guard("pressed", || {
                 g.set_state(gtk4::EventSequenceState::Claimed);
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
@@ -647,6 +675,7 @@ impl TabStrip {
                     }
                 }
             });
+});
             root.add_controller(click);
         }
 
@@ -655,18 +684,21 @@ impl TabStrip {
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             entry.connect_activate(move |_| {
+ crate::crash::guard("activate", || {
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         ts.commit_rename(&t);
                     }
                 }
             });
+});
         }
         {
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             let focus = gtk4::EventControllerFocus::new();
             focus.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         if t.renaming.get() {
@@ -675,6 +707,7 @@ impl TabStrip {
                     }
                 }
             });
+});
             entry.add_controller(focus);
         }
         {
@@ -682,7 +715,7 @@ impl TabStrip {
             let weak_tab = Rc::downgrade(&tab);
             let key = gtk4::EventControllerKey::new();
             key.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key.connect_key_pressed(move |_, keyval, _keycode, _state| {
+            key.connect_key_pressed(move |_, keyval, _keycode, _state| crate::crash::guard("key_pressed", || {
                 if keyval == gdk::Key::Escape {
                     if let Some(t) = weak_tab.upgrade() {
                         if let Some(ts) = weak_ts.upgrade() {
@@ -692,7 +725,7 @@ impl TabStrip {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             entry.add_controller(key);
         }
 
@@ -716,17 +749,21 @@ impl TabStrip {
             let weak_ts = self.me.borrow().clone();
             let weak_icon = Rc::downgrade(&tab);
             drag.connect_drag_begin(move |src, _| {
+ crate::crash::guard("drag_begin", || {
                 if let Some(t) = weak_icon.upgrade() {
                     let picture = gtk4::WidgetPaintable::new(Some(&t.root)).current_image();
                     src.set_icon(Some(&picture), t.root.width() / 2, t.root.height() / 2);
                 }
             });
+});
             drag.connect_drag_end(move |_, _drag, _delete| {
+ crate::crash::guard("drag_end", || {
                 if let Some(ts) = weak_ts.upgrade() {
                     ts.dragging.set(None);
                     ts.hide_drop_lines();
                 }
             });
+});
             root.add_controller(drag);
         }
 
@@ -735,7 +772,7 @@ impl TabStrip {
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             let drop = gtk4::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
-            drop.connect_motion(move |_, x, _y| {
+            drop.connect_motion(move |_, x, _y| crate::crash::guard("motion", || {
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         if let Some(dragged) = ts.dragging.get() {
@@ -749,19 +786,21 @@ impl TabStrip {
                     }
                 }
                 gdk::DragAction::empty()
-            });
+            }).unwrap_or(gdk::DragAction::empty()));
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             drop.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         ts.hide_drop_line(&t);
                     }
                 }
             });
+});
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
-            drop.connect_drop(move |_, value, x, _y| {
+            drop.connect_drop(move |_, value, x, _y| crate::crash::guard("drop", || {
                 let text = value.get::<String>().unwrap_or_default();
                 let dragged = match parse_drag_id(&text) {
                     Some(id) => id,
@@ -781,7 +820,7 @@ impl TabStrip {
                     }
                 }
                 false
-            });
+            }).unwrap_or(false));
             root.add_controller(drop);
         }
 
@@ -816,12 +855,13 @@ impl TabStrip {
         if let Some(t) = self.find(id) {
             if t.mood.get().is_good() || t.mood.get().is_bad() || t.mood.get().is_bell() {
                 if let Some(old) = t.clear_timer.borrow_mut().take() {
-                    old.remove();
+                    old.stop();
                 }
                 let weak = Rc::downgrade(&t);
                 let weak_ts = self.me.borrow().clone();
-                let sid = glib::timeout_add_local_once(Duration::from_millis(1200), move || {
+                let sid = crate::timers::timeout_add_local_once(Duration::from_millis(1200), move || {
                     if let Some(t) = weak.upgrade() {
+                        t.clear_timer.borrow_mut().take();
                         if let Some(ts) = weak_ts.upgrade() {
                             if t.active.get() {
                                 ts.set_mood(t.id, Mood::Idle);
@@ -891,13 +931,13 @@ impl TabStrip {
             None => return,
         };
         if let Some(old) = t.clear_timer.borrow_mut().take() {
-            old.remove();
+            old.stop();
         }
         if let Some(old) = t.good_timer.borrow_mut().take() {
-            old.remove();
+            old.stop();
         }
         if let Some(old) = t.fade_timer.borrow_mut().take() {
-            old.remove();
+            old.stop();
         }
         t.mood.set(mood);
         t.good_alpha.set(1.0);
@@ -905,8 +945,9 @@ impl TabStrip {
         if mood.is_good() && t.active.get() {
             let weak = Rc::downgrade(&t);
             let weak_ts = self.me.borrow().clone();
-            let sid = glib::timeout_add_local_once(Duration::from_secs(4), move || {
+            let sid = crate::timers::timeout_add_local_once(Duration::from_secs(4), move || {
                 if let Some(t) = weak.upgrade() {
+                    t.good_timer.borrow_mut().take();
                     if let Some(ts) = weak_ts.upgrade() {
                         if t.mood.get().is_good() && t.active.get() {
                             ts.start_good_fade(&t);
@@ -1021,7 +1062,7 @@ impl TabStrip {
     fn scroll_into_view(&self, t: &Rc<TabEntry>) {
         self.scroll_now(t);
         let (me, tab) = (self.me.borrow().clone(), Rc::downgrade(t));
-        glib::timeout_add_local_once(Duration::from_millis(80), move || {
+        crate::timers::timeout_add_local_once(Duration::from_millis(80), move || {
             if let (Some(ts), Some(t)) = (me.upgrade(), tab.upgrade()) {
                 if t.active.get() {
                     ts.scroll_now(&t);
@@ -1093,16 +1134,16 @@ impl TabStrip {
 
     fn start_good_fade(&self, t: &Rc<TabEntry>) {
         if let Some(old) = t.fade_timer.borrow_mut().take() {
-            old.remove();
+            old.stop();
         }
         let weak = Rc::downgrade(t);
         let weak_ts = self.me.borrow().clone();
-        let sid = glib::timeout_add_local(Duration::from_millis(50), move || {
+        let sid = crate::timers::timeout_add_local(Duration::from_millis(50), move || {
             if let Some(t) = weak.upgrade() {
                 if let Some(ts) = weak_ts.upgrade() {
                     if !t.mood.get().is_good() || !t.active.get() {
                         if let Some(id) = t.fade_timer.borrow_mut().take() {
-                            id.remove();
+                            id.stop();
                         }
                         return glib::ControlFlow::Break;
                     }
@@ -1112,7 +1153,7 @@ impl TabStrip {
                     if a <= 0.0 {
                         ts.set_mood(t.id, Mood::Idle);
                         if let Some(id) = t.fade_timer.borrow_mut().take() {
-                            id.remove();
+                            id.stop();
                         }
                         return glib::ControlFlow::Break;
                     }
@@ -1135,7 +1176,7 @@ impl TabStrip {
         if need && self.root.is_mapped() {
             if self.anim_timer.borrow().is_none() {
                 let weak = self.me.borrow().clone();
-                let sid = glib::timeout_add_local(Duration::from_millis(83), move || {
+                let sid = crate::timers::timeout_add_local(Duration::from_millis(83), move || {
                     if let Some(ts) = weak.upgrade() {
                         if ts.destroyed.get() || !ts.root.is_mapped() {
                             ts.stop_anim_timer();
@@ -1169,7 +1210,7 @@ impl TabStrip {
 
     fn stop_anim_timer(&self) {
         if let Some(id) = self.anim_timer.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
     }
 

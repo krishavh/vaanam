@@ -26,6 +26,8 @@ pub struct Config {
     pub reactive: bool,
     pub hud: bool,
     pub confirm_close: bool,
+    /// Shells live on for ten minutes when the window dies (anchor.rs).
+    pub keep_shells: bool,
     pub confirm_risky: bool,
     pub scrollback: i64,
     pub shell: Option<String>,
@@ -60,7 +62,6 @@ pub struct Config {
     pub reading_light: bool,
     pub prompt: String,
     pub meteor_every: f64,
-    pub meteor_shake: bool,
     pub sticky: bool,
     pub cursor_trail: bool,
     pub expected_time: bool,
@@ -131,6 +132,7 @@ impl Config {
             reactive: true,
             hud: true,
             confirm_close: true,
+            keep_shells: true,
             confirm_risky: true,
             scrollback: 10000,
             shell: None,
@@ -164,9 +166,7 @@ impl Config {
             titlebar: "sky".to_string(),
             reading_light: true,
             prompt: "own".to_string(),
-            meteor_every: 6.0,
-            // On a Mac the tremble of the whole window is too strong: only the light of the meteor stays.
-            meteor_shake: !crate::os::is_mac(),
+            meteor_every: 0.0, // a big flash over the text is for who wants it
             sticky: true,
             cursor_trail: true,
             expected_time: true,
@@ -300,6 +300,9 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_bool(m, "confirm_close") {
         cfg.confirm_close = v;
+    }
+    if let Some(v) = get_bool(m, "keep_shells") {
+        cfg.keep_shells = v;
     }
     if let Some(v) = get_bool(m, "confirm_risky") {
         cfg.confirm_risky = v;
@@ -457,9 +460,6 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_f64(m, "meteor_every") {
         cfg.meteor_every = v.max(0.0).min(120.0);
     }
-    if let Some(v) = get_bool(m, "meteor_shake") {
-        cfg.meteor_shake = v;
-    }
     if let Some(v) = get_bool(m, "sticky") {
         cfg.sticky = v;
     }
@@ -491,6 +491,9 @@ pub fn load_from(dir: &Path) -> Config {
 
 pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
+    // Write through a link: many people keep their settings in a dotfiles folder.
+    let real = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let path = real.as_path();
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -508,7 +511,7 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
-        f.flush()?;
+        f.sync_all()?;
         Ok(())
     })();
     if let Err(e) = write_result {
@@ -522,7 +525,7 @@ pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-fn read_json_or_empty(path: &Path) -> Result<Map<String, Value>, String> {
+pub(crate) fn read_json_or_empty(path: &Path) -> Result<Map<String, Value>, String> {
     let text = match fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
@@ -1012,14 +1015,10 @@ mod tests {
     fn meteor_defaults_and_parse() {
         let d = tmp_dir("meteor");
         let c = load_from(&d);
-        assert!((c.meteor_every - 6.0).abs() < 1e-6);
-        assert_eq!(c.meteor_shake, !crate::os::is_mac());
-        let _ = fs::write(d.join("config.json"), r#"{"meteor_shake":true}"#);
-        assert!(load_from(&d).meteor_shake, "who wants it can have it, also on a Mac");
-        let _ = fs::write(d.join("config.json"), r#"{"meteor_every":0,"meteor_shake":false}"#);
-        let c = load_from(&d);
-        assert_eq!(c.meteor_every, 0.0);
-        assert!(!c.meteor_shake);
+        assert_eq!(c.meteor_every, 0.0, "no big meteor unless the person asks for it");
+        // An old file with the removed key still loads.
+        let _ = fs::write(d.join("config.json"), r#"{"meteor_every":6,"meteor_shake":true}"#);
+        assert!((load_from(&d).meteor_every - 6.0).abs() < 1e-6);
         let _ = fs::write(d.join("config.json"), r#"{"meteor_every":999}"#);
         let c = load_from(&d);
         assert!((c.meteor_every - 120.0).abs() < 1e-6);
@@ -1077,5 +1076,18 @@ mod tests {
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn a_linked_settings_file_stays_a_link() {
+        let d = std::env::temp_dir().join(format!("vaanam-link-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("dotfiles")).unwrap();
+        let (real, link) = (d.join("dotfiles/config.json"), d.join("config.json"));
+        std::fs::write(&real, "{}").unwrap();
+        let _ = std::os::unix::fs::symlink(&real, &link);
+        write_private(&link, "{\"theme\": \"ember\"}").unwrap();
+        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"theme\": \"ember\"}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

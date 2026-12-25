@@ -70,6 +70,10 @@ pub(crate) fn run_import(
         return ("nothing found\n".to_string(), 0);
     }
     let path = cfg_dir.join("config.json");
+    // A small mistake in the file must not cost the person all settings.
+    if let Err(e) = config::read_json_or_empty(&path) {
+        return (format!("nothing changed: {}\n", e), 1);
+    }
     let old_exists = path.is_file();
     let old_text = std::fs::read_to_string(&path).unwrap_or_default();
     let (new_text, applied, kept) = importer::apply_patch(&old_text, &patch, force);

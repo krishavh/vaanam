@@ -572,16 +572,20 @@ impl StarView {
         {
             let v = view.clone();
             area.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 v.on_draw(cr, w as f64, h as f64);
             });
+});
         }
 
         {
             let v = view.clone();
             let motion = gtk4::EventControllerMotion::new();
             motion.connect_motion(move |_c, x, y| {
+ crate::crash::guard("motion", || {
                 v.on_hover(x, y);
             });
+});
             area.add_controller(motion);
         }
 
@@ -589,8 +593,10 @@ impl StarView {
             let v = view.clone();
             let click = gtk4::GestureClick::new();
             click.connect_pressed(move |_c, _n, x, y| {
+ crate::crash::guard("pressed", || {
                 v.on_click(x, y);
             });
+});
             area.add_controller(click);
         }
 
@@ -844,7 +850,7 @@ impl StarView {
         let v = self.clone();
         let gen = self.inner.borrow().anim_gen;
         let area = self.area.clone();
-        self.area.add_tick_callback(move |_w, _clock| {
+        self.area.add_tick_callback(move |_w, _clock| crate::crash::guard("tick_callback", || {
             let (still, done) = {
                 let mut inner = v.inner.borrow_mut();
                 if !inner.open || inner.anim_gen != gen || !inner.animating {
@@ -867,7 +873,7 @@ impl StarView {
             } else {
                 glib::ControlFlow::Continue
             }
-        });
+        }).unwrap_or(glib::ControlFlow::Continue));
     }
 
     fn step_sel(&self, dx: i32, dy: i32) -> bool {
@@ -1020,7 +1026,7 @@ impl StarView {
 
     fn schedule_refresh_card(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        crate::timers::idle_add_local_once(move || {
             if let Some(v) = weak.upgrade() {
                 v.refresh_card();
             }

@@ -76,7 +76,7 @@ fn parse_leading_f64(s: &str) -> Option<f64> {
     t[..end].parse::<f64>().ok()
 }
 
-fn parse_font_with_size(s: &str) -> (Option<String>, Option<f64>) {
+pub(crate) fn parse_font_with_size(s: &str) -> (Option<String>, Option<f64>) {
     let t = strip_quotes(s).trim();
     if t.is_empty() {
         return (None, None);
@@ -285,7 +285,7 @@ fn has_program(name: &str) -> bool {
     false
 }
 
-fn parse_gnome(text: &str) -> Found {
+pub(crate) fn parse_gnome(text: &str) -> Found {
     let mut f = Found {
         source: "GNOME Terminal".to_string(),
         ..Default::default()
@@ -346,7 +346,7 @@ fn parse_gnome(text: &str) -> Found {
     f
 }
 
-fn parse_alacritty(text: &str) -> Found {
+pub(crate) fn parse_alacritty(text: &str) -> Found {
     let mut f = Found {
         source: "Alacritty".to_string(),
         ..Default::default()
@@ -441,7 +441,7 @@ fn parse_alacritty(text: &str) -> Found {
     f
 }
 
-fn parse_kitty(text: &str) -> Found {
+pub(crate) fn parse_kitty(text: &str) -> Found {
     let mut f = Found {
         source: "kitty".to_string(),
         ..Default::default()
@@ -529,7 +529,7 @@ fn parse_foot_font(s: &str) -> (Option<String>, Option<f64>) {
     }
 }
 
-fn parse_foot(text: &str) -> Found {
+pub(crate) fn parse_foot(text: &str) -> Found {
     let mut f = Found {
         source: "foot".to_string(),
         ..Default::default()
@@ -567,7 +567,7 @@ fn parse_foot(text: &str) -> Found {
     f
 }
 
-fn parse_ghostty(text: &str) -> Found {
+pub(crate) fn parse_ghostty(text: &str) -> Found {
     let mut f = Found {
         source: "Ghostty".to_string(),
         ..Default::default()
@@ -621,7 +621,7 @@ fn regex_capture_string(text: &str, pattern: &str) -> Option<String> {
     caps.get(1).map(|m| m.as_str().to_string())
 }
 
-fn parse_wezterm(text: &str) -> Found {
+pub(crate) fn parse_wezterm(text: &str) -> Found {
     let mut f = Found {
         source: "WezTerm".to_string(),
         ..Default::default()
@@ -647,7 +647,7 @@ fn parse_wezterm(text: &str) -> Found {
     f
 }
 
-fn parse_konsolerc(text: &str) -> Option<String> {
+pub(crate) fn parse_konsolerc(text: &str) -> Option<String> {
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
@@ -665,7 +665,7 @@ fn parse_konsolerc(text: &str) -> Option<String> {
     None
 }
 
-fn parse_konsole_profile(text: &str) -> Found {
+pub(crate) fn parse_konsole_profile(text: &str) -> Found {
     let mut f = Found {
         source: "Konsole".to_string(),
         ..Default::default()
@@ -735,7 +735,7 @@ fn json_bool(v: &Value, key: &str) -> Option<bool> {
     v.get(key).and_then(|x| x.as_bool())
 }
 
-fn parse_iterm2(text: &str) -> Found {
+pub(crate) fn parse_iterm2(text: &str) -> Found {
     let mut f = Found {
         source: "iTerm2".to_string(),
         ..Default::default()
@@ -799,7 +799,7 @@ fn parse_iterm2(text: &str) -> Found {
     f
 }
 
-fn clean_defaults_value(s: &str) -> String {
+pub(crate) fn clean_defaults_value(s: &str) -> String {
     s.trim().trim_matches('"').to_string()
 }
 
@@ -1194,7 +1194,8 @@ pub fn to_config_patch(f: &Found) -> Value {
     if let Some(blink) = f.cursor_blink {
         map.insert("cursor_blink".to_string(), Value::Bool(blink));
     }
-    if let Some(shell) = &f.shell {
+    // `fish --login` or a program that is gone is no shell to start: leave it out.
+    if let Some(shell) = f.shell.as_ref().filter(|s| crate::os::has_program(s)) {
         map.insert("shell".to_string(), Value::String(shell.clone()));
     }
     if let Some(op) = f.opacity {

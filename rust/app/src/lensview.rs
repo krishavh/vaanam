@@ -478,7 +478,12 @@ impl LensView {
         win_h: i32,
     ) {
         let w = PANEL_MAX_W.min((win_w - 60).max(320));
-        let h = PANEL_MAX_H.min((win_h - 70).max(240));
+        // As high as its rows, not a big empty box.
+        let lines = match &view {
+            View::Table(t) => t.rows.len() as i32,
+            View::Tree(_) => i32::MAX / 100,
+        };
+        let h = PANEL_MAX_H.min((win_h - 70).max(240)).min(190 + lines.min(500) * 40);
         self.root.set_size_request(w, h);
         self.root.set_visible(true);
         self.open.set(true);
@@ -651,7 +656,7 @@ impl LensView {
         let accent = self.accent.borrow().clone();
         let font = css_escape(&self.font.borrow());
         let css = format!(
-            ".vaanam-lens {{ background-image: none; background-color: rgba(9,12,21,0.965); border: 1px solid rgba(255,255,255,0.10); border-radius: 18px; padding: 14px; }}\n\
+            ".vaanam-lens {{ background-image: none; background-color: rgba(11,14,24,0.985); border: 1px solid rgba(255,255,255,0.14); border-radius: 18px; padding: 14px; box-shadow: 0 18px 60px rgba(0,0,0,0.60), 0 0 0 4000px rgba(3,5,10,0.52); }}\n\
              .vaanam-lens-title {{ font-family: \"{}\"; font-size: 13px; color: rgba(255,255,255,0.90); }}\n\
              .vaanam-lens-count {{ font-family: \"{}\"; font-size: 11px; color: rgba(255,255,255,0.55); }}\n\
              .vaanam-lens-filter {{ background-image: none; background-color: rgba(255,255,255,0.06); border-radius: 9px; padding: 7px 10px; font-size: 12px; color: rgba(255,255,255,0.90); border: none; outline: none; }}\n\
@@ -677,8 +682,9 @@ impl LensView {
              .vaanam-lens-btn {{ background-image: none; background-color: rgba(255,255,255,0.06); border: none; border-radius: 8px; padding: 5px 10px; font-size: 11px; color: rgba(255,255,255,0.75); box-shadow: none; }}\n\
              .vaanam-lens-btn:hover {{ background-image: none; background-color: rgba(255,255,255,0.12); }}\n\
              .vaanam-lens-bar {{ min-height: 3px; }}\n\
-             .vaanam-lens-bar trough {{ background-image: none; background-color: rgba(255,255,255,0.06); border-radius: 2px; min-height: 3px; }}\n\
-             .vaanam-lens-bar block {{ background-image: none; background-color: {}; border-radius: 2px; min-height: 3px; }}\n",
+             .vaanam-lens-bar trough {{ background-image: none; background-color: rgba(255,255,255,0.07); border: none; box-shadow: none; padding: 0; border-radius: 2px; min-height: 3px; }}\n\
+             .vaanam-lens-bar block.empty {{ background-image: none; background-color: transparent; border: none; box-shadow: none; }}\n\
+             .vaanam-lens-bar block.filled, .vaanam-lens-bar block.low, .vaanam-lens-bar block.high, .vaanam-lens-bar block.full {{ background-image: none; background-color: {}; border: none; box-shadow: none; border-radius: 2px; min-height: 3px; }}\n",
             font,
             font,
             accent,
@@ -695,7 +701,7 @@ impl LensView {
             font,
             font,
             font,
-            accent_rgba(&accent, 0.40)
+            accent_rgba(&accent, 0.75)
         );
         crate::omarchy::style(&self.css, &css);
     }
@@ -707,19 +713,21 @@ impl LensView {
     fn wire_filter(&self) {
         let weak = self.weak.borrow().clone();
         self.filter.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
             if let Some(view) = weak.upgrade() {
                 let text = e.text().to_string();
                 *view.query.borrow_mut() = text;
                 view.refresh();
             }
         });
+});
     }
 
     fn wire_keys(&self) {
         let weak = self.weak.borrow().clone();
         let key_ctl = gtk4::EventControllerKey::new();
         key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-        key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+        key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
             let view = match weak.upgrade() {
                 Some(v) => v,
                 None => return glib::Propagation::Proceed,
@@ -752,7 +760,7 @@ impl LensView {
             } else {
                 glib::Propagation::Proceed
             }
-        });
+        }).unwrap_or(glib::Propagation::Proceed));
         self.root.add_controller(key_ctl);
     }
 
@@ -801,6 +809,7 @@ impl LensView {
             let weak = self.weak.borrow().clone();
             let col_idx = ci;
             factory.connect_setup(move |_, item| {
+ crate::crash::guard("setup", || {
                 let list_item = match item.downcast_ref::<ListItem>() {
                     Some(li) => li.clone(),
                     None => return,
@@ -827,17 +836,21 @@ impl LensView {
                 let weak_c = weak.clone();
                 let gesture = gtk4::GestureClick::new();
                 gesture.connect_released(move |_g, _n, _x, _y| {
+ crate::crash::guard("released", || {
                     if let Some(view) = weak_c.upgrade() {
                         let pos = list_item.position();
                         view.copy_cell_at(pos as usize, col_idx);
                     }
                 });
+});
                 cell.add_controller(gesture);
             });
+});
 
             let weak_b = self.weak.borrow().clone();
             let col_b = ci;
             factory.connect_bind(move |_, item| {
+ crate::crash::guard("bind", || {
                 let list_item = match item.downcast_ref::<ListItem>() {
                     Some(li) => li,
                     None => return,
@@ -906,6 +919,7 @@ impl LensView {
                     }
                 }
             });
+});
 
             let column = ColumnViewColumn::new(None::<&str>, Some(factory));
             column.set_resizable(true);
@@ -941,6 +955,7 @@ impl LensView {
         let factory = SignalListItemFactory::new();
         let weak = self.weak.borrow().clone();
         factory.connect_setup(move |_, item| {
+ crate::crash::guard("setup", || {
             let list_item = match item.downcast_ref::<ListItem>() {
                 Some(li) => li.clone(),
                 None => return,
@@ -972,16 +987,20 @@ impl LensView {
             let list_item = list_item.downgrade();
             let gesture = gtk4::GestureClick::new();
             gesture.connect_released(move |_g, _n, _x, _y| {
+ crate::crash::guard("released", || {
                 if let (Some(view), Some(list_item)) = (weak_c.upgrade(), list_item.upgrade()) {
                     let pos = list_item.position() as usize;
                     view.tree_click(pos);
                 }
             });
+});
             row.add_controller(gesture);
         });
+});
 
         let weak_b = self.weak.borrow().clone();
         factory.connect_bind(move |_, item| {
+ crate::crash::guard("bind", || {
             let list_item = match item.downcast_ref::<ListItem>() {
                 Some(li) => li,
                 None => return,
@@ -1044,6 +1063,7 @@ impl LensView {
                 ValueKind::Container => val.add_css_class("vaanam-lens-tree-str"),
             }
         });
+});
 
         let list = ListView::new(Some(selection.clone()), Some(factory));
         list.add_css_class("vaanam-lens-tree");
@@ -1082,10 +1102,12 @@ impl LensView {
             let weak_c = weak.clone();
             let kind_s = kind.to_string();
             btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(view) = weak_c.upgrade() {
                     view.export(kind_s.as_str());
                 }
             });
+});
             self.footer.append(&btn);
         }
     }
@@ -1185,6 +1207,7 @@ impl LensView {
         click.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let weak = self.weak.borrow().clone();
         click.connect_pressed(move |g, _, x, y| {
+ crate::crash::guard("pressed", || {
             let Some(list) = g.widget() else {
                 return;
             };
@@ -1205,6 +1228,7 @@ impl LensView {
                 i += 1;
             }
         });
+});
         view.add_controller(click);
     }
 

@@ -4,6 +4,7 @@
 // state from both the GTK suspended signal and the macOS visibility poll, so frame pacing
 // can be measured on a locked screen. The state is still recorded and traced.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_void, CStr};
@@ -295,10 +296,6 @@ pub struct Sky {
     fireball_strength: Cell<f32>,
     fireball_seed: Cell<f32>,
     fireball_flight: Cell<f32>,
-    fireball_flared: Cell<bool>,
-    flare_cb: RefCell<Option<Box<dyn Fn(f32)>>>,
-    shake_amp: Cell<f32>,
-    shake_t: Cell<f32>,
     moon_set: Cell<Option<f32>>,
     moon: Cell<f32>,
     moon_alpha: Cell<f32>,
@@ -432,10 +429,6 @@ impl Sky {
             fireball_strength: Cell::new(0.0),
             fireball_seed: Cell::new(0.0),
             fireball_flight: Cell::new(1.2),
-            fireball_flared: Cell::new(false),
-            flare_cb: RefCell::new(None),
-            shake_amp: Cell::new(0.0),
-            shake_t: Cell::new(0.0),
             moon_set: Cell::new(None),
             moon: Cell::new(0.0),
             moon_alpha: Cell::new(0.0),
@@ -504,28 +497,33 @@ impl Sky {
 
         let weak = Rc::downgrade(&sky);
         area.connect_realize(move |area| {
+ crate::crash::guard("realize", || {
             if let Some(sky) = weak.upgrade() {
                 sky.on_realize(area);
             }
         });
+});
 
         let weak = Rc::downgrade(&sky);
         area.connect_unrealize(move |area| {
+ crate::crash::guard("unrealize", || {
             if let Some(sky) = weak.upgrade() {
                 sky.on_unrealize(area);
             }
         });
+});
 
         let weak = Rc::downgrade(&sky);
-        area.connect_render(move |area, _ctx| {
+        area.connect_render(move |area, _ctx| crate::crash::guard("render", || {
             if let Some(sky) = weak.upgrade() {
                 sky.on_render(area);
             }
             glib::Propagation::Stop
-        });
+        }).unwrap_or(glib::Propagation::Stop));
 
         let weak = Rc::downgrade(&sky);
         area.connect_resize(move |_area, _w, _h| {
+ crate::crash::guard("resize", || {
             if let Some(sky) = weak.upgrade() {
                 sky.skip_trail();
                 if sky.visible_hint.get() {
@@ -533,6 +531,7 @@ impl Sky {
                 }
             }
         });
+});
 
         sky
     }
@@ -661,7 +660,6 @@ impl Sky {
         self.fireball_strength.set(s);
         self.fireball_seed.set(rand_f32());
         self.fireball_flight.set(1.2);
-        self.fireball_flared.set(false);
     }
 
     /// Start a fireball already at `age` seconds (for pictures and tests).
@@ -672,22 +670,9 @@ impl Sky {
         self.fireball_strength.set(s);
         self.fireball_seed.set(rand_f32());
         self.fireball_flight.set(1.2);
-        self.fireball_flared.set(age >= 1.2);
     }
 
     /// Called once when the fireball's age passes its flight time (the flare).
-    pub fn connect_flare<F: Fn(f32) + 'static>(&self, f: F) {
-        if let Ok(mut cb) = self.flare_cb.try_borrow_mut() {
-            *cb = Some(Box::new(f));
-        }
-    }
-
-    /// A decaying offset added to u_parallax for a moment (the window shake).
-    pub fn shake(&self) {
-        self.shake_amp.set(0.004);
-        self.shake_t.set(0.0);
-    }
-
     pub fn set_veil(&self, rect: [f32; 4], strength: f32) {
         let s = strength.clamp(0.0, 1.0);
         // Called once a second: only a change is activity, or the sky never gets calm.
@@ -1061,14 +1046,16 @@ impl Sky {
         self.suspended_connected.set(true);
         let weak = Rc::downgrade(self);
         win.connect_suspended_notify(move |w| {
+ crate::crash::guard("suspended_notify", || {
             if let Some(sky) = weak.upgrade() {
                 sky.on_suspended_changed(w.is_suspended());
             }
         });
+});
         self.on_suspended_changed(win.is_suspended());
     }
 
-    fn is_suspended(&self) -> bool {
+    pub(crate) fn is_suspended(&self) -> bool {
         (self.susp_gtk.get() || self.susp_mac.get()) && !self.ignore_hidden
     }
 
@@ -1125,7 +1112,7 @@ impl Sky {
         }
         let weak = Rc::downgrade(self);
         let area_c = area.clone();
-        let id = glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
+        let id = crate::timers::timeout_add_local(std::time::Duration::from_millis(1000), move || {
             let sky = match weak.upgrade() {
                 Some(s) => s,
                 None => return glib::ControlFlow::Break,
@@ -1209,13 +1196,13 @@ impl Sky {
 
     fn on_unrealize(self: &Rc<Self>, area: &GLArea) {
         if let Some(id) = self.tick_id.take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.timer_id.take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.mac_vis_timer.take() {
-            id.remove();
+            id.stop();
         }
         area.make_current();
         if let Some(err) = area.error() {
@@ -1307,9 +1294,6 @@ impl Sky {
         if fa >= 0.0 && fa < 7.0 {
             return true;
         }
-        if self.shake_amp.get() > 1e-5 {
-            return true;
-        }
         false
     }
 
@@ -1347,10 +1331,10 @@ impl Sky {
 
     fn apply_pacing(self: &Rc<Self>) {
         if let Some(id) = self.tick_id.take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.timer_id.take() {
-            id.remove();
+            id.stop();
         }
         self.next_due_us.set(None);
         if !self.visible_hint.get() || self.is_suspended() {
@@ -1372,13 +1356,13 @@ impl Sky {
         let kind = pacing_kind(target, self.fps.get());
         if kind == "clock" {
             let weak = Rc::downgrade(self);
-            let id = self.area.add_tick_callback(move |area, clock| {
+            let id = self.area.add_tick_callback(move |area, clock| crate::crash::guard("tick_callback", || {
                 if let Some(sky) = weak.upgrade() {
                     sky.on_tick(area, clock)
                 } else {
                     glib::ControlFlow::Break
                 }
-            });
+            }).unwrap_or(glib::ControlFlow::Continue));
             self.tick_id.set(Some(id));
             if trace_sky() {
                 eprintln!("vaanam-rs: sky pacing clock {} fps", target_u);
@@ -1386,7 +1370,7 @@ impl Sky {
         } else {
             let interval = (1000 / target_u.max(1)) as u64;
             let weak = Rc::downgrade(self);
-            let id = glib::timeout_add_local(std::time::Duration::from_millis(interval), move || {
+            let id = crate::timers::timeout_add_local(std::time::Duration::from_millis(interval), move || {
                 if let Some(sky) = weak.upgrade() {
                     sky.on_timer()
                 } else {
@@ -1606,18 +1590,8 @@ impl Sky {
                 if age > 7.0 {
                     self.fireball_age.set(-1.0);
                     self.fireball_strength.set(0.0);
-                    self.fireball_flared.set(false);
                 } else {
                     self.fireball_age.set(age);
-                    if !self.fireball_flared.get() && age >= self.fireball_flight.get() {
-                        self.fireball_flared.set(true);
-                        let s = self.fireball_strength.get();
-                        if let Ok(cb) = self.flare_cb.try_borrow() {
-                            if let Some(f) = cb.as_ref() {
-                                f(s);
-                            }
-                        }
-                    }
                 }
             }
 
@@ -1670,17 +1644,6 @@ impl Sky {
 
         if self.intro.get() < 1.0 {
             self.intro.set((self.intro.get() + dt / 1.6).min(1.0));
-        }
-
-        if self.shake_amp.get() > 0.0 {
-            let t = self.shake_t.get() + dt;
-            self.shake_t.set(t);
-            let amp = 0.004 * (1.0 - (t / 0.75).min(1.0));
-            if t >= 0.75 {
-                self.shake_amp.set(0.0);
-            } else {
-                self.shake_amp.set(amp);
-            }
         }
 
         let vs = self.veil_strength.get();
@@ -2059,18 +2022,7 @@ impl Sky {
                         1.0 - cursor_shown[1],
                         cursor_vis,
                     );
-                    let shake = self.shake_amp.get();
-                    let sx = if shake > 0.0 {
-                        (self.time.get() * 47.0).sin() * shake
-                    } else {
-                        0.0
-                    };
-                    let sy = if shake > 0.0 {
-                        (self.time.get() * 61.0).cos() * shake
-                    } else {
-                        0.0
-                    };
-                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0] + sx, par[1] + sy);
+                    set_uniform_2f(&st.gl, &mut st.locs, post, "u_parallax", par[0], par[1]);
                     set_uniform_4fv(&st.gl, &mut st.locs, post, "u_ripples", &rvals);
                     let mut mvals = Vec::with_capacity(12);
                     if let Ok(meteors) = self.meteors.try_borrow() {

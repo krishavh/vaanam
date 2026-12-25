@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
 ```
 
 It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
-`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.9.3_amd64.deb`.
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.9.4_amd64.deb`.
 
 **Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
@@ -59,7 +59,7 @@ windows stay open. It asks GitHub only when you do this.
 | --- | --- |
 | ![Kolam](site/img/kolam.webp) | **Kolam**, the default. A wheel of three parts: a heart, a braid and a ring of petals. They turn against each other and change at different times. Where two lines cross, one goes over and the other under. The designs come from construction rules, not from a list, so they do not run out. The *Kolam* button at the top switches to another sky and back. |
 | ![Nine skies from Tamil poems](site/img/kolam-skies.webp) | **Nine skies from Tamil poems.** Oil lamps on every dot, honey light over blue kurinji flowers, a jasmine vine after rain, a lotus of light on still water, a crab that draws on the beach until the wave comes, rice flour before dawn. [Where they come from](docs/KOLAM.md). |
-| ![Ursid](site/img/ursid.webp) | **Ursid**: an evening after the Ursid meteor shower. Every few minutes a fireball comes out of the Little Bear, bursts, lights up the clouds and the palms, and the window trembles for a moment. On the nights of real meteor showers they come more often. |
+| ![Ursid](site/img/ursid.webp) | **Ursid**: an evening after the Ursid meteor shower. With `"meteor_every": 6` a fireball comes out of the Little Bear every few minutes and lights up the clouds and the palms, more often on the nights of real meteor showers. |
 | ![Sky](site/img/sky.webp) | **Sky** follows the real time of day, and at night the moon has its real phase. |
 | ![Singularity](site/img/singularity.webp) | **Singularity**, a black hole that bends the starlight around it. Also: Monsoon (rain on the window), Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha. |
 
@@ -88,8 +88,8 @@ server if you have one. The [guide](docs/GUIDE.md) has all of it.
 ## Make it yours
 
 `Ctrl+Shift+Y` changes the sky and `Ctrl+,` opens the settings. They are all in one small file, `~/.config/vaanam/config.json`; the
-window follows the file while you edit it. For example `{"theme": "kolam"}`, `{"meteor_every": 0}` (no
-big meteors), `{"meteor_shake": false}` (no trembling). At the first start Vaanam takes over font, text
+window follows the file while you edit it. For example `{"theme": "kolam"}`, `{"meteor_every": 6}` (big
+meteors). At the first start Vaanam takes over font, text
 size and shell from the terminal you use today. A sky is one shader file: [add your own](docs/ADDING-A-SKY.md).
 
 ## More

@@ -22,6 +22,13 @@ pub struct Decision {
     pub redactions: Vec<(usize, usize)>,
 }
 
+impl Decision {
+    /// The check itself failed: ask once, never block. A second Enter goes through.
+    pub fn check_failed() -> Decision {
+        make("run", Verdict::Confirm, "check-failed", "this line could not be checked", 2)
+    }
+}
+
 fn allow(kind: &'static str) -> Decision {
     Decision {
         kind,
@@ -374,13 +381,14 @@ fn redirect_targets(part: &str) -> Vec<(bool, String)> {
                     i = j + 1;
                     continue;
                 }
-                while j < bytes.len() && (bytes[j] as char).is_whitespace() {
+                // ASCII only: byte 0xA0 or 0x85 inside a Tamil letter is no white space.
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
                     j += 1;
                 }
                 let start = j;
                 while j < bytes.len() {
                     let ch = bytes[j] as char;
-                    if ch.is_whitespace() || ch == ';' || ch == '|' || ch == '&' || ch == '>' {
+                    if ch.is_ascii_whitespace() || ch == ';' || ch == '|' || ch == '&' || ch == '>' {
                         break;
                     }
                     j += 1;
@@ -3285,5 +3293,14 @@ mod tests {
         assert_eq!(d.rule, "rm-recursive");
         assert_eq!(run("rm /Volumes/Photos/a.txt").verdict, Verdict::Allow);
         assert_eq!(run("rm /Volumes/Photos/a.txt").rule, "");
+    }
+
+    #[test]
+    fn a_redirect_to_a_name_in_any_script() {
+        for n in ["கோலம்.txt", "voilà.txt", "全部.txt", "łódź.txt", "வரவு.txt"] {
+            assert_eq!(decide_run(&format!("echo hi > {}", n), "/tmp", "/home/me", false).verdict, Verdict::Allow, "{}", n);
+            decide_paste(&format!("ls > {}\nls", n), true);
+        }
+        assert_eq!(decide_run("echo x > /dev/sda", "/tmp", "/home/me", false).verdict, Verdict::Confirm);
     }
 }

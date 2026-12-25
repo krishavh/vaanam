@@ -118,29 +118,22 @@ impl World for RealWorld {
 
     fn list(&self, dir: &str) -> Vec<(String, bool, u64)> {
         let path = self.expand(dir);
-        let rd = match std::fs::read_dir(&path) {
-            Ok(r) => r,
-            Err(_) => return Vec::new(),
-        };
-        let mut out = Vec::new();
-        for ent in rd.take(5000) {
-            let ent = match ent {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let name = ent.file_name().to_string_lossy().into_owned();
-            if name.chars().any(|c| c.is_control()) {
-                continue;
+        crate::disk::ask(&path.to_string_lossy(), |dir| {
+            let mut out = Vec::new();
+            let Ok(rd) = std::fs::read_dir(dir) else { return out };
+            for ent in rd.take(5000).flatten() {
+                let name = ent.file_name().to_string_lossy().into_owned();
+                if name.chars().any(|c| c.is_control()) {
+                    continue;
+                }
+                let Ok(meta) = ent.metadata() else { continue };
+                let is_dir = crate::disk::entry_is_dir(&ent); // a link to a folder is a folder
+                let size = if is_dir { 0 } else { meta.len() };
+                out.push((name, is_dir, size));
             }
-            let meta = match ent.metadata() {
-                Ok(m) => m,
-                Err(_) => continue,
-            };
-            let is_dir = meta.is_dir();
-            let size = if is_dir { 0 } else { meta.len() };
-            out.push((name, is_dir, size));
-        }
-        out
+            out
+        })
+        .unwrap_or_default()
     }
 
     fn read(&self, path: &str) -> Option<String> {

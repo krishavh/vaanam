@@ -105,6 +105,16 @@ the first-run hint; `VAANAM_MAC_VIS=off` switches the macOS visibility poll off.
 After a change to `vaanam/keymap.py`, `vaanam/recipes.py` or the command table:
 `/usr/bin/python3 tools/gen_rust_data.py` (and `--check` to compare only).
 
+## Stress tests of the Rust window
+
+- `cargo test --release fuzz` sends nasty text (Tamil, emoji, half escapes, very long lines) through every text function.
+  `VAANAM_FUZZ=60` makes it long. Add each new text function to `calls()` in `rust/app/src/fuzz_tests.rs`.
+- `tools/rsmonkey.py --runs 6 --steps 400 [--mac]`: random actions in a real window, on the private screen only. One seed = one run
+  that can be repeated. `--die` kills the window at the end; the next window must show all its shells again.
+- Script steps for these tests: `panic` (an error inside a guarded callback), `die` (kill -9). `VAANAM_SCRIPT_GAP=20` makes a script fast,
+  `VAANAM_ANCHOR_DIR=DIR` keeps test shells away from the real ones.
+- A new shell script that opens windows must select the private screen itself, and stop when `WAYLAND_DISPLAY` is not `vaanam-test`.
+
 ## The on-device model
 
 ```

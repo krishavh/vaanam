@@ -1,5 +1,6 @@
 //! HUD side panel: clock, system gauges, top processes and session info.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
@@ -39,7 +40,7 @@ fn fmt_pct(v: f32) -> String {
     format!("{}%", n)
 }
 
-fn short_path(path: &str, home: &str, max_chars: usize) -> String {
+pub(crate) fn short_path(path: &str, home: &str, max_chars: usize) -> String {
     if max_chars == 0 {
         return String::new();
     }
@@ -653,7 +654,10 @@ impl Hud {
 
         let outer = gtk4::ScrolledWindow::new();
         // It scrolls in a low window, but without a bar: a bar that comes makes the panel wider and the text narrower.
-        outer.set_policy(gtk4::PolicyType::Never, gtk4::PolicyType::External);
+        // External also sideways, with a fixed width: no text of any length or font moves the terminal beside it.
+        outer.set_policy(gtk4::PolicyType::External, gtk4::PolicyType::External);
+        outer.set_propagate_natural_width(false);
+        outer.set_size_request(PANEL_W + 2 * MARGIN, -1);
         outer.set_child(Some(&root));
         outer.add_css_class("vhud-scroll");
         outer.set_hexpand(false);
@@ -705,10 +709,12 @@ impl Hud {
         {
             let weak = Rc::downgrade(&hud);
             hud.root.connect_scale_factor_notify(move |_| {
+ crate::crash::guard("scale_factor_notify", || {
                 if let Some(hud) = weak.upgrade() {
                     hud.render_all();
                 }
             });
+});
         }
         hud
     }
@@ -876,7 +882,7 @@ impl Hud {
                 }
             }
             let weak = self.self_weak.clone();
-            let id = glib::timeout_add_seconds_local(1, move || match weak.upgrade() {
+            let id = crate::timers::timeout_add_seconds_local(1, move || match weak.upgrade() {
                 Some(hud) => tick(&hud),
                 None => glib::ControlFlow::Break,
             });
@@ -884,12 +890,19 @@ impl Hud {
             self.render_all();
         } else {
             if let Some(id) = self.timer.take() {
-                id.remove();
+                id.stop();
             }
             let mut s = self.sampler.borrow_mut();
             if let Some(sampler) = s.take() {
                 sampler.stop();
             }
+        }
+    }
+
+    /// The window is hidden: the sampler starts no programs until it is back.
+    pub fn set_rest(&self, on: bool) {
+        if let Some(s) = self.sampler.borrow().as_ref() {
+            s.set_rest(on);
         }
     }
 

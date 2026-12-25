@@ -168,18 +168,20 @@ impl FindBar {
         {
             let weak = Rc::downgrade(&bar);
             entry.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
                 if let Some(bar_c) = weak.upgrade() {
                     let text = e.text().to_string();
                     bar_c.on_changed(&text);
                 }
             });
+});
         }
 
         {
             let weak = Rc::downgrade(&bar);
             let key_ctl = gtk4::EventControllerKey::new();
             key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                 let name = keyval.name().map(|s| s.to_string()).unwrap_or_default();
                 let shift = mods.contains(gtk4::gdk::ModifierType::SHIFT_MASK);
                 let action = match key_action(&name, shift) {
@@ -196,33 +198,39 @@ impl FindBar {
                     }
                 }
                 glib::Propagation::Stop
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             entry.add_controller(key_ctl);
         }
 
         {
             let weak = Rc::downgrade(&bar);
             up.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(bar_c) = weak.upgrade() {
                     bar_c.step(false);
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&bar);
             down.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(bar_c) = weak.upgrade() {
                     bar_c.step(true);
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&bar);
             close.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(bar_c) = weak.upgrade() {
                     bar_c.close();
                 }
             });
+});
         }
 
         bar

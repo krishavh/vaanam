@@ -1,5 +1,6 @@
 //! Kolam of the day: pure progress logic, cairo drawing and two GTK 4 views.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -428,6 +429,7 @@ impl Medallion {
         gesture.set_button(1);
         let weak = Rc::downgrade(&med);
         gesture.connect_released(move |_, _, _, _| {
+ crate::crash::guard("released", || {
             if let Some(m) = weak.upgrade() {
                 let cb = m.click_cb.borrow().clone();
                 if let Some(f) = cb {
@@ -435,6 +437,7 @@ impl Medallion {
                 }
             }
         });
+});
         med.picture.add_controller(gesture);
         med
     }
@@ -506,13 +509,13 @@ impl Medallion {
     #[cfg(test)]
     pub fn stop(&self) {
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
     }
 
     fn start_anim(&self) {
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
         let from = self.shown.get();
         let to = self.target.get();
@@ -521,7 +524,7 @@ impl Medallion {
         }
         let start = Instant::now();
         let weak = self.self_weak.clone();
-        let id = glib::timeout_add_local(Duration::from_millis(16), move || {
+        let id = crate::timers::timeout_add_local(Duration::from_millis(16), move || {
             let Some(m) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -592,7 +595,7 @@ impl Medallion {
 impl Drop for Medallion {
     fn drop(&mut self) {
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
     }
 }
@@ -758,26 +761,32 @@ impl KolamView {
         {
             let weak = Rc::downgrade(&view);
             save_btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(v) = weak.upgrade() {
                     v.save("png");
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&view);
             svg_btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(v) = weak.upgrade() {
                     v.save("svg");
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&view);
             close_btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(v) = weak.upgrade() {
                     v.close();
                 }
             });
+});
         }
 
         view
@@ -908,7 +917,7 @@ impl KolamView {
 
     fn start_big_anim(&self) {
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
         let idx = self.selected.get();
         let count = self
@@ -924,7 +933,7 @@ impl KolamView {
         self.render_big();
         let start = Instant::now();
         let weak = self.self_weak.clone();
-        let id = glib::timeout_add_local(Duration::from_millis(16), move || {
+        let id = crate::timers::timeout_add_local(Duration::from_millis(16), move || {
             let Some(v) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -994,10 +1003,12 @@ impl KolamView {
                 gesture.set_button(1);
                 let weak = Rc::downgrade(self);
                 gesture.connect_released(move |_, _, _, _| {
+ crate::crash::guard("released", || {
                     if let Some(v) = weak.upgrade() {
                         v.select(i);
                     }
                 });
+});
                 pic.add_controller(gesture);
                 cells.push(CellWidgets {
                     picture: pic,
@@ -1015,11 +1026,11 @@ impl KolamView {
         // big first, then calendar in idle portions
         self.start_big_anim();
         if let Some(id) = self.idle_id.take() {
-            id.remove();
+            id.stop();
         }
         let weak = Rc::downgrade(self);
         let mut next = 0usize;
-        let id = glib::idle_add_local(move || {
+        let id = crate::timers::idle_add_local(move || {
             let Some(v) = weak.upgrade() else {
                 return glib::ControlFlow::Break;
             };
@@ -1049,10 +1060,10 @@ impl KolamView {
         self.open.set(false);
         self.root.set_visible(false);
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.idle_id.take() {
-            id.remove();
+            id.stop();
         }
         let cb = self.closed_cb.borrow().clone();
         if let Some(f) = cb {
@@ -1161,10 +1172,10 @@ impl KolamView {
 impl Drop for KolamView {
     fn drop(&mut self) {
         if let Some(id) = self.timer.take() {
-            id.remove();
+            id.stop();
         }
         if let Some(id) = self.idle_id.take() {
-            id.remove();
+            id.stop();
         }
     }
 }

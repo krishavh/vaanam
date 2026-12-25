@@ -214,26 +214,32 @@ impl Sticky {
         if let Some(adj) = term.vadjustment() {
             let weak = Rc::downgrade(&rc);
             adj.connect_value_changed(move |_| {
+ crate::crash::guard("value_changed", || {
                 if let Some(s) = weak.upgrade() {
                     s.schedule_update();
                 }
             });
+});
             let weak = Rc::downgrade(&rc);
             adj.connect_changed(move |_| {
+ crate::crash::guard("changed", || {
                 if let Some(s) = weak.upgrade() {
                     s.schedule_update();
                 }
             });
+});
         }
 
         // Map draw.
         {
             let weak = Rc::downgrade(&rc);
             rc.map.set_draw_func(move |area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if let Some(s) = weak.upgrade() {
                     s.draw_map(area, cr, w, h);
                 }
             });
+});
         }
 
         // Map click and drag.
@@ -242,38 +248,46 @@ impl Sticky {
             let click = gtk4::GestureClick::new();
             click.set_button(0);
             click.connect_pressed(move |_, _n, x, y| {
+ crate::crash::guard("pressed", || {
                 if let Some(s) = weak.upgrade() {
                     s.map_click(x, y);
                 }
             });
+});
             rc.map.add_controller(click);
         }
         {
             let weak = Rc::downgrade(&rc);
             let drag = gtk4::GestureDrag::new();
             drag.connect_drag_update(move |_, _dx, dy| {
+ crate::crash::guard("drag_update", || {
                 if let Some(s) = weak.upgrade() {
                     s.map_drag(dy);
                 }
             });
+});
             rc.map.add_controller(drag);
         }
         {
             let weak = Rc::downgrade(&rc);
             let motion = gtk4::EventControllerMotion::new();
             motion.connect_enter(move |_, _x, _y| {
+ crate::crash::guard("enter", || {
                 if let Some(s) = weak.upgrade() {
                     s.map_hover.set(true);
                     s.map.queue_draw();
                 }
             });
+});
             let weak = Rc::downgrade(&rc);
             motion.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
                 if let Some(s) = weak.upgrade() {
                     s.map_hover.set(false);
                     s.map.queue_draw();
                 }
             });
+});
             rc.map.add_controller(motion);
         }
 
@@ -283,10 +297,12 @@ impl Sticky {
             let click = gtk4::GestureClick::new();
             click.set_button(0);
             click.connect_pressed(move |_, _n, _x, _y| {
+ crate::crash::guard("pressed", || {
                 if let Some(s) = weak.upgrade() {
                     s.header_click();
                 }
             });
+});
             rc.header.add_controller(click);
         }
 
@@ -350,7 +366,7 @@ impl Sticky {
         }
         self.pending.set(true);
         let weak = self.me.borrow().clone();
-        glib::idle_add_local_once(move || {
+        crate::timers::idle_add_local_once(move || {
             if let Some(s) = weak.upgrade() {
                 s.pending.set(false);
                 s.update();
@@ -444,7 +460,7 @@ impl Sticky {
         let start = self.header_opacity.get();
         let steps = (HEADER_FADE_MS / HEADER_FADE_STEP_MS).max(1);
         let mut step = 0u64;
-        glib::timeout_add_local(
+        crate::timers::timeout_add_local(
             std::time::Duration::from_millis(HEADER_FADE_STEP_MS),
             move || {
                 let s = match weak.upgrade() {

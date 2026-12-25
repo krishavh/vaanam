@@ -269,8 +269,11 @@ mac_install() {
     }
     trap 'rm -rf -- "${tmp:?}"' EXIT
     local dir="$tmp/vaanam"
-    echo "cloning source"
-    git clone --depth 1 https://github.com/krishavh/vaanam "$dir" || {
+    # The newest release, the same as on Linux. Without an answer: the main branch.
+    local tag
+    tag="$(curl -fsSL https://api.github.com/repos/krishavh/vaanam/releases/latest 2>/dev/null | grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')"
+    echo "cloning source ${tag}"
+    git clone --depth 1 ${tag:+--branch "$tag"} https://github.com/krishavh/vaanam "$dir" || {
         echo "error: git clone failed" >&2
         return 1
     }

@@ -4,7 +4,6 @@ use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{Orientation, Paned};
 use vte4::prelude::*;
@@ -299,7 +298,7 @@ fn first_leaf_widget(w: &gtk4::Widget) -> gtk4::Widget {
 fn set_ratio_position(paned: Paned, vertical_divider: bool, ratio: f64) {
     let ratio = ratio.clamp(0.1, 0.9);
     let paned_c = paned.clone();
-    glib::idle_add_local_once(move || {
+    crate::timers::idle_add_local_once(move || {
         let size = if vertical_divider {
             paned_c.width()
         } else {
@@ -309,7 +308,7 @@ fn set_ratio_position(paned: Paned, vertical_divider: bool, ratio: f64) {
             paned_c.set_position((size as f64 * ratio) as i32);
         } else {
             let paned_c2 = paned_c.clone();
-            glib::timeout_add_local_once(Duration::from_millis(30), move || {
+            crate::timers::timeout_add_local_once(Duration::from_millis(30), move || {
                 let size = if vertical_divider {
                     paned_c2.width()
                 } else {
@@ -344,7 +343,7 @@ impl PaneTree {
         // indented twice.
         {
             let c = container.clone();
-            glib::idle_add_local_once(move || {
+            crate::timers::idle_add_local_once(move || {
                 c.set_margin_top(0);
                 c.set_margin_bottom(0);
                 c.set_margin_start(0);
@@ -382,6 +381,7 @@ impl PaneTree {
         // Weak, because this closure lives on the terminal's own widget.
         let term_weak = Rc::downgrade(term);
         term.widget().connect_commit(move |_t, text, _size| {
+ crate::crash::guard("commit", || {
             let tree = match weak.upgrade() {
                 Some(t) => t,
                 None => return,
@@ -408,6 +408,7 @@ impl PaneTree {
                 t.feed_raw(text.as_bytes());
             }
         });
+});
     }
 
     pub fn widget(&self) -> gtk4::Widget {
@@ -634,6 +635,9 @@ impl PaneTree {
             if idx < terms.len() {
                 terms.remove(idx);
             }
+        }
+        term.close();
+        {
         }
 
         if let Some(nid) = new_active_id {

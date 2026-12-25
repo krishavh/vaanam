@@ -125,18 +125,19 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
     {
         let w = weak.clone();
         let hover = hover.clone();
-        files.connect_enter(move |_t, _x, _y| {
+        files.connect_enter(move |_t, _x, _y| crate::crash::guard("enter", || {
             hover.set(hover_enter(hover.get()));
             if let Some(w) = w.upgrade() {
                 w.add_css_class("vaanam-drop");
             }
             gdk::DragAction::COPY
-        });
+        }).unwrap_or(gdk::DragAction::empty()));
     }
     {
         let w = weak.clone();
         let hover = hover.clone();
         files.connect_leave(move |_t| {
+ crate::crash::guard("leave", || {
             let (n, remove) = hover_leave(hover.get());
             hover.set(n);
             if remove {
@@ -145,12 +146,13 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
                 }
             }
         });
+});
     }
     {
         let w = weak.clone();
         let hover = hover.clone();
         let cb = cb.clone();
-        files.connect_drop(move |_t, value, _x, _y| {
+        files.connect_drop(move |_t, value, _x, _y| crate::crash::guard("drop", || {
             hover.set(0);
             if let Some(w) = w.upgrade() {
                 w.remove_css_class("vaanam-drop");
@@ -170,7 +172,7 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
                 }
             }
             true
-        });
+        }).unwrap_or(false));
     }
     w.add_controller(files);
 
@@ -178,18 +180,19 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
     {
         let w = weak.clone();
         let hover = hover.clone();
-        text.connect_enter(move |_t, _x, _y| {
+        text.connect_enter(move |_t, _x, _y| crate::crash::guard("enter", || {
             hover.set(hover_enter(hover.get()));
             if let Some(w) = w.upgrade() {
                 w.add_css_class("vaanam-drop");
             }
             gdk::DragAction::COPY
-        });
+        }).unwrap_or(gdk::DragAction::empty()));
     }
     {
         let w = weak.clone();
         let hover = hover.clone();
         text.connect_leave(move |_t| {
+ crate::crash::guard("leave", || {
             let (n, remove) = hover_leave(hover.get());
             hover.set(n);
             if remove {
@@ -198,12 +201,13 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
                 }
             }
         });
+});
     }
     {
         let w = weak.clone();
         let hover = hover.clone();
         let cb = cb.clone();
-        text.connect_drop(move |_t, value, _x, _y| {
+        text.connect_drop(move |_t, value, _x, _y| crate::crash::guard("drop", || {
             hover.set(0);
             if let Some(w) = w.upgrade() {
                 w.remove_css_class("vaanam-drop");
@@ -215,7 +219,7 @@ pub fn attach<W: gtk4::glib::object::IsA<gtk4::Widget>>(
                 }
             }
             true
-        });
+        }).unwrap_or(false));
     }
     w.add_controller(text);
 }
@@ -243,7 +247,8 @@ impl PasteGuard {
     }
 
     pub fn check(&mut self, text: &str, at_prompt: bool, now_ms: i64) -> Paste {
-        let d = decide_paste(text, at_prompt);
+        let d = crate::crash::guard("paste check", || decide_paste(text, at_prompt))
+            .unwrap_or_else(crate::decide::Decision::check_failed);
         if d.verdict == Verdict::Allow {
             return Paste::Go;
         }

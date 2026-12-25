@@ -160,15 +160,6 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
-        key: "meteor_shake",
-        page: Page::Look,
-        group: "Sky",
-        label: "The window trembles when it bursts",
-        help: "Shake the window for a moment when a big meteor flares.",
-        kind: Kind::Switch,
-        restart: false,
-    },
-    Item {
         key: "cursor_trail",
         page: Page::Look,
         group: "Sky",
@@ -438,6 +429,15 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "keep_shells",
+        page: Page::Window,
+        group: "Window",
+        label: "Keep shells",
+        help: "If the window dies, its shells run on for ten minutes and the next window shows them.",
+        kind: Kind::Switch,
+        restart: true,
+    },
+    Item {
         key: "window.width",
         page: Page::Window,
         group: "Window",
@@ -605,6 +605,10 @@ fn default_root() -> &'static Value {
             serde_json::json!(c.confirm_close),
         );
         m.insert(
+            "keep_shells".to_string(),
+            serde_json::json!(c.keep_shells),
+        );
+        m.insert(
             "confirm_risky".to_string(),
             serde_json::json!(c.confirm_risky),
         );
@@ -681,7 +685,6 @@ fn default_root() -> &'static Value {
         m.insert("titlebar".to_string(), serde_json::json!(c.titlebar));
         m.insert("top_row".to_string(), serde_json::json!(c.top_row));
         m.insert("meteor_every".to_string(), serde_json::json!(c.meteor_every));
-        m.insert("meteor_shake".to_string(), serde_json::json!(c.meteor_shake));
         m.insert("sticky".to_string(), serde_json::json!(c.sticky));
         m.insert("cursor_trail".to_string(), serde_json::json!(c.cursor_trail));
         m.insert("expected_time".to_string(), serde_json::json!(c.expected_time));
@@ -1407,9 +1410,6 @@ mod tests {
         assert!(!every.restart);
         assert_eq!(every.page, Page::Look);
         assert_eq!(every.group, "Sky");
-        let shake = items().iter().find(|i| i.key == "meteor_shake").unwrap();
-        assert!(!shake.restart);
-        assert_eq!(shake.page, Page::Look);
-        assert_eq!(shake.group, "Sky");
+        assert!(!items().iter().any(|i| i.key.contains("shake")), "nothing moves the window");
     }
 }

@@ -310,7 +310,6 @@ pub fn defaults(c: &mut crate::config::Config) {
     c.cursor_blink = false;
     c.hud = false;
     c.top_row = "tabs".to_string();
-    c.meteor_shake = false;
     c.confirm_close = false;
 }
 

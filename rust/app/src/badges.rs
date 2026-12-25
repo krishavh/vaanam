@@ -4,7 +4,6 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{pango, Label};
 use vte4::prelude::*;
@@ -16,6 +15,10 @@ const FAIL_COLOR: &str = "#ff8f7a";
 const GREY_COLOR: &str = "#9a9a9a";
 const MARK_OK: &str = "vaanam-mark-ok";
 const MARK_BAD: &str = "vaanam-mark-bad";
+const BAND: &str = "vaanam-band";
+const BAND_BAD: &str = "vaanam-band-bad";
+/// The band begins this far left of the text, in the margin, so that it covers no letter.
+const BAND_OUT: i32 = 11;
 
 thread_local! {
     static MARK_PROVIDER: RefCell<Option<gtk4::CssProvider>> = RefCell::new(None);
@@ -40,8 +43,10 @@ fn mark_provider(display: &gtk4::gdk::Display, accent: &str) {
         if need {
             if let Some(p) = slot.as_ref() {
                 let css = format!(
-                    ".{} {{ background-color: {}; }}\n.{} {{ background-color: {}; }}",
-                    MARK_OK, accent, MARK_BAD, FAIL_COLOR
+                    ".{ok} {{ background-color: {acc}; }}\n.{bad} {{ background-color: {FAIL_COLOR}; }}\n\
+                     .{BAND} {{ border-radius: 7px; background-color: transparent; background-image: linear-gradient(to right, alpha({acc}, 0.20), alpha({acc}, 0.05)); box-shadow: inset 3px 0 0 alpha({acc}, 0.85); }}\n\
+                     .{BAND}.{BAND_BAD} {{ background-image: linear-gradient(to right, alpha({FAIL_COLOR}, 0.26), alpha({FAIL_COLOR}, 0.05)); box-shadow: inset 3px 0 0 {FAIL_COLOR}; }}",
+                    ok = MARK_OK, acc = accent, bad = MARK_BAD
                 );
                 crate::omarchy::style(&p, &css);
             }
@@ -127,6 +132,9 @@ pub struct Badges {
     badges: RefCell<Vec<(i64, String, u8)>>,
     mark: RefCell<Option<(i64, i64, bool)>>,
     mark_box: gtk4::Box,
+    sizer: gtk4::DrawingArea,
+    bands: RefCell<Vec<gtk4::Box>>,
+    band_rows: RefCell<Vec<(i64, bool)>>,
     mark_class: RefCell<&'static str>,
     fg: RefCell<String>,
     accent: RefCell<String>,
@@ -161,6 +169,12 @@ impl Badges {
         mark_provider(&display, "#7aa2f7");
         mark_box.add_css_class(MARK_OK);
         fixed.put(&mark_box, 0.0, 0.0);
+        // Nothing of a pane is drawn over its neighbour.
+        fixed.set_overflow(gtk4::Overflow::Hidden);
+        // Sees every change of size: VTE tells nothing when only its width changes (a split).
+        let sizer = gtk4::DrawingArea::new();
+        sizer.set_can_target(false);
+        sizer.set_can_focus(false);
 
         let rc = Rc::new_cyclic(|_| Badges {
             fixed,
@@ -172,6 +186,9 @@ impl Badges {
             badges: RefCell::new(Vec::new()),
             mark: RefCell::new(None),
             mark_box,
+            sizer,
+            bands: RefCell::new(Vec::new()),
+            band_rows: RefCell::new(Vec::new()),
             mark_class: RefCell::new(MARK_OK),
             fg: RefCell::new("#e6e6e6".to_string()),
             accent: RefCell::new("#7aa2f7".to_string()),
@@ -182,33 +199,62 @@ impl Badges {
             total: Cell::new(0),
         });
 
+        {
+            let weak = Rc::downgrade(&rc);
+            rc.sizer.connect_resize(move |_, _, _| {
+                crate::crash::guard("resize", || {
+                    if let Some(b) = weak.upgrade() {
+                        b.schedule_place();
+                        // Once more when VTE has counted its columns and wrapped the text again.
+                        let weak = Rc::downgrade(&b);
+                        crate::timers::timeout_add_local_once(std::time::Duration::from_millis(120), move || {
+                            if let Some(b) = weak.upgrade() {
+                                b.schedule_place();
+                            }
+                        });
+                    }
+                });
+            });
+        }
+
         if let Some(adj) = term.vadjustment() {
             let weak = Rc::downgrade(&rc);
             adj.connect_value_changed(move |_| {
+ crate::crash::guard("value_changed", || {
                 if let Some(b) = weak.upgrade() {
                     b.schedule_place();
                 }
             });
+});
         }
 
         {
             let weak = Rc::downgrade(&rc);
             term.connect_notify_local(Some("columns"), move |_, _| {
+ crate::crash::guard("notify_local", || {
                 if let Some(b) = weak.upgrade() {
                     b.schedule_place();
                 }
             });
+});
         }
         {
             let weak = Rc::downgrade(&rc);
             term.connect_notify_local(Some("rows"), move |_, _| {
+ crate::crash::guard("notify_local", || {
                 if let Some(b) = weak.upgrade() {
                     b.schedule_place();
                 }
             });
+});
         }
 
         rc
+    }
+
+    /// An empty layer over the whole pane; put it into the same overlay.
+    pub fn sizer(&self) -> &gtk4::DrawingArea {
+        &self.sizer
     }
 
     pub fn widget(&self) -> &gtk4::Fixed {
@@ -216,6 +262,42 @@ impl Badges {
     }
 
     /// New data. `mark` = (first row, last row, failed) of the last output.
+    /// The rows where a command begins, and if it failed. Each gets a band of light, so that the eye finds
+    /// the commands between their output.
+    pub fn set_bands(&self, rows: Vec<(i64, bool)>) {
+        *self.band_rows.borrow_mut() = rows;
+    }
+
+    fn place_bands(&self, top: f64, rows: i64, cw: i64, ch: i64, cols: i64) {
+        let mut used = 0usize;
+        let mut bands = self.bands.borrow_mut();
+        if self.enabled.get() {
+            let list = self.band_rows.borrow();
+            for (row, bad) in list.iter().rev().take_while(|(r, _)| *r as f64 + 1.0 > top).filter(|(r, _)| (*r as f64) < top + rows as f64) {
+                if used >= MAX_LABELS {
+                    break;
+                }
+                if bands.len() <= used {
+                    let b = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+                    b.add_css_class(BAND);
+                    b.set_can_target(false);
+                    b.set_can_focus(false);
+                    self.fixed.put(&b, 0.0, 0.0);
+                    bands.push(b);
+                }
+                let b = &bands[used];
+                if *bad { b.add_css_class(BAND_BAD) } else { b.remove_css_class(BAND_BAD) }
+                b.set_size_request((cols * cw) as i32 + BAND_OUT + 6, ch as i32);
+                self.fixed.move_(b, -BAND_OUT as f64, ((*row as f64 - top) * ch as f64).round());
+                b.set_visible(true);
+                used += 1;
+            }
+        }
+        for b in bands.iter().skip(used) {
+            b.set_visible(false);
+        }
+    }
+
     pub fn set(&self, badges: Vec<(i64, String, u8)>, mark: Option<(i64, i64, bool)>) {
         if self.destroyed.get() {
             return;
@@ -266,6 +348,9 @@ impl Badges {
             self.mark_box.set_visible(false);
         }
         self.shown.set(0);
+        for b in self.bands.borrow().iter() {
+            b.set_visible(false);
+        }
     }
 
     fn schedule_place(self: &Rc<Self>) {
@@ -274,7 +359,7 @@ impl Badges {
         }
         self.pending.set(true);
         let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        crate::timers::idle_add_local_once(move || {
             if let Some(b) = weak.upgrade() {
                 b.pending.set(false);
                 b.place();
@@ -360,6 +445,8 @@ impl Badges {
         let badges_snapshot: Vec<(i64, String, u8)> = self.badges.borrow().clone();
         self.total.set(badges_snapshot.len());
         let vis = visible(&badges_snapshot, top, rows, ch as i64);
+
+        self.place_bands(top, rows, cw as i64, ch as i64, cols);
 
         let fd = match self.scaled_font_desc() {
             Some(fd) => fd,

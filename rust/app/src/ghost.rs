@@ -22,7 +22,6 @@ const LOCAL_SHELLS: &[&str] = &["bash", "zsh", "sh", "dash", "ksh"];
 const REMOTE_SHELLS: &[&str] = &["ssh", "mosh", "mosh-client"];
 
 const ELLIPSIS: char = '\u{2026}';
-const CTRL_RET: &str = "\u{2303}\u{23ce}";
 const RET: &str = "\u{23ce}";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -259,6 +258,7 @@ pub struct Ghost {
     typed: RefCell<Option<String>>,
     suffix: RefCell<Option<String>>,
     dismissed: Cell<bool>,
+    vi: Cell<bool>,
     last_markup: RefCell<Option<String>>,
     last_ms: Cell<i32>,
     last_mt: Cell<i32>,
@@ -320,6 +320,7 @@ impl Ghost {
             typed: RefCell::new(None),
             suffix: RefCell::new(None),
             dismissed: Cell::new(false),
+            vi: Cell::new(false),
             last_markup: RefCell::new(None),
             last_ms: Cell::new(-1),
             last_mt: Cell::new(-1),
@@ -747,7 +748,7 @@ impl Ghost {
             };
             let sug = {
                 let mut eng = self.engine.borrow_mut();
-                eng.suggest(&typed, cwd.as_deref(), remote)
+                crate::crash::guard("suggestion", || eng.suggest(&typed, cwd.as_deref(), remote)).flatten()
             };
             match sug {
                 Some(s) if !s.suffix.is_empty() => Some(s.suffix),
@@ -826,7 +827,7 @@ impl Ghost {
         let calc_ans = self.calc.borrow().clone();
         if let Some(a) = calc_ans {
             parts.push((format!("   {}", a.text), "a"));
-            parts.push((format!("   {}  copy", CTRL_RET), "h"));
+            parts.push((format!("   {}  copy", crate::os::answer_sign()), "h"));
         } else {
             if let Some(s) = self.suffix.borrow().clone() {
                 if !s.is_empty() {
@@ -839,12 +840,12 @@ impl Ghost {
                 }
             }
             if let Some(a) = self.ans.borrow().clone() {
-                parts.push((format!("   {}  {}", CTRL_RET, a.command), "a"));
+                parts.push((format!("   {}  {}", crate::os::answer_sign(), a.command), "a"));
                 if !a.note.is_empty() {
                     parts.push((format!(" ({})", a.note), "h"));
                 }
             } else if self.ask.get() && self.fail.borrow().is_none() {
-                parts.push((format!("   {}  look it up", CTRL_RET), "h"));
+                parts.push((format!("   {}  look it up", crate::os::answer_sign()), "h"));
             }
             if let Some((name, _q)) = self.intent.borrow().clone() {
                 if name == "shortcuts" {
@@ -981,7 +982,7 @@ impl Ghost {
             return;
         }
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(14), move || {
+        crate::timers::timeout_add_local_once(Duration::from_millis(14), move || {
             if let Some(g) = weak.upgrade() {
                 g.refresh();
             }
@@ -1019,12 +1020,23 @@ impl Ghost {
         true
     }
 
+    /// The shell edits in vi mode: Esc belongs to the shell.
+    pub fn set_vi(&self, on: bool) {
+        self.vi.set(on);
+    }
+
+    pub fn is_vi(&self) -> bool {
+        self.vi.get()
+    }
+
+    /// True when something on the screen went away. An offer that nobody sees does not take the key.
     pub fn dismiss(&self) -> bool {
         if self.offer.borrow().is_some() {
+            let seen = self.label.is_visible();
             *self.offer.borrow_mut() = None;
             self.offer_shown.set(false);
             self.hide();
-            return true;
+            return seen;
         }
         if !self.label.is_visible() {
             return false;
@@ -1044,7 +1056,7 @@ impl Ghost {
             self.feed("\x15");
             *self.flash.borrow_mut() = Some(format!("copied {}", a.value));
             let weak = Rc::downgrade(self);
-            glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+            crate::timers::timeout_add_local_once(Duration::from_millis(1500), move || {
                 if let Some(g) = weak.upgrade() {
                     *g.flash.borrow_mut() = None;
                     g.refresh();
@@ -1080,7 +1092,7 @@ impl Ghost {
                 self.feed("\x15");
                 *self.flash.borrow_mut() = Some(format!("copied {}", a.value));
                 let weak = Rc::downgrade(self);
-                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                crate::timers::timeout_add_local_once(Duration::from_millis(1500), move || {
                     if let Some(g) = weak.upgrade() {
                         *g.flash.borrow_mut() = None;
                         g.refresh();
@@ -1139,7 +1151,7 @@ impl Ghost {
 
         let weak = Rc::downgrade(self);
         let start = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
+        crate::timers::timeout_add_local(Duration::from_millis(100), move || {
             let g = match weak.upgrade() {
                 Some(g) => g,
                 None => return glib::ControlFlow::Break,
@@ -1192,7 +1204,7 @@ impl Ghost {
 
     fn arm_fail_clear(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_secs(2), move || {
+        crate::timers::timeout_add_local_once(Duration::from_secs(2), move || {
             if let Some(g) = weak.upgrade() {
                 if g.fail.borrow().is_some() {
                     *g.fail.borrow_mut() = None;
@@ -1260,7 +1272,7 @@ impl Ghost {
         }
         self.capture_retry_pending.set(true);
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(Duration::from_millis(400), move || {
+        crate::timers::timeout_add_local_once(Duration::from_millis(400), move || {
             if let Some(g) = weak.upgrade() {
                 g.capture_retry_pending.set(false);
                 if g.destroyed.get() || !g.enabled.get() {

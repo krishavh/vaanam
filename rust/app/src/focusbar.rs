@@ -1,6 +1,7 @@
 //! FocusBar: calm focus-mode display (pill for sprint, card for break).
 //! Text is gtk4::Label with CSS classes; shapes are cairo DrawingAreas.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -91,6 +92,7 @@ impl FocusBar {
         {
             let s = sh.clone();
             pill_dot.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 let paused = s.paused.get();
                 let hex = if paused {
                     s.theme.get().fg
@@ -106,6 +108,7 @@ impl FocusBar {
                 let _ = cr.arc(cx, cy, rad.max(0.5), 0.0, std::f64::consts::TAU);
                 let _ = cr.fill();
             });
+});
         }
 
         let pill_text = Label::new(None);
@@ -142,6 +145,7 @@ impl FocusBar {
         {
             let s = sh.clone();
             pill_prog.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 let wf = w as f64;
                 let y = h as f64 / 2.0;
                 cr.set_line_cap(cairo::LineCap::Round);
@@ -160,6 +164,7 @@ impl FocusBar {
                     let _ = cr.stroke();
                 }
             });
+});
         }
 
         let pill_overlay = gtk4::Overlay::new();
@@ -204,6 +209,7 @@ impl FocusBar {
         {
             let s = sh.clone();
             card_prog.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 let wf = w as f64;
                 let y = h as f64 / 2.0;
                 cr.set_line_cap(cairo::LineCap::Round);
@@ -222,6 +228,7 @@ impl FocusBar {
                     let _ = cr.stroke();
                 }
             });
+});
         }
 
         let hint = if crate::os::is_mac() {
@@ -329,7 +336,7 @@ impl FocusBar {
         if state_changed {
             *self.sh.last_state.borrow_mut() = state.to_string();
             if let Some(id) = self.sh.flash_source.take() {
-                id.remove();
+                id.stop();
             }
             self.sh.flash_text.borrow_mut().clear();
             self.sh.flash_until.set(None);
@@ -384,12 +391,12 @@ impl FocusBar {
 
     pub fn celebrate(&self) {
         if let Some(id) = self.sh.celebrate_source.take() {
-            id.remove();
+            id.stop();
         }
         self.pill_overlay.add_css_class("vfb-celebrate");
         let sh = self.sh.clone();
         let pill = self.pill_overlay.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(900), move || {
+        let id = crate::timers::timeout_add_local_once(Duration::from_millis(900), move || {
             sh.celebrate_source.set(None);
             pill.remove_css_class("vfb-celebrate");
         });
@@ -398,7 +405,7 @@ impl FocusBar {
 
     pub fn flash_text(&self, text: &str, seconds: f64) {
         if let Some(id) = self.sh.flash_source.take() {
-            id.remove();
+            id.stop();
         }
         if text.is_empty() {
             self.sh.flash_text.borrow_mut().clear();
@@ -418,7 +425,7 @@ impl FocusBar {
         refresh_pill_text(&self.sh, &self.pill_text);
         let sh = self.sh.clone();
         let label = self.pill_text.clone();
-        let id = glib::timeout_add_local_once(Duration::from_secs_f64(secs), move || {
+        let id = crate::timers::timeout_add_local_once(Duration::from_secs_f64(secs), move || {
             sh.flash_source.set(None);
             sh.flash_text.borrow_mut().clear();
             sh.flash_until.set(None);

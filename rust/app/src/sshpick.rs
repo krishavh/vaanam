@@ -50,7 +50,7 @@ fn is_glob_name(s: &str) -> bool {
     s.contains('*') || s.contains('?')
 }
 
-fn glob_match(pat: &str, name: &str) -> bool {
+pub(crate) fn glob_match(pat: &str, name: &str) -> bool {
     // Only '*' and '?' in the file name part; '[' is treated literally.
     let p: Vec<char> = pat.chars().collect();
     let n: Vec<char> = name.chars().collect();
@@ -107,7 +107,7 @@ fn expand_glob(pattern: &Path) -> Vec<PathBuf> {
     out
 }
 
-fn parse_line(line: &str) -> Option<(String, String)> {
+pub(crate) fn parse_line(line: &str) -> Option<(String, String)> {
     let t = line.trim();
     if t.is_empty() || t.starts_with('#') {
         return None;
@@ -619,7 +619,7 @@ pub struct SshPick {
 
 fn css_text(accent: &str) -> String {
     format!(
-        ".vssh-card {{ background-color: rgba(8,11,20,0.92); border-radius: 16px; border: 1px solid rgba(255,255,255,0.10); padding: 14px 16px; }}\n\
+        ".vssh-card {{ background-image: none; background-color: rgba(11,14,24,0.985); border-radius: 16px; border: 1px solid rgba(255,255,255,0.14); padding: 14px 16px; box-shadow: 0 18px 60px rgba(0,0,0,0.60), 0 0 0 4000px rgba(3,5,10,0.52); }}\n\
          .vssh-title {{ color: {}; font-size: 8.5pt; letter-spacing: 2px; }}\n\
          .vssh-entry {{ background-color: transparent; border: none; border-bottom: 1px solid alpha(currentColor, 0.18); box-shadow: none; outline: none; }}\n\
          .vssh-entry:focus {{ background-color: transparent; border: none; border-bottom: 1px solid alpha(currentColor, 0.18); box-shadow: none; }}\n\
@@ -706,18 +706,20 @@ impl SshPick {
             {
                 let w = weak.clone();
                 entry.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
                     if let Some(p) = w.upgrade() {
                         let text = e.text().to_string();
                         p.rebuild(&text);
                     }
                 });
+});
             }
 
             {
                 let w = weak.clone();
                 let key_ctl = gtk4::EventControllerKey::new();
                 key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-                key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+                key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                     let p = match w.upgrade() {
                         Some(p) => p,
                         None => return glib::Propagation::Proceed,
@@ -748,13 +750,14 @@ impl SshPick {
                         return glib::Propagation::Stop;
                     }
                     glib::Propagation::Proceed
-                });
+                }).unwrap_or(glib::Propagation::Proceed));
                 entry.add_controller(key_ctl);
             }
 
             {
                 let w = weak.clone();
                 entry.connect_activate(move |_e| {
+ crate::crash::guard("activate", || {
                     if let Some(p) = w.upgrade() {
                         if !p.is_open() {
                             return;
@@ -762,6 +765,7 @@ impl SshPick {
                         p.activate_selected();
                     }
                 });
+});
             }
 
             pick
@@ -1013,6 +1017,7 @@ impl SshPick {
         let alias = host.alias.clone();
         let weak = self.self_weak.clone();
         btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
             let pick = match weak.upgrade() {
                 Some(p) => p,
                 None => return,
@@ -1031,6 +1036,7 @@ impl SshPick {
                 g();
             }
         });
+});
 
         let widget: gtk4::Widget = btn.clone().upcast();
         (btn, widget)

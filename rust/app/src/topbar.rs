@@ -80,34 +80,42 @@ impl TopBar {
             let accent_draw = accent.clone();
             let kolam_draw = kolam_on.clone();
             area.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
                 if id == "kolam" {
                     draw_kolam(cr, w, h, hovered_draw.get(), kolam_draw.get(), accent_draw.get());
                 } else {
                     draw_button(cr, w, h, id, &hovered_draw, &accent_draw);
                 }
             });
+});
 
             let motion = EventControllerMotion::new();
             let hovered_enter = hovered.clone();
             let area_enter = area.clone();
             motion.connect_enter(move |_c, _x, _y| {
+ crate::crash::guard("enter", || {
                 hovered_enter.set(true);
                 area_enter.queue_draw();
             });
+});
             let hovered_leave = hovered.clone();
             let area_leave = area.clone();
             motion.connect_leave(move |_c| {
+ crate::crash::guard("leave", || {
                 hovered_leave.set(false);
                 area_leave.queue_draw();
             });
+});
             area.add_controller(motion);
 
             let click = GestureClick::new();
             click.set_button(1);
             let action_click = action.clone();
             click.connect_released(move |_g, _n, _x, _y| {
+ crate::crash::guard("released", || {
                 fire_action(&action_click, id);
             });
+});
             area.add_controller(click);
 
             buttons_box.append(&area);

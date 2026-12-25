@@ -57,6 +57,41 @@ pub(crate) fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
     }
 }
 
+/// One window owns session.json: a second one started from the menu copied all tabs and then wrote
+/// over the file of the first. Returns the lock, and true when another window has it. A folder that
+/// knows no locks (some network homes) counts as free.
+pub(crate) fn lock_session(path: &std::path::Path) -> (Option<std::fs::File>, bool) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let lock = path.with_extension("lock");
+    let Ok(f) = std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(lock) else {
+        return (None, false);
+    };
+    // SAFETY: flock on a descriptor that `f` keeps open.
+    if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        return (Some(f), false);
+    }
+    let other = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+    (None, other)
+}
+
+/// True when this window may write session.json. A second window takes the file over when the first
+/// one closed: the last window that is open is the one that comes back.
+pub(crate) fn owns_session(state: &Rc<RefCell<State>>) -> bool {
+    let s = state.borrow();
+    if !s.session_save_ok.get() && s.session_waits.get() {
+        if let (Some(f), false) = lock_session(&session_path()) {
+            *s.session_lock.borrow_mut() = Some(f);
+            s.session_save_ok.set(true);
+            s.session_waits.set(false);
+        }
+    }
+    s.session_save_ok.get()
+}
+
 pub(crate) fn session_now_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -156,7 +191,12 @@ pub(crate) fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
         theme: Some(theme),
         font_scale: Some(font_scale),
         saved_at: session_now_secs(),
+        pids: shell_pids(state),
     }
+}
+
+pub(crate) fn shell_pids(state: &Rc<RefCell<State>>) -> Vec<Vec<i32>> {
+    state.borrow().tabs.iter().map(|t| t.panes.terms().iter().map(|p| p.pid()).collect()).collect()
 }
 
 pub(crate) fn save_session(state: &Rc<RefCell<State>>) {
@@ -204,7 +244,7 @@ pub(crate) fn session_changed(state: &Rc<RefCell<State>>) -> bool {
 }
 
 pub(crate) fn session_timer_tick(state: &Rc<RefCell<State>>) {
-    if !state.borrow().session_save_ok {
+    if !owns_session(state) {
         return;
     }
     if !session_changed(state) {
@@ -215,8 +255,16 @@ pub(crate) fn session_timer_tick(state: &Rc<RefCell<State>>) {
 
 pub(crate) fn schedule_session_timer(state: &Rc<RefCell<State>>) {
     let st = state.clone();
-    glib::timeout_add_local(Duration::from_secs(60), move || {
-        session_timer_tick(&st);
+    // A new or closed pane is saved within 3 seconds, the text of the panes once a minute.
+    let mut round = 0u32;
+    let mut known: Vec<Vec<i32>> = Vec::new();
+    crate::timers::timeout_add_local(Duration::from_secs(3), move || {
+        round += 1;
+        let pids = shell_pids(&st);
+        if round % 20 == 0 || (pids != known && pids.iter().flatten().all(|p| *p > 0)) {
+            known = pids;
+            session_timer_tick(&st);
+        }
         glib::ControlFlow::Continue
     });
 }
@@ -253,21 +301,31 @@ pub(crate) fn collect_pane_cwds(layout: &session::Layout, out: &mut Vec<Option<S
     }
 }
 
+/// A shell that a dead window left behind: its pid and its terminal.
+pub(crate) type Held = (i32, std::os::fd::OwnedFd);
+
 pub(crate) fn restore_tab(
     state: &Rc<RefCell<State>>,
     tab: &session::TabState,
     saved_at: i64,
     now: i64,
+    pids: &[i32],
+    held: &mut Vec<Held>,
 ) -> Option<usize> {
     let steps = tab.layout.build_steps();
     let cwds = pane_cwds_from_layout(&tab.layout);
     let texts = pane_texts_from_layout(&tab.layout);
     let restore_sb = state.borrow().cfg.restore_scrollback;
     let banner = session::restore_banner(saved_at, now);
+    let mut take = |i: usize| {
+        let pid = pids.get(i)?;
+        let at = held.iter().position(|(p, _)| p == pid)?;
+        Some(held.remove(at))
+    };
     let first_cwd = cwds
         .first()
         .and_then(|c| c.clone())
-        .filter(|d| std::path::Path::new(d).is_dir());
+        .filter(|d| crate::disk::is_dir(d));
     let first_text = if restore_sb {
         texts.first().and_then(|t| t.clone())
     } else {
@@ -279,6 +337,7 @@ pub(crate) fn restore_tab(
         None,
         first_text.as_deref(),
         Some(&banner),
+        take(0),
     );
     if let Some(name) = &tab.name {
         let sv = state.borrow().strip_view.clone();
@@ -300,7 +359,7 @@ pub(crate) fn restore_tab(
         let cwd = cwds
             .get(pane_index)
             .and_then(|c| c.clone())
-            .filter(|d| std::path::Path::new(d).is_dir());
+            .filter(|d| crate::disk::is_dir(d));
         let text = if restore_sb {
             texts.get(pane_index).and_then(|t| t.clone())
         } else {
@@ -312,6 +371,7 @@ pub(crate) fn restore_tab(
             None,
             text.as_deref(),
             Some(&banner),
+            take(pane_index),
         );
         wire_term(state, &term, tab_id, &panes);
         panes.split_at(*idx, *vertical, term, *ratio);
@@ -330,7 +390,7 @@ pub(crate) fn first_run_hint_text() -> String {
 
 pub(crate) fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {
     let st = state.clone();
-    glib::timeout_add_local_once(Duration::from_millis(2500), move || {
+    crate::timers::timeout_add_local_once(Duration::from_millis(2500), move || {
         let text = first_run_hint_text();
         toast(&st, &text, 2500);
         let marker = first_run_marker();
@@ -339,7 +399,7 @@ pub(crate) fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {
         }
         let _ = std::fs::write(&marker, b"");
         let st2 = st.clone();
-        glib::timeout_add_local_once(Duration::from_millis(4500), move || {
+        crate::timers::timeout_add_local_once(Duration::from_millis(4500), move || {
             let text2 = omarchysetup::hint().unwrap_or_else(first_run_hint_text);
             toast(&st2, &text2, 2500);
         });

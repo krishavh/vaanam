@@ -245,6 +245,36 @@ impl Log {
         self.last_prompt_row = None;
     }
 
+    /// After the text was wrapped anew: find the prompt rows again. `rows` = (row, text), oldest first.
+    /// A command stands at the end of its prompt row, after a space. Newest first, each above the one before.
+    pub fn find_rows(&mut self, rows: &[(i64, String)]) {
+        let mut below = rows.len();
+        let mut found = Vec::new();
+        for r in self.recs.iter_mut().rev() {
+            let line = r.line.lines().next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let long: String = line.chars().take(24).collect();
+            let hit = rows[..below].iter().rposition(|(_, t)| {
+                let t = t.trim_end();
+                let whole = t.strip_suffix(line).is_some_and(|p| p.ends_with(char::is_whitespace));
+                whole || (line.chars().count() > 24 && t.contains(&format!(" {}", long)))
+            });
+            if let Some(i) = hit {
+                r.prompt_row = Some(rows[i].0);
+                found.push(rows[i].0);
+                below = i;
+            }
+        }
+        for p in found {
+            if !self.prompt_rows.contains(&p) {
+                self.prompt_rows.push(p);
+            }
+        }
+        self.prompt_rows.sort_unstable();
+    }
+
     /// Set the row of the current prompt (the last prompt without a command
     /// after it). Does nothing while a command runs.
     pub fn set_prompt_row(&mut self, row: i64) {
@@ -872,5 +902,29 @@ mod tests {
         assert_eq!(v[0].t, 10);
         assert_eq!(v[1].t, 20);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_a_person_types_into_a_program_is_no_command() {
+        // The hook sends an empty line for a repeated or hidden command. The password typed later must not take its place.
+        let mut l = Log::new();
+        l.on_pre(2, "", None, None, 1);
+        let r = l.on_post(2, 0, 400, "", None, None, 2).expect("a record");
+        assert_eq!(r.line, "");
+    }
+
+    #[test]
+    fn prompt_rows_are_found_again_after_a_new_width() {
+        let mut l = Log::new();
+        for (n, line) in [(1, "ls"), (2, "echo a long line that wraps over two rows"), (3, "ls"), (4, "gone")] {
+            l.on_pre(n, line, None, None, 1);
+            l.on_post(n, 0, 5, line, None, None, 2);
+        }
+        l.forget_rows();
+        let t = ["~ $ ls", "tools", "~ $ echo a long line that wr", "aps over two rows", "~ $ ls", "credentials", "~ $ "];
+        let rows: Vec<(i64, String)> = t.iter().enumerate().map(|(i, s)| (i as i64 + 10, s.to_string())).collect();
+        l.find_rows(&rows);
+        assert_eq!(l.recs().iter().map(|r| r.prompt_row).collect::<Vec<_>>(), vec![Some(10), Some(12), Some(14), None]);
+        assert_eq!(l.prev_prompt(14), Some(12));
     }
 }

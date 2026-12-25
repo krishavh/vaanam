@@ -255,41 +255,22 @@ pub fn flatten(n: &Node, open: &dyn Fn(&str) -> bool, max: usize) -> Vec<(usize,
 // Cell comparison / parsing
 // ---------------------------------------------------------------------------
 
+/// One order for all cells of a column: cells with a value come first, by value, then the others by
+/// text. Two rules mixed in one column make a circle (1.2M < 512 < 600K < 1.2M), and Rust's sort
+/// panics on that.
 fn compare_cells(a: &str, b: &str, kind: Col) -> Ordering {
-    match kind {
-        Col::Number => {
-            let na = parse_number(a);
-            let nb = parse_number(b);
-            match (na, nb) {
-                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-                _ => natural_cmp(a, b),
-            }
-        }
-        Col::Size => {
-            let na = parse_size(a);
-            let nb = parse_size(b);
-            match (na, nb) {
-                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-                _ => natural_cmp(a, b),
-            }
-        }
-        Col::Percent => {
-            let na = parse_percent(a);
-            let nb = parse_percent(b);
-            match (na, nb) {
-                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-                _ => natural_cmp(a, b),
-            }
-        }
-        Col::Time => {
-            let na = parse_time(a);
-            let nb = parse_time(b);
-            match (na, nb) {
-                (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(Ordering::Equal),
-                _ => natural_cmp(a, b),
-            }
-        }
-        Col::Text => natural_cmp(a, b),
+    let value = |s: &str| match kind {
+        Col::Number => parse_number(s),
+        Col::Size => parse_size(s).or_else(|| parse_number(s)),
+        Col::Percent => parse_percent(s),
+        Col::Time => parse_time(s),
+        Col::Text => None,
+    };
+    match (value(a), value(b)) {
+        (Some(x), Some(y)) => x.total_cmp(&y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => natural_cmp(a, b),
     }
 }
 
@@ -2289,5 +2270,18 @@ lrwxrwxrwx 1 ana ana     5 Dec 17 12:34 link -> target\n";
         ]);
         let out = flatten(&n, &|_| true, 10);
         assert!(out.iter().any(|(_, _, _, p, _)| p == ".items[0].name"));
+    }
+
+    #[test]
+    fn sizes_with_and_without_a_unit_have_one_order() {
+        assert_eq!(compare_cells("1.2M", "600K", Col::Size), Ordering::Greater);
+        assert_eq!(compare_cells("600K", "512", Col::Size), Ordering::Greater);
+        assert_eq!(compare_cells("1.2M", "512", Col::Size), Ordering::Greater);
+        assert_eq!(compare_cells("-", "512", Col::Size), Ordering::Greater);
+        let cells = ["512", "1.2M", "600K", "7", "3G", "-", "42", "1.1K"];
+        let rows = (0..200).map(|i| vec![cells[(i * 7 + i / 3) % 8].to_string()]).collect();
+        let t = Table { head: vec!["Size".into()], kinds: vec![Col::Size], rows, notes: Vec::new() };
+        let order = sort(&t, 0, false);
+        assert_eq!(t.rows[order[0]][0], "7");
     }
 }

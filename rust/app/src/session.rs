@@ -39,6 +39,8 @@ pub struct Session {
     pub theme: Option<String>,
     pub font_scale: Option<f64>,
     pub saved_at: i64,
+    /// The shell of each pane, tab by tab, depth first. A shell that is still held goes back to its place.
+    pub pids: Vec<Vec<i32>>,
 }
 
 impl Layout {
@@ -185,6 +187,9 @@ pub fn to_json(s: &Session) -> String {
     root.insert("theme".into(), opt_str(&s.theme));
     root.insert("font_scale".into(), opt_f64(s.font_scale));
     root.insert("saved_at".into(), json!(s.saved_at));
+    if !s.pids.is_empty() {
+        root.insert("pids".into(), json!(s.pids));
+    }
     serde_json::to_string_pretty(&Value::Object(root))
         .unwrap_or_else(|_| "{}".to_string())
 }
@@ -364,6 +369,7 @@ pub fn from_json(text: &str) -> Option<Session> {
         theme,
         font_scale,
         saved_at,
+        pids: obj.get("pids").and_then(|p| serde_json::from_value(p.clone()).ok()).unwrap_or_default(),
     })
 }
 
@@ -665,6 +671,7 @@ mod tests {
             theme: Some("sky".into()),
             font_scale: Some(1.1),
             saved_at: 1_700_000_000,
+            pids: Vec::new(),
         }
     }
 
@@ -976,6 +983,7 @@ mod tests {
             theme: None,
             font_scale: None,
             saved_at: 0,
+            pids: Vec::new(),
         };
         assert!(!worth_restoring(&one_empty));
         let one_cwd = Session {

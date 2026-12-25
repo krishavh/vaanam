@@ -476,14 +476,14 @@ PATTERNS = [
         "id": "kill-port",
         "re": r"^kill (?:what|who|which|the process|process)(?: is|'s)? (?:on|using|listening on) port (?P<port>\d{1,5})$",
         "cmd": "sudo fuser -k {port}/tcp",
-        "mac": "lsof -ti tcp:{port} | xargs kill",
+        "mac": "lsof -ti tcp:{port} -sTCP:LISTEN | xargs kill",
         "desc": "kill the process on a port",
     },
     {
         "id": "kill-port-short",
         "re": r"^kill (?:the )?(?:process )?(?:on |using )?port (?P<port>\d{1,5})$",
         "cmd": "sudo fuser -k {port}/tcp",
-        "mac": "lsof -ti tcp:{port} | xargs kill",
+        "mac": "lsof -ti tcp:{port} -sTCP:LISTEN | xargs kill",
         "desc": "kill the process on a port",
     },
     {

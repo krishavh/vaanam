@@ -3,6 +3,7 @@
 //! The view never writes a file. It reports each change with `connect_change`
 //! and the window decides what to do with it.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -525,7 +526,7 @@ impl SettingsView {
         let soft = accent_rgba(&accent, 0.14);
         let softer = accent_rgba(&accent, 0.08);
         let css = format!(
-            ".vaanam-settings {{ background-image: none; background-color: rgba(9,12,21,0.965); border: 1px solid rgba(255,255,255,0.10); border-radius: 20px; box-shadow: 0 24px 80px rgba(0,0,0,0.55); }}\n\
+            ".vaanam-settings {{ background-image: none; background-color: rgba(11,14,24,0.985); border: 1px solid rgba(255,255,255,0.14); border-radius: 20px; box-shadow: 0 18px 60px rgba(0,0,0,0.60), 0 0 0 4000px rgba(3,5,10,0.52); }}\n\
              .vaanam-settings-left {{ background-image: none; background-color: rgba(255,255,255,0.03); border-right: 1px solid rgba(255,255,255,0.06); border-top-left-radius: 20px; border-bottom-left-radius: 20px; padding: 18px 12px; }}\n\
              .vaanam-settings-title {{ font-size: 20px; font-weight: 300; color: rgba(255,255,255,0.92); margin: 4px 8px 12px 8px; }}\n\
              .vaanam-settings-search {{ background-image: none; background-color: rgba(255,255,255,0.06); border-radius: 10px; padding: 8px 10px; font-size: 13px; color: rgba(255,255,255,0.90); border: none; outline: none; margin: 0 4px 12px 4px; }}\n\
@@ -603,6 +604,7 @@ impl SettingsView {
             let weak = self.weak.borrow().clone();
             let p = *page;
             btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(view) = weak.upgrade() {
                     view.page.set(p);
                     *view.query.borrow_mut() = String::new();
@@ -613,6 +615,7 @@ impl SettingsView {
                     view.rebuild_right();
                 }
             });
+});
             pages_box.append(&btn);
             buttons.push((*page, btn));
         }
@@ -634,6 +637,7 @@ impl SettingsView {
     fn wire_search(&self) {
         let weak = self.weak.borrow().clone();
         self.search.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
             if let Some(view) = weak.upgrade() {
                 if view.suppress.get() {
                     return;
@@ -643,15 +647,18 @@ impl SettingsView {
                 view.rebuild_right();
             }
         });
+});
     }
 
     fn wire_config_button(&self, btn: &Button) {
         let weak = self.weak.borrow().clone();
         btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
             if let Some(view) = weak.upgrade() {
                 view.emit_change("@open-file", serde_json::Value::Null);
             }
         });
+});
     }
 
     // -----------------------------------------------------------------------
@@ -757,12 +764,14 @@ impl SettingsView {
             let weak = self.weak.borrow().clone();
             let key = item.key;
             reset.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(view) = weak.upgrade() {
                     if let Some(def) = settings::default_of(key) {
                         view.set_value(key, def);
                     }
                 }
             });
+});
             right.append(&reset);
         }
 
@@ -782,6 +791,7 @@ impl SettingsView {
                 let weak = self.weak.borrow().clone();
                 let key = item.key;
                 sw.connect_active_notify(move |s| {
+ crate::crash::guard("active_notify", || {
                     if let Some(view) = weak.upgrade() {
                         if view.suppress.get() {
                             return;
@@ -789,6 +799,7 @@ impl SettingsView {
                         view.emit_change(key, serde_json::json!(s.is_active()));
                     }
                 });
+});
                 self.controls.borrow_mut().insert(
                     item.key.to_string(),
                     Control::Switch {
@@ -816,6 +827,7 @@ impl SettingsView {
                 let item_ref = item;
                 let value_label_c = value_label.clone();
                 scale.connect_value_changed(move |s| {
+ crate::crash::guard("value_changed", || {
                     if let Some(view) = weak.upgrade() {
                         if view.suppress.get() {
                             return;
@@ -826,6 +838,7 @@ impl SettingsView {
                         view.queue_slider_change(key, v);
                     }
                 });
+});
 
                 let row_box = GtkBox::new(Orientation::Horizontal, 8);
                 row_box.append(&scale);
@@ -857,6 +870,7 @@ impl SettingsView {
                     let key = item.key;
                     let val_s = val.to_string();
                     btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                         if let Some(view) = weak.upgrade() {
                             if view.suppress.get() {
                                 return;
@@ -864,6 +878,7 @@ impl SettingsView {
                             view.set_value(key, serde_json::json!(val_s));
                         }
                     });
+});
                     row_box.append(&btn);
                     buttons.push((val.to_string(), btn));
                 }
@@ -883,6 +898,7 @@ impl SettingsView {
                 let key = item.key;
                 let entry_c = entry.clone();
                 entry.connect_activate(move |e| {
+ crate::crash::guard("activate", || {
                     if let Some(view) = weak.upgrade() {
                         if view.suppress.get() {
                             return;
@@ -890,11 +906,13 @@ impl SettingsView {
                         view.emit_change(key, serde_json::json!(e.text().to_string()));
                     }
                 });
+});
                 let weak2 = self.weak.borrow().clone();
                 let key2 = item.key;
                 let entry_c2 = entry_c.clone();
                 let focus = gtk4::EventControllerFocus::new();
                 focus.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
                     if let Some(view) = weak2.upgrade() {
                         if view.suppress.get() {
                             return;
@@ -902,6 +920,7 @@ impl SettingsView {
                         view.emit_change(key2, serde_json::json!(entry_c2.text().to_string()));
                     }
                 });
+});
                 entry.add_controller(focus);
                 self.controls.borrow_mut().insert(
                     item.key.to_string(),
@@ -933,6 +952,7 @@ impl SettingsView {
                 let fonts_c = fonts.clone();
                 let preview_c = preview.clone();
                 dropdown.connect_selected_notify(move |d| {
+ crate::crash::guard("selected_notify", || {
                     if let Some(view) = weak.upgrade() {
                         if view.suppress.get() {
                             return;
@@ -944,6 +964,7 @@ impl SettingsView {
                         }
                     }
                 });
+});
 
                 let col_box = GtkBox::new(Orientation::Vertical, 4);
                 col_box.append(&dropdown);
@@ -1035,6 +1056,7 @@ impl SettingsView {
         let weak = self.weak.borrow().clone();
         let name_s = name.to_string();
         btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
             if let Some(view) = weak.upgrade() {
                 if view.suppress.get() {
                     return;
@@ -1042,6 +1064,7 @@ impl SettingsView {
                 view.set_value("theme", serde_json::json!(name_s));
             }
         });
+});
 
         btn
     }
@@ -1173,7 +1196,7 @@ impl SettingsView {
         }
         let weak = self.weak.borrow().clone();
         let key_s = key.to_string();
-        let id = glib::timeout_add_local_once(
+        let id = crate::timers::timeout_add_local_once(
             Duration::from_millis(SLIDER_THROTTLE_MS),
             move || {
                 if let Some(view) = weak.upgrade() {
@@ -1192,7 +1215,7 @@ impl SettingsView {
     fn cancel_slider_timers(&self) {
         let mut timers = self.slider_timers.borrow_mut();
         for (_, id) in timers.drain() {
-            id.remove();
+            id.stop();
         }
         self.slider_pending.borrow_mut().clear();
     }

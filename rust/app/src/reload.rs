@@ -63,7 +63,6 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.reading_light != new.reading_light { out.push("reading_light"); }
     if old.prompt != new.prompt { out.push("prompt"); }
     if old.meteor_every != new.meteor_every { out.push("meteor_every"); }
-    if old.meteor_shake != new.meteor_shake { out.push("meteor_shake"); }
     if old.sticky != new.sticky { out.push("sticky"); }
     if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
     if old.expected_time != new.expected_time { out.push("expected_time"); }
@@ -75,11 +74,11 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
 pub(crate) fn schedule_config_reload(state: &Rc<RefCell<State>>) {
     let src = state.borrow().config_reload_source.clone();
     if let Some(old) = src.take() {
-        old.remove();
+        old.stop();
     }
     let st = state.clone();
     let src_c = src.clone();
-    let id = glib::timeout_add_local_once(Duration::from_millis(300), move || {
+    let id = crate::timers::timeout_add_local_once(Duration::from_millis(300), move || {
         src_c.set(None);
         reload_config(&st);
         crate::extras::settings_changed_on_disk(&st);
@@ -166,7 +165,7 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
         "mac_text_keys", "kolam_day", "my_kolam", "sky_moments", "day_stars", "next_step", "fix_it",
         "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
-        "reading_light", "meteor_every", "meteor_shake", "sticky",
+        "reading_light", "meteor_every", "sticky",
         "cursor_trail", "expected_time", "kolam_turn",
     ];
     let restart: Vec<&str> = changed

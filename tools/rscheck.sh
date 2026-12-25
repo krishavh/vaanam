@@ -8,9 +8,11 @@ B="$PWD/rust/app/target/release/vaanam-rs"
 # About 10 minutes of windows that open and close: only when you say so, or on a private headless screen.
 case "${WAYLAND_DISPLAY:-}" in wayland-[0-9]*) [ -n "${RSCHECK_HERE:-}" ] || { echo "This opens about 100 windows on YOUR screen. Run it with RSCHECK_HERE=1, or see docs/TESTING.md for a private screen."; exit 2; };; esac
 # macOS has no `timeout` command: use the one of coreutils, else perl.
-command -v timeout >/dev/null 2>&1 || timeout(){ if command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi; }
+command -v timeout >/dev/null 2>&1 || timeout(){ [ "$1" = -k ] && shift 2; if command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi; }
+# A test window must never take the shells that a real window left behind.
+export VAANAM_ANCHOR_DIR; VAANAM_ANCHOR_DIR=$(mktemp -d)
 T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
-R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout 90 "$@" 2>&1; local rc=$?; if [ $rc -ge 124 ]; then echo "rc=$rc: $*" | cut -c1-400 >> "$T/.crashes"; fi; return 0; }
+R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout -k 5 90 "$@" 2>&1; local rc=$?; if [ $rc -ge 124 ]; then echo "rc=$rc: $*" | cut -c1-400 >> "$T/.crashes"; fi; return 0; }
 p=0; f=0
 chk(){ if echo "$2" | grep -q -- "$3"; then p=$((p+1)); else f=$((f+1)); echo "FAIL $1: wanted '$3'; last lines: $(echo "$2" | tail -2 | cut -c1-220)"; fi; }
 # nochk NAME OUTPUT PATTERN: passes when the pattern is NOT in the output.
@@ -214,6 +216,29 @@ END
 fi
 # a run that was killed, timed out or aborted (exit code 124 or more) is a failure, even when its lines were right
 if [ -s "$T/.crashes" ]; then while read -r l; do f=$((f+1)); echo "FAIL crash-or-timeout: $l"; done < "$T/.crashes"; else p=$((p+1)); fi
+# ---- dependable: things that once ended the window or lost work (0.9.4)
+o=$(R "$B" --theme aurora --script "wait:1500;keys:sleep 5.1;press:Enter;wait:11500;state;quit"); chk long-command "$o" "STATE tabs=1"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:head -5 கோலம்.txt || true;press:Enter;wait:700;keys:echo hi > கோலம்.txt;wait:300;press:Enter;wait:500;keys:git --version;press:Enter;wait:700;state;quit"); chk tamil-line "$o" "STATE tabs=1"
+o=$(R "$B" --theme aurora --script "wait:1500;newtab;wait:1200;keys:sleep 4321.5;press:Enter;wait:500;closetab;wait:300;closetab;wait:900;keys:echo left=\$(pgrep -ax sleep | grep -c 4321.5);press:Enter;wait:700;lines?;quit"); chk closed-tab-ends "$o" "left=0"
+printf '#!/bin/bash\nread -t 20 x\n' > "$T/slow.sh"; chmod +x "$T/slow.sh"
+o=$(R "$B" --theme aurora --script "wait:1500;keys:./slow.sh;press:Enter;wait:900;act:close-pane;wait:200;toast?;state;quit"); chk script-guard "$o" "TOAST shown=true text=\"SLOW.SH IS RUNNING"
+HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash timeout -k 5 60 "$B" --theme aurora --script "wait:1200;newtab;wait:300;act:split-right;wait:300;next;wait:300;quit" > /dev/full 2>&1; chk no-terminal "rc=$?" "rc=0"
+o=$(R "$B" --theme aurora --script "wait:1200;panic;wait:300;newtab;wait:300;state;quit"); chk net-holds "$o" "STATE tabs=2"; chk net-says "$o" "error in: timer"; chk net-log "$(cat "$T/data/vaanam/crash.log")" "test of the net"
+S13=$(mktemp -d); tabs=$(printf 'newtab;wait:60;%.0s' 1 2 3 4 5 6 7 8 9 10 11 12)
+HOME=$S13 VAANAM_CONFIG_DIR=$S13 XDG_DATA_HOME=$S13/data VAANAM_RESTORE=1 SHELL=/bin/bash VAANAM_SCRIPT_GAP=50 timeout -k 5 60 "$B" --theme aurora --script "wait:1200;${tabs}wait:800;save;quit" > /dev/null 2>&1
+mkdir -p "$S13/data/vaanam"; echo 1 > "$S13/data/vaanam/crash.mark"
+o=$(HOME=$S13 VAANAM_CONFIG_DIR=$S13 XDG_DATA_HOME=$S13/data VAANAM_RESTORE=1 SHELL=/bin/bash timeout -k 5 60 "$B" --theme aurora --script "wait:2500;state;toast?;quit" 2>&1); chk tabs-13-back "$o" "STATE tabs=13"; chk crash-note "$o" "ENDED WITH AN ERROR"; rm -rf -- "$S13"
+S14=$(mktemp -d); printf 'PS1="$ "\nexport PROMPT_COMMAND="true"\n' > "$S14/.bashrc"
+o=$(HOME=$S14 VAANAM_CONFIG_DIR=$S14 XDG_DATA_HOME=$S14/data SHELL=/bin/bash timeout -k 5 60 "$B" --theme aurora --script "wait:1500;keys:bash;press:Enter;wait:900;keys:echo in-$((1+1));press:Enter;wait:600;lines?;quit" 2>&1); chk nested-bash "$o" "in-2"; nochk nested-bash-clean "$o" "command not found"
+printf 'PS1="$ "\nset -o vi\n' > "$S14/.bashrc"; printf 'echo vaanam-vi-ok\n' > "$S14/.bash_history"
+o=$(HOME=$S14 VAANAM_CONFIG_DIR=$S14 XDG_DATA_HOME=$S14/data SHELL=/bin/bash timeout -k 5 60 "$B" --theme aurora --script "wait:1500;state;ghost;quit" 2>&1); chk vi-mode "$o" "vi=true"; rm -rf -- "$S14"
+# The window is killed: its shells go on and the next window shows them; a normal end leaves nothing.
+S15=$(mktemp -d); mkdir -p "$S15/run"; printf 'PS1="$ "\n' > "$S15/.bashrc"
+K(){ HOME=$S15 VAANAM_CONFIG_DIR=$S15 XDG_DATA_HOME=$S15/data VAANAM_ANCHOR_DIR=$S15/run VAANAM_RESTORE=1 SHELL=/bin/bash timeout -k 5 60 "$B" --theme aurora --script "$1" 2>&1; }
+K "wait:1500;keys:MARK=alive-42;press:Enter;act:split-right;wait:800;keys:sleep 777.25;press:Enter;newtab;wait:1200;keys:cat;press:Enter;wait:4500;die" > /dev/null 2>&1
+o=$(K "wait:3000;toast?;state;keys:hello-cat;press:Enter;wait:300;text?;goto:1;act:prev-pane;keys:echo is-\$MARK;press:Enter;wait:500;lines?;quit")
+chk died-toast "$o" "YOUR 3 SHELLS ARE STILL RUNNING"; chk died-tabs "$o" "STATE tabs=2"; chk died-shell "$o" "is-alive-42"; chk died-program "$o" "hello-cat"
+python3 -c "import time;time.sleep(1)"; chk normal-end "left=$(pgrep -ax sleep | grep -c 777.25) $(ls "$S15/run" | wc -l)" "left=0 0"; rm -rf -- "$S15"
 echo "RESULT rscheck: $p passed, $f failed"
-rm -rf "$T"
+rm -rf "$T" "$VAANAM_ANCHOR_DIR"
 [ "$f" -eq 0 ]

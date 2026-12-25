@@ -133,14 +133,14 @@ impl DaySky {
         }
         self.pending.set(true);
         let weak = self.me.borrow().clone();
-        glib::idle_add_local_once(move || {
+        crate::timers::idle_add_local_once(move || {
             if let Some(s) = weak.upgrade() {
                 let now = Instant::now();
                 let elapsed = now.duration_since(s.last_draw.get());
                 if elapsed < Duration::from_millis(THROTTLE_MS) {
                     let wait = Duration::from_millis(THROTTLE_MS) - elapsed;
                     let weak2 = s.me.borrow().clone();
-                    glib::timeout_add_local_once(wait, move || {
+                    crate::timers::timeout_add_local_once(wait, move || {
                         if let Some(s2) = weak2.upgrade() {
                             s2.pending.set(false);
                             s2.draw();

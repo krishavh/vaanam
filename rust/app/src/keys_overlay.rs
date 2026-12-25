@@ -158,16 +158,18 @@ impl KeysOverlay {
         {
             let ov_c = ov.clone();
             entry.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
                 let text = e.text().to_string();
                 ov_c.rebuild(&text);
             });
+});
         }
 
         {
             let ov_c = ov.clone();
             let key_ctl = gtk4::EventControllerKey::new();
             key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                 if keyval == gtk4::gdk::Key::Escape {
                     ov_c.close();
                     return glib::Propagation::Stop;
@@ -188,18 +190,20 @@ impl KeysOverlay {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             entry.add_controller(key_ctl);
         }
 
         {
             let ov_c = ov.clone();
             entry.connect_activate(move |_e| {
+ crate::crash::guard("activate", || {
                 if !ov_c.is_open() {
                     return;
                 }
                 ov_c.activate_selected();
             });
+});
         }
 
         ov.rebuild("");
@@ -546,10 +550,12 @@ impl KeysOverlay {
             let id = sc.id.clone();
             let weak = self.weak_self.clone();
             btn.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                 if let Some(ov) = weak.upgrade() {
                     ov.activate_id(&id);
                 }
             });
+});
             (btn.upcast(), true)
         } else {
             let bx = GtkBox::new(Orientation::Horizontal, 0);

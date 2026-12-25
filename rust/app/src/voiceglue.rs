@@ -37,7 +37,7 @@ pub(crate) fn ensure_voice_timer(state: &Rc<RefCell<State>>) {
         return;
     }
     let st = state.clone();
-    let id = glib::timeout_add_local(Duration::from_millis(50), move || {
+    let id = crate::timers::timeout_add_local(Duration::from_millis(50), move || {
         let (events, is_idle) = {
             let s = st.borrow();
             let voice = match &s.voice {
@@ -67,7 +67,7 @@ pub(crate) fn voice_pill(state: &Rc<RefCell<State>>, text: &str) {
         (s.toast_label.clone(), s.toast_source.clone())
     };
     if let Some(id) = src.take() {
-        id.remove();
+        id.stop();
     }
     label.set_text(text);
     label.set_visible(true);

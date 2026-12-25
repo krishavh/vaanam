@@ -291,10 +291,12 @@ impl PopList {
             let gesture = gtk4::GestureClick::new();
             let weak = Rc::downgrade(self);
             gesture.connect_released(move |_, _, _, _| {
+ crate::crash::guard("released", || {
                 if let Some(pop) = weak.upgrade() {
                     pop.click_row(idx);
                 }
             });
+});
             rw.row.add_controller(gesture);
         }
     }
@@ -628,10 +630,12 @@ impl GrabLayer {
     fn install_draw(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.area.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
             if let Some(layer) = weak.upgrade() {
                 layer.draw(cr, w, h);
             }
         });
+});
     }
 
     fn draw(&self, cr: &gtk4::cairo::Context, w: i32, h: i32) {

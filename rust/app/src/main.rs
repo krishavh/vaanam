@@ -1,11 +1,19 @@
 // Port of vaanam/app.py, vaanam/window.py and the stage-1 window wiring.
 // Vaanam in Rust, stage 1: tabs, living skies, theme switch, config, reactive backdrop.
 
+// The prints of std panic when the terminal that started Vaanam is gone. In a key handler that ended
+// the window with every shell in it. These two do the same work and ignore a write that fails.
+macro_rules! println { ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stdout(), $($t)*); }} }
+macro_rules! eprintln { ($($t:tt)*) => {{ use std::io::Write as _; let _ = writeln!(std::io::stderr(), $($t)*); }} }
+
 mod ai;
+mod anchor;
 mod askbar;
 mod coach;
+mod crash;
 mod config;
 mod decide;
+mod disk;
 mod findbar;
 mod focus;
 mod focusbar;
@@ -33,6 +41,7 @@ mod suggest;
 mod sysinfo;
 mod term;
 mod themes;
+mod timers;
 mod topbar;
 mod update;
 mod voice;
@@ -94,7 +103,10 @@ mod reload;
 mod readlight;
 #[cfg(test)]
 mod window_tests;
+#[cfg(test)]
+mod fuzz_tests;
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
@@ -395,7 +407,11 @@ struct State {
     zen: Cell<bool>,
     zen_hud_was_on: Cell<bool>,
     confirm_close: bool,
-    session_save_ok: bool,
+    session_save_ok: Cell<bool>,
+    /// This window saves as soon as the window that owns session.json closes.
+    session_waits: Cell<bool>,
+    /// Held by the one window that owns session.json.
+    session_lock: RefCell<Option<std::fs::File>>,
     close_guard_key: RefCell<Option<String>>,
     close_guard_at: Cell<Option<Instant>>,
     close_guard_skip: Cell<bool>,
@@ -433,7 +449,6 @@ struct State {
     kolam: Rc<kolamglue::KolamGlue>,
     frame: Rc<frame::Frame>,
     top_handle: gtk4::WindowHandle,
-    main_row: GtkBox,
     settings: Rc<settingsview::SettingsView>,
     lens: Rc<lensview::LensView>,
     extras: Rc<extras::Extras>,
@@ -469,7 +484,7 @@ vte-terminal {{
     background-color: transparent;
     background-image: none;
 }}
-.vaanam-keys {{ background-color: rgba(8, 11, 20, 0.92); border-radius: 18px; border: 1px solid rgba(255,255,255,0.10); padding: 16px 20px; }}
+.vaanam-keys {{ background-image: none; background-color: rgba(11, 14, 24, 0.985); border-radius: 18px; border: 1px solid rgba(255,255,255,0.14); padding: 16px 20px; box-shadow: 0 18px 60px rgba(0,0,0,0.60), 0 0 0 4000px rgba(3,5,10,0.52); }}
 .vaanam-keys entry {{ background: transparent; border: none; box-shadow: none; outline: none; font-size: 17px; color: #e6edf7; min-height: 34px; }}
 .vaanam-keys-group {{ font-size: 10px; font-weight: 600; letter-spacing: 2px; opacity: 0.95; margin: 4px 6px 6px 6px; }}
 .vaanam-keys-row {{ padding: 3px 6px; border-radius: 8px; min-height: 0; }}
@@ -479,38 +494,7 @@ vte-terminal {{
 .vaanam-keys-hint {{ font-size: 11px; opacity: 0.5; }}
 .vaanam-toast {{ background-color: rgba(8, 11, 20, 0.86); border-radius: 14px; padding: 8px 16px; font-size: 11pt; letter-spacing: 1px; border: 1px solid rgba(255,255,255,0.10); color: #e6edf7; }}
 .vfb-jot {{ background-color: rgba(8, 10, 20, 0.88); border: 1px solid rgba(255,255,255,0.14); border-radius: 10px; padding: 6px 10px; color: #e6edf7; font-size: 13px; }}
-@keyframes vaanam-shake {{
-    0% {{ transform: translate(0px, 0px); }}
-    5% {{ transform: translate(3.5px, -2.0px); }}
-    12% {{ transform: translate(-3.2px, 1.6px); }}
-    20% {{ transform: translate(2.6px, 2.2px); }}
-    28% {{ transform: translate(-2.4px, -1.6px); }}
-    37% {{ transform: translate(1.9px, 1.1px); }}
-    46% {{ transform: translate(-1.5px, -1.0px); }}
-    56% {{ transform: translate(1.1px, 0.8px); }}
-    66% {{ transform: translate(-0.8px, 0.5px); }}
-    77% {{ transform: translate(0.5px, -0.4px); }}
-    89% {{ transform: translate(-0.25px, 0.2px); }}
-    100% {{ transform: translate(0px, 0px); }}
-}}
-.vaanam-shaking {{ animation: vaanam-shake 760ms linear 1; }}
 paned.vpane > separator {{ min-width: 1px; min-height: 1px; background-color: alpha(@fg, 0.14); }}
-@keyframes vaanam-shake {{
-    0% {{ transform: translate(3.5px, -2.1px); }}
-    8% {{ transform: translate(-3.2px, 2.8px); }}
-    16% {{ transform: translate(2.9px, 1.7px); }}
-    25% {{ transform: translate(-2.6px, -2.4px); }}
-    33% {{ transform: translate(2.3px, 2.1px); }}
-    42% {{ transform: translate(-2.0px, -1.8px); }}
-    50% {{ transform: translate(1.7px, 1.5px); }}
-    58% {{ transform: translate(-1.4px, -1.2px); }}
-    67% {{ transform: translate(1.1px, 0.9px); }}
-    75% {{ transform: translate(-0.8px, -0.6px); }}
-    83% {{ transform: translate(0.5px, 0.4px); }}
-    92% {{ transform: translate(-0.2px, -0.2px); }}
-    100% {{ transform: translate(0px, 0px); }}
-}}
-.vaanam-shaking {{ animation: vaanam-shake 0.76s ease-out; }}
 .vaanam-eta {{ font-size: 11px; color: rgba(255,255,255,0.45); }}
 "#
     );
@@ -640,7 +624,9 @@ fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
         let tab = st.tabs.remove(idx);
         st.strip_view.remove(id);
         let name = format!("tab-{}", id);
-        let _ = &tab;
+        for t in tab.panes.terms().iter() {
+            t.close();
+        }
         if let Some(child) = st.stack.child_by_name(&name) {
             st.stack.remove(&child);
         }
@@ -669,7 +655,7 @@ fn make_term(
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> Rc<Term> {
-    make_term_restored(state, cwd, exec, None, None)
+    make_term_restored(state, cwd, exec, None, None, None)
 }
 
 fn make_term_restored(
@@ -678,6 +664,7 @@ fn make_term_restored(
     exec: Option<&str>,
     pre_text: Option<&str>,
     banner: Option<&str>,
+    held: Option<Held>,
 ) -> Rc<Term> {
     let (theme, engine, cfg) = {
         let st = state.borrow();
@@ -687,11 +674,14 @@ fn make_term_restored(
     term.apply_theme(theme);
     if let Some(text) = pre_text {
         if !text.is_empty() {
-            let b = banner.unwrap_or("");
+            let b = if held.is_some() { "still running" } else { banner.unwrap_or("") };
             term.feed_restored(text, b);
         }
     }
-    term.spawn(cwd, exec);
+    let adopted = held.is_some_and(|(pid, fd)| term.adopt(pid, fd));
+    if !adopted {
+        term.spawn(cwd, exec);
+    }
     if state.borrow().input_locked.get() {
         term.set_input_enabled(false);
     }
@@ -710,6 +700,7 @@ fn wire_term(
         let sky = state.borrow().sky.clone();
         let reactive = state.borrow().reactive;
         term.connect_activity(move |act| {
+ crate::crash::guard("activity", || {
             if !reactive {
                 return;
             }
@@ -729,6 +720,7 @@ fn wire_term(
             }
             let _ = &st;
         });
+});
     }
 
     {
@@ -736,50 +728,63 @@ fn wire_term(
         let panes_c = panes.clone();
         let term_c = term.clone();
         term.connect_exited(move || {
+ crate::crash::guard("exited", || {
+            // The shell of a pane that is closed already: the other pane of the tab stays.
+            if !panes_c.terms().iter().any(|t| Rc::ptr_eq(t, &term_c)) {
+                return;
+            }
             if panes_c.len() <= 1 {
                 close_tab_by_id(&st, tab_id);
             } else {
                 panes_c.remove(&term_c);
             }
         });
+});
     }
 
     {
         let st = state.clone();
         term.connect_risk(move |text| {
+ crate::crash::guard("risk", || {
             toast(&st, text, 6000);
         });
+});
     }
 
     {
         let st = state.clone();
         term.connect_shell(move |ev| {
+ crate::crash::guard("shell", || {
             if let ShellEv::End(_) = ev {
                 let s = st.borrow();
                 s.cmds_seen.set(s.cmds_seen.get() + 1);
             }
         });
+});
     }
 
     {
         let st = state.clone();
         let term_c = term.clone();
         term.connect_shell(move |ev| {
+ crate::crash::guard("shell", || {
             flow::on_shell(&st, &term_c, ev);
         });
+});
     }
 
     {
         let st = state.clone();
         let term_c = term.clone();
         term.connect_shell(move |ev| {
+ crate::crash::guard("shell", || {
             let pid = term_c.pid();
             match ev {
                 ShellEv::Start(rec) => {
                     let st2 = st.clone();
                     let term_w = Rc::downgrade(&term_c);
                     let n = rec.n;
-                    glib::timeout_add_local_once(Duration::from_millis(700), move || {
+                    crate::timers::timeout_add_local_once(Duration::from_millis(700), move || {
                         if let Some(t) = term_w.upgrade() {
                             if t.log().running().map(|r| r.n) == Some(n) {
                                 set_pane_mood(
@@ -814,12 +819,14 @@ fn wire_term(
                 ShellEv::Prompt => {}
             }
         });
+});
     }
 
     {
         let st = state.clone();
         let term_c = term.clone();
         term.connect_activity(move |act| {
+ crate::crash::guard("activity", || {
             if let Activity::Bell = act {
                 let active = {
                     let s = st.borrow();
@@ -830,11 +837,13 @@ fn wire_term(
                 }
             }
         });
+});
     }
 
     {
         let st = state.clone();
         term.connect_intent(move |name, query| {
+ crate::crash::guard("intent", || {
             if name != "shortcuts" {
                 return;
             }
@@ -850,6 +859,7 @@ fn wire_term(
             }
             ov.set_filter(query);
         });
+});
     }
 
     {
@@ -857,8 +867,10 @@ fn wire_term(
         let term_c = term.clone();
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_enter(move |_| {
+ crate::crash::guard("enter", || {
             panes_c.set_active(&term_c);
         });
+});
         term.widget().add_controller(focus);
     }
 
@@ -873,7 +885,7 @@ fn add_tab(
     cwd: Option<&str>,
     exec: Option<&str>,
 ) -> usize {
-    add_tab_restored(state, cwd, exec, None, None)
+    add_tab_restored(state, cwd, exec, None, None, None)
 }
 
 /// Room around the text, inside the 10 px that the window has. On Omarchy 14 px in all, as its terminals have.
@@ -887,8 +899,9 @@ fn add_tab_restored(
     exec: Option<&str>,
     pre_text: Option<&str>,
     banner: Option<&str>,
+    held: Option<Held>,
 ) -> usize {
-    let term = make_term_restored(state, cwd, exec, pre_text, banner);
+    let term = make_term_restored(state, cwd, exec, pre_text, banner, held);
     let panes = PaneTree::new(term.clone());
 
     let id = {
@@ -1083,7 +1096,7 @@ fn action_quit(state: &Rc<RefCell<State>>) {
     if !close_guard(state, "window".to_string(), &terms) {
         return;
     }
-    if state.borrow().session_save_ok {
+    if owns_session(state) {
         save_session(state);
     }
     state.borrow().close_guard_skip.set(true);
@@ -1475,10 +1488,10 @@ fn coach_after(state: &Rc<RefCell<State>>, id: &str, via: coach::Via) {
         (s.toast_source.clone(), state.clone())
     };
     if let Some(old) = src.take() {
-        old.remove();
+        old.stop();
     }
     let src_c = src.clone();
-    let id = glib::timeout_add_local_once(Duration::from_millis(1600), move || {
+    let id = crate::timers::timeout_add_local_once(Duration::from_millis(1600), move || {
         src_c.set(None);
         toast(&st, &tip, 3500);
     });
@@ -2095,7 +2108,7 @@ fn action_explain(state: &Rc<RefCell<State>>) {
         }),
     );
     *state.borrow().ai_request.borrow_mut() = Some(req);
-    glib::timeout_add_local(Duration::from_millis(50), move || {
+    crate::timers::timeout_add_local(Duration::from_millis(50), move || {
         if !ask_c.is_open() || done_t.get() {
             return glib::ControlFlow::Break;
         }
@@ -2145,7 +2158,7 @@ fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
         }),
     );
     *state.borrow().ai_request.borrow_mut() = Some(req);
-    glib::timeout_add_local(Duration::from_millis(50), move || {
+    crate::timers::timeout_add_local(Duration::from_millis(50), move || {
         if !ask_c.is_open() || done_t.get() {
             return glib::ControlFlow::Break;
         }
@@ -2187,10 +2200,29 @@ fn running_in(terms: &[Rc<Term>]) -> Vec<String> {
                 && !matches!(base, "zsh" | "bash" | "sh" | "fish" | "dash" | "login")
             {
                 names.push(base.to_string());
+            } else if crate::os::foreground_pid(pid).is_some_and(|p| p != pid) {
+                // A script runs under the name of its shell. The hooks know if a command runs.
+                if let Some(name) = t.log().running().and_then(|r| script_name(&r.line)) {
+                    names.push(name);
+                }
             }
         }
     }
     names
+}
+
+/// The name to show for a running line whose program is a shell: `./deploy.sh now` -> `deploy.sh`.
+/// None for a plain `bash` or `zsh` typed at the prompt: that is a shell that waits, not a job.
+fn script_name(line: &str) -> Option<String> {
+    let line = line.trim();
+    if line.is_empty() {
+        return Some("a script".to_string());
+    }
+    let shell = |w: &str| matches!(w, "zsh" | "bash" | "sh" | "fish" | "dash" | "login" | "su" | "sudo" | "exec" | "-i" | "-l" | "-s" | "-");
+    line.split_whitespace()
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .find(|w| !w.is_empty() && !shell(w))
+        .map(|w| w.to_string())
 }
 
 fn close_guard_text(names: &[String]) -> String {
@@ -2216,14 +2248,14 @@ fn toast(state: &Rc<RefCell<State>>, text: &str, ms: u64) {
         (s.toast_label.clone(), s.toast_source.clone())
     };
     if let Some(id) = src.take() {
-        id.remove();
+        id.stop();
     }
     label.set_text(text);
     label.set_visible(true);
     state.borrow().voice_pill.set(false);
     let src_c = src.clone();
     let label_c = label.clone();
-    let id = glib::timeout_add_local_once(Duration::from_millis(ms), move || {
+    let id = crate::timers::timeout_add_local_once(Duration::from_millis(ms), move || {
         src_c.set(None);
         label_c.set_visible(false);
     });
@@ -2427,7 +2459,50 @@ fn mac_text_key_action(
 
 // ------------------------------------------------------------------ screenshot
 
+/// Logout, `kill` and Ctrl+C end the window in the normal way: the tabs are saved and the shells end.
+/// SIGHUP says that the terminal that started Vaanam closed: that is no reason to end.
+/// A signal that the parent told us to ignore (`nohup`) stays ignored.
+fn end_well_on_signals(state: &Rc<RefCell<State>>) {
+    for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        // SAFETY: only reads the present action.
+        let ignored = unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+        };
+        if ignored {
+            continue;
+        }
+        let data = Box::into_raw(Box::new(state.clone())).cast::<libc::c_void>();
+        // SAFETY: glib calls `on_end_signal` from the main loop; the box lives until the process ends.
+        unsafe {
+            g_unix_signal_add(sig, if sig == libc::SIGHUP { on_hang_up } else { on_end_signal }, data);
+        }
+    }
+}
+
+extern "C" {
+    /// Part of libglib, which GTK links already.
+    fn g_unix_signal_add(sig: libc::c_int, f: unsafe extern "C" fn(*mut libc::c_void) -> libc::c_int, data: *mut libc::c_void) -> libc::c_uint;
+}
+
+unsafe extern "C" fn on_hang_up(_: *mut libc::c_void) -> libc::c_int {
+    1 // stay
+}
+
+unsafe extern "C" fn on_end_signal(data: *mut libc::c_void) -> libc::c_int {
+    let st = &*data.cast::<Rc<RefCell<State>>>();
+    crash::guard("end", || {
+        if owns_session(st) {
+            save_session(st);
+        }
+        st.borrow().focus.borrow_mut().save();
+    });
+    anchor::bye();
+    std::process::exit(0)
+}
+
 fn main() -> glib::ExitCode {
+    crash::install();
     let added = os::fix_gui_path();
     if !added.is_empty() {
         eprintln!("vaanam-rs: PATH + {}", added.join(":"));
@@ -2530,7 +2605,7 @@ fn main() -> glib::ExitCode {
         let cwd = std::env::current_dir()
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
-        let mut eng = SuggestEngine::new(None, 4000, None, None);
+        let mut eng = SuggestEngine::new(None, 4000, std::env::var("PATH").ok().as_deref(), None);
         eng.load();
         let commands = eng.known_commands();
         match flow::fix_for(&line, opts.fix_exit, &output, &cwd, &commands) {
@@ -2576,6 +2651,13 @@ fn main() -> glib::ExitCode {
         let _ = std::fs::create_dir_all(&tmp);
         std::env::set_var("VAANAM_CONFIG_DIR", &tmp);
     }
+    // Before GTK and before any thread: the anchor is a fork of this process.
+    let restore_test = std::env::var("VAANAM_RESTORE").is_ok_and(|v| v == "1");
+    let test = opts.script.is_some() || opts.self_test || opts.seconds.is_some() || opts.shot.is_some();
+    if cfg.keep_shells && (!test || restore_test) {
+        anchor::start();
+    }
+
     let cfg = Rc::new(cfg);
     let theme = themes::get(&cfg.theme);
 
@@ -2593,10 +2675,9 @@ fn main() -> glib::ExitCode {
     let opts = Rc::new(opts);
     let cfg_for_activate = cfg.clone();
     let opts_for_activate = opts.clone();
-    let state_for_flare: Rc<RefCell<Option<Rc<RefCell<State>>>>> =
-        Rc::new(RefCell::new(None));
 
     app.connect_activate(move |app| {
+ crate::crash::guard("activate", || {
         let _ = vteprops::install();
         let win = ApplicationWindow::builder()
             .application(app)
@@ -2625,15 +2706,6 @@ fn main() -> glib::ExitCode {
             overlay.set_child(Some(s.widget()));
             Some(s)
         };
-        if let Some(s) = &sky {
-            let st = state_for_flare.clone();
-            s.connect_flare(move |_strength| {
-                if let Some(state) = st.borrow().as_ref() {
-                    meteorglue::on_flare(state);
-                }
-            });
-        }
-
         if sky.is_none() {
             let bg = GtkBox::new(Orientation::Vertical, 0);
             bg.set_hexpand(true);
@@ -2701,7 +2773,7 @@ fn main() -> glib::ExitCode {
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let mut eng = SuggestEngine::new(history.as_deref(), 4000, None, None);
+        let mut eng = SuggestEngine::new(history.as_deref(), 4000, std::env::var("PATH").ok().as_deref(), None);
         eng.load();
         let engine = Rc::new(RefCell::new(eng));
 
@@ -2842,6 +2914,13 @@ fn main() -> glib::ExitCode {
             None
         };
 
+        // Only a window that saves asks for the session file. VAANAM_RESTORE is for tests.
+        let (session_lock, other_window) =
+            if session_save_allowed(&opts_for_activate, &cfg_for_activate) && std::env::var("VAANAM_RESTORE").is_err() {
+                lock_session(&session_path())
+            } else {
+                (None, false)
+            };
         let state = Rc::new(RefCell::new(State {
             window: win.clone(),
             overlay: overlay.clone(),
@@ -2871,7 +2950,9 @@ fn main() -> glib::ExitCode {
             zen: Cell::new(false),
             zen_hud_was_on: Cell::new(false),
             confirm_close: cfg_for_activate.confirm_close,
-            session_save_ok: session_save_allowed(&opts_for_activate, &cfg_for_activate),
+            session_save_ok: Cell::new(session_save_allowed(&opts_for_activate, &cfg_for_activate) && !other_window),
+            session_waits: Cell::new(other_window),
+            session_lock: RefCell::new(session_lock),
             close_guard_key: RefCell::new(None),
             close_guard_at: Cell::new(None),
             close_guard_skip: Cell::new(false),
@@ -2912,22 +2993,22 @@ fn main() -> glib::ExitCode {
             kolam: kolam.clone(),
             frame: frame.clone(),
             top_handle: top_handle.clone(),
-            main_row: main_row.clone(),
             settings: settings.clone(),
             lens: lens.clone(),
             extras: extras::Extras::new(),
         }));
-        *state_for_flare.borrow_mut() = Some(state.clone());
 
         {
             let st = state.clone();
             let sky_c = sky.clone();
             frame.connect_corner(move |radius| {
+ crate::crash::guard("corner", || {
                 if let Some(s) = &sky_c {
                     s.set_corner(radius);
                 }
                 let _ = &st;
             });
+});
         }
         sync_frame_room(&state);
 
@@ -2942,20 +3023,24 @@ fn main() -> glib::ExitCode {
             let st_closed = state.clone();
             let lv = state.borrow().lens.clone();
             lv.connect_copy(move |text, what| {
+ crate::crash::guard("copy", || {
                 if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(text);
                 }
                 toast(&st, &format!("COPIED  \u{00b7}  {}", what), 2000);
             });
+});
             lv.connect_closed(move || {
+ crate::crash::guard("closed", || {
                 crate::focus_focus_terminal(&st_closed);
             });
+});
         }
 
         {
             let st = state.clone();
             let ds = daysky.clone();
-            glib::timeout_add_local_once(Duration::from_millis(50), move || {
+            crate::timers::timeout_add_local_once(Duration::from_millis(50), move || {
                 let (items, now, off, home, accent) = {
                     let s = st.borrow();
                     let now = session_now_secs();
@@ -2975,7 +3060,7 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            findbar.connect_changed(move |text| {
+            findbar.connect_changed(move |text| crate::crash::guard("changed", || {
                 let term = active_term(&st);
                 if let Some(t) = term {
                     *st.borrow().find_term.borrow_mut() = Some(t.clone());
@@ -2990,11 +3075,11 @@ fn main() -> glib::ExitCode {
                 } else {
                     false
                 }
-            });
+            }).unwrap_or_default());
         }
         {
             let st = state.clone();
-            findbar.connect_step(move |forward| {
+            findbar.connect_step(move |forward| crate::crash::guard("step", || {
                 let term = active_term(&st);
                 if let Some(t) = term {
                     *st.borrow().find_term.borrow_mut() = Some(t.clone());
@@ -3006,11 +3091,12 @@ fn main() -> glib::ExitCode {
                 } else {
                     false
                 }
-            });
+            }).unwrap_or_default());
         }
         {
             let st = state.clone();
             findbar.connect_closed(move || {
+ crate::crash::guard("closed", || {
                 let term = st.borrow().find_term.borrow_mut().take();
                 if let Some(t) = term {
                     t.search_clear();
@@ -3023,16 +3109,20 @@ fn main() -> glib::ExitCode {
                     p.focus_active();
                 }
             });
+});
         }
         {
             let st = state.clone();
             askbar.connect_ask(move |query| {
+ crate::crash::guard("ask", || {
                 action_ask_query(&st, query);
             });
+});
         }
         {
             let st = state.clone();
             askbar.connect_use(move |cmd| {
+ crate::crash::guard("use", || {
                 let term = active_term(&st);
                 if let Some(t) = term {
                     t.set_prompt_text(cmd);
@@ -3045,10 +3135,12 @@ fn main() -> glib::ExitCode {
                     }
                 }
             });
+});
         }
         {
             let st = state.clone();
             askbar.connect_closed(move || {
+ crate::crash::guard("closed", || {
                 let req = st.borrow().ai_request.borrow_mut().take();
                 if let Some(r) = req {
                     r.cancel();
@@ -3061,23 +3153,26 @@ fn main() -> glib::ExitCode {
                     p.focus_active();
                 }
             });
+});
         }
 
         {
             let st = state.clone();
             focus_jot_entry.connect_activate(move |entry| {
+ crate::crash::guard("activate", || {
                 let text = entry.text().to_string();
                 entry.set_text("");
                 entry.set_visible(false);
                 focus_jot_text(&st, &text);
                 focus_focus_terminal(&st);
             });
+});
         }
         {
             let st = state.clone();
             let entry_c = focus_jot_entry.clone();
             let key = EventControllerKey::new();
-            key.connect_key_pressed(move |_c, keyval, _kc, _mods| {
+            key.connect_key_pressed(move |_c, keyval, _kc, _mods| crate::crash::guard("key_pressed", || {
                 if keyval == gdk::Key::Escape {
                     entry_c.set_text("");
                     entry_c.set_visible(false);
@@ -3085,19 +3180,20 @@ fn main() -> glib::ExitCode {
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             focus_jot_entry.add_controller(key);
         }
 
         {
             let st = state.clone();
-            keys_overlay.connect_run(move |id| {
+            keys_overlay.connect_run(move |id| crate::crash::guard("run", || {
                 run_action(&st, id, None, coach::Via::Overlay)
-            });
+            }).unwrap_or_default());
         }
         {
             let st = state.clone();
             keys_overlay.connect_closed(move || {
+ crate::crash::guard("closed", || {
                 let panes = {
                     let s = st.borrow();
                     active_tab(&s).map(|t| t.panes.clone())
@@ -3106,10 +3202,12 @@ fn main() -> glib::ExitCode {
                     p.focus_active();
                 }
             });
+});
         }
         {
             let st = state.clone();
             sshpick.connect_pick(move |alias| {
+ crate::crash::guard("pick", || {
                 let data_dir = focus_data_dir();
                 sshpick::remember(&data_dir, alias);
                 let ssh_command = st.borrow().cfg.ssh_command.clone();
@@ -3122,10 +3220,12 @@ fn main() -> glib::ExitCode {
                 };
                 add_tab(&st, None, Some(&cmd));
             });
+});
         }
         {
             let st = state.clone();
             sshpick.connect_closed(move || {
+ crate::crash::guard("closed", || {
                 let panes = {
                     let s = st.borrow();
                     active_tab(&s).map(|t| t.panes.clone())
@@ -3134,17 +3234,21 @@ fn main() -> glib::ExitCode {
                     p.focus_active();
                 }
             });
+});
         }
 
         {
             let st = state.clone();
             strip_view.connect_select(move |id| {
+ crate::crash::guard("select", || {
                 switch_to_tab(&st, id);
             });
+});
         }
         {
             let st = state.clone();
             strip_view.connect_close(move |id| {
+ crate::crash::guard("close", || {
                 let terms = {
                     let s = st.borrow();
                     match find_tab_index(&s, id) {
@@ -3159,16 +3263,20 @@ fn main() -> glib::ExitCode {
                 close_tab_by_id(&st, id);
                 coach_after(&st, "close-tab", coach::Via::Click);
             });
+});
         }
         {
             let st = state.clone();
             strip_view.connect_new(move || {
+ crate::crash::guard("new", || {
                 action_new_tab(&st);
             });
+});
         }
         {
             let st = state.clone();
             strip_view.connect_moved(move |order| {
+ crate::crash::guard("moved", || {
                 let mut s = st.borrow_mut();
                 let mut old: Vec<Tab> = std::mem::take(&mut s.tabs);
                 let mut new_tabs = Vec::with_capacity(old.len());
@@ -3180,10 +3288,12 @@ fn main() -> glib::ExitCode {
                 new_tabs.append(&mut old);
                 s.tabs = new_tabs;
             });
+});
         }
         {
             let st = state.clone();
             strip_view.connect_renamed(move |id, name| {
+ crate::crash::guard("renamed", || {
                 {
                     let mut s = st.borrow_mut();
                     if let Some(t) = s.tabs.iter_mut().find(|t| t.id == id) {
@@ -3198,14 +3308,17 @@ fn main() -> glib::ExitCode {
                     p.focus_active();
                 }
             });
+});
         }
 
         {
             let st = state.clone();
             let bar = state.borrow().topbar.clone();
             bar.connect_action(move |id| {
+ crate::crash::guard("action", || {
                 let _ = run_action(&st, id, None, coach::Via::Click);
             });
+});
         }
         if state.borrow().voice.is_some() {
             let bar = state.borrow().topbar.clone();
@@ -3226,21 +3339,28 @@ fn main() -> glib::ExitCode {
             || opts_for_activate.cwd.is_some();
         let want_restore = match restore_forced {
             Some(v) => v,
-            None => cfg_for_activate.restore_session && !no_restore_opts,
+            None => cfg_for_activate.restore_session && !no_restore_opts && !other_window,
         };
         let mut restored = false;
+        // Shells of a window that died, with their programs. Any normal window may take them.
+        let mut held = if cfg_for_activate.keep_shells && (want_restore || other_window) { anchor::recover() } else { Vec::new() };
+        let alive = held.len();
+        if want_restore && crash::ended_by_error() && held.is_empty() {
+            let st = state.clone();
+            crate::timers::timeout_add_local_once(Duration::from_millis(1500), move || {
+                let text = "VAANAM ENDED WITH AN ERROR LAST TIME  \u{00b7}  YOUR TABS ARE BACK  \u{00b7}  SEE CRASH.LOG IN ~/.LOCAL/SHARE/VAANAM";
+                toast(&st, text, 9000);
+            });
+        }
         if want_restore {
             if let Some(sess) = session::load(&session_path()) {
-                if session::worth_restoring(&sess) {
+                if session::worth_restoring(&sess) || !held.is_empty() {
                     let now = session_now_secs();
                     let mut opened = 0usize;
                     let mut active_id: Option<usize> = None;
                     let mut total_panes = 0usize;
                     for (i, tab) in sess.tabs.iter().enumerate() {
-                        if opened >= 12 {
-                            break;
-                        }
-                        if let Some(id) = restore_tab(&state, tab, sess.saved_at, now) {
+                        if let Some(id) = restore_tab(&state, tab, sess.saved_at, now, sess.pids.get(i).map_or(&[][..], |p| p), &mut held) {
                             total_panes += tab.layout.pane_count();
                             if i == sess.active_tab {
                                 active_id = Some(id);
@@ -3270,6 +3390,18 @@ fn main() -> glib::ExitCode {
                 }
             }
         }
+        // Shells that the saved session does not know (opened just before the end): a tab for each.
+        for h in held {
+            restored = true;
+            add_tab_restored(&state, None, None, None, None, Some(h));
+        }
+        if alive > 0 {
+            let st = state.clone();
+            crate::timers::timeout_add_local_once(Duration::from_millis(1800), move || {
+                let what = if alive == 1 { "YOUR SHELL IS STILL RUNNING".to_string() } else { format!("YOUR {} SHELLS ARE STILL RUNNING", alive) };
+                toast(&st, &format!("THE LAST WINDOW DIED  \u{00b7}  {}", what), 8000);
+            });
+        }
         if !restored {
             add_tab(
                 &state,
@@ -3277,6 +3409,8 @@ fn main() -> glib::ExitCode {
                 opts_for_activate.exec.as_deref(),
             );
         }
+
+        end_well_on_signals(&state);
 
         if opts_for_activate.script.is_some() {
             let s = state.borrow();
@@ -3301,7 +3435,7 @@ fn main() -> glib::ExitCode {
         key.set_propagation_phase(gtk4::PropagationPhase::Capture);
         {
             let st = state.clone();
-            key.connect_key_pressed(move |_controller, keyval, _keycode, mods| {
+            key.connect_key_pressed(move |_controller, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                 if st.borrow().input_locked.get() {
                     return glib::Propagation::Stop;
                 }
@@ -3529,6 +3663,14 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                // Ctrl+Enter, on a Mac Cmd+Enter: take the answer. Before the plain Enter, which would run the line.
+                if (keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter)
+                    && crate::os::takes_answer(crate::os::is_mac(), ctrl, shift, alt, cmd)
+                {
+                    let taken = ghost_key(&st, "CtrlEnter");
+                    return if taken || cmd { glib::Propagation::Stop } else { glib::Propagation::Proceed };
+                }
+
                 // Ghost keys first, for the active tab.
                 if !ctrl && !shift && !alt {
                     if keyval == gdk::Key::Tab || keyval == gdk::Key::ISO_Left_Tab {
@@ -3538,7 +3680,8 @@ fn main() -> glib::ExitCode {
                         note_typed_active(&st);
                         return glib::Propagation::Proceed;
                     }
-                    if keyval == gdk::Key::Right || keyval == gdk::Key::End {
+                    // Cmd+Right goes on to the Mac text keys (end of the line).
+                    if !cmd && (keyval == gdk::Key::Right || keyval == gdk::Key::End) {
                         if ghost_key(&st, "Right") {
                             return glib::Propagation::Stop;
                         }
@@ -3546,7 +3689,8 @@ fn main() -> glib::ExitCode {
                         return glib::Propagation::Proceed;
                     }
                     if keyval == gdk::Key::Escape {
-                        if ghost_key(&st, "Esc") {
+                        let vi = active_term(&st).is_some_and(|t| t.ghost().is_vi());
+                        if ghost_key(&st, "Esc") && !vi {
                             return glib::Propagation::Stop;
                         }
                         note_typed_active(&st);
@@ -3591,14 +3735,6 @@ fn main() -> glib::ExitCode {
                         return glib::Propagation::Stop;
                     }
                     note_typed_active(&st);
-                    return glib::Propagation::Proceed;
-                }
-                if ctrl && !shift && !alt
-                    && (keyval == gdk::Key::Return || keyval == gdk::Key::KP_Enter)
-                {
-                    if ghost_key(&st, "CtrlEnter") {
-                        return glib::Propagation::Stop;
-                    }
                     return glib::Propagation::Proceed;
                 }
                 if crate::os::is_mac()
@@ -3672,7 +3808,7 @@ fn main() -> glib::ExitCode {
                     note_typed_active(&st);
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
         }
         win.add_controller(key);
 
@@ -3682,12 +3818,14 @@ fn main() -> glib::ExitCode {
             let sky = sky.clone();
             let area = sky.as_ref().map(|s| s.widget().clone());
             motion.connect_motion(move |_c, x, y| {
+ crate::crash::guard("motion", || {
                 if let (Some(s), Some(a)) = (&sky, &area) {
                     let w = a.width().max(1) as f32;
                     let h = a.height().max(1) as f32;
                     s.set_pointer((x as f32 / w).clamp(0.0, 1.0), (y as f32 / h).clamp(0.0, 1.0));
                 }
             });
+});
         }
         win.add_controller(motion);
 
@@ -3696,6 +3834,7 @@ fn main() -> glib::ExitCode {
             let sky = sky.clone();
             let st = state.clone();
             win.connect_is_active_notify(move |w| {
+ crate::crash::guard("is_active_notify", || {
                 let active = w.is_active();
                 if let Some(s) = &sky {
                     s.set_active(active);
@@ -3708,20 +3847,23 @@ fn main() -> glib::ExitCode {
                     focus_terminal_if_free(&st);
                 }
             });
+});
         }
 
         // Fullscreen changes move the frame room.
         {
             let st = state.clone();
             win.connect_notify_local(Some("fullscreen"), move |_w, _| {
+ crate::crash::guard("notify_local", || {
                 sync_frame_room(&st);
             });
+});
         }
 
         // Cursor position to the shader, 20 times a second while focused.
         {
             let st = state.clone();
-            glib::timeout_add_local(Duration::from_millis(50), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(50), move || {
                 let (focused, sky, cursor) = {
                     let s = st.borrow();
                     let focused = s.window.is_active();
@@ -3747,10 +3889,15 @@ fn main() -> glib::ExitCode {
         // Keep the HUD folder in sync while the panel is visible.
         {
             let st = state.clone();
-            glib::timeout_add_local(Duration::from_millis(1000), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(1000), move || {
                 let (hud, term) = {
                     let s = st.borrow();
-                    if !s.hud.is_shown() {
+                    let hidden = match &s.sky {
+                        Some(sky) => sky.is_suspended(),
+                        None => s.window.is_suspended(),
+                    };
+                    s.hud.set_rest(hidden);
+                    if !s.hud.is_shown() || hidden {
                         return glib::ControlFlow::Continue;
                     }
                     (s.hud.clone(), active_tab(&s).map(|t| t.panes.active()))
@@ -3764,23 +3911,14 @@ fn main() -> glib::ExitCode {
         // Reading light: measure the active tab once a second and 80 ms after output.
         {
             let st = state.clone();
-            glib::timeout_add_local(Duration::from_millis(1000), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(1000), move || {
                 readlight::measure_and_apply(&st);
                 glib::ControlFlow::Continue
             });
         }
         {
-            let st = state.clone();
-            let pending = Rc::new(Cell::new(false));
-            let pending_c = pending.clone();
-            glib::timeout_add_local(Duration::from_millis(80), move || {
-                if pending_c.replace(false) {
-                    readlight::measure_and_apply(&st);
-                }
-                glib::ControlFlow::Continue
-            });
             let st2 = state.clone();
-            glib::timeout_add_local(Duration::from_millis(200), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(200), move || {
                 let (sky, hud, zen, shown, overlay) = {
                     let s = st2.borrow();
                     (
@@ -3806,7 +3944,7 @@ fn main() -> glib::ExitCode {
         {
             let st = state.clone();
             let name_window = tiled && opts_for_activate.title.is_none();
-            glib::timeout_add_local(Duration::from_millis(500), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(500), move || {
                 let (sv, updates) = {
                     let mut s = st.borrow_mut();
                     let sv = s.strip_view.clone();
@@ -3851,6 +3989,7 @@ fn main() -> glib::ExitCode {
             let st = state.clone();
             let last = Rc::new(Cell::new((0i32, 0i32)));
             win.connect_default_width_notify(move |w| {
+ crate::crash::guard("default_width_notify", || {
                 let size = (w.width(), w.height());
                 if last.get() != size {
                     last.set(size);
@@ -3863,12 +4002,13 @@ fn main() -> glib::ExitCode {
                     }
                 }
             });
+});
         }
 
         // First-frame report.
         if let Some(s) = sky.clone() {
             let started = Instant::now();
-            glib::timeout_add_local(Duration::from_millis(5), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(5), move || {
                 let stats = s.stats();
                 if stats.frames > 0 {
                     println!("FIRST-FRAME {}", proc_start.elapsed().as_millis());
@@ -3887,7 +4027,7 @@ fn main() -> glib::ExitCode {
             let overlay_shot = overlay.clone();
             let win_shot = win.clone();
             let shot_at = opts_for_activate.shot_at;
-            glib::timeout_add_local(Duration::from_secs_f64(shot_at), move || {
+            crate::timers::timeout_add_local(Duration::from_secs_f64(shot_at), move || {
                 take_shot(&overlay_shot, &win_shot, &path);
                 glib::ControlFlow::Break
             });
@@ -3896,7 +4036,7 @@ fn main() -> glib::ExitCode {
         // Self-test of all shaders.
         if opts_for_activate.self_test {
             let sky = sky.clone();
-            glib::timeout_add_local(Duration::from_millis(500), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(500), move || {
                 let results = match &sky {
                     Some(s) => s.compile_all(),
                     None => Vec::new(),
@@ -3947,7 +4087,7 @@ fn main() -> glib::ExitCode {
         if let Some(script) = opts_for_activate.script.clone() {
             let st_script = state.clone();
             let started = Instant::now();
-            glib::timeout_add_local(Duration::from_millis(5), move || {
+            crate::timers::timeout_add_local(Duration::from_millis(5), move || {
                 let ready = match &st_script.borrow().sky {
                     Some(s) => s.stats().frames > 0,
                     None => true,
@@ -3968,7 +4108,7 @@ fn main() -> glib::ExitCode {
         // Timed run: wall-clock glib timeout, independent of frame ticks.
         if let Some(secs) = opts_for_activate.seconds {
             let sky = sky.clone();
-            glib::timeout_add_local(Duration::from_secs_f64(secs), move || {
+            crate::timers::timeout_add_local(Duration::from_secs_f64(secs), move || {
                 let (frames, ticks) = match &sky {
                     Some(s) => {
                         let st = s.stats();
@@ -4000,13 +4140,13 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            glib::idle_add_local_once(move || {
+            crate::timers::idle_add_local_once(move || {
                 focus_terminal_if_free(&st);
             });
         }
         {
             let st = state.clone();
-            glib::timeout_add_local_once(Duration::from_millis(150), move || {
+            crate::timers::timeout_add_local_once(Duration::from_millis(150), move || {
                 focus_terminal_if_free(&st);
             });
         }
@@ -4043,8 +4183,10 @@ fn main() -> glib::ExitCode {
                     Ok(mon) => {
                         let st = state.clone();
                         mon.connect_changed(move |_m, _f, _o, _e| {
+ crate::crash::guard("changed", || {
                             schedule_config_reload(&st);
                         });
+});
                         state.borrow_mut().config_monitor = Some(mon);
                     }
                     Err(e) => eprintln!("vaanam-rs: config monitor: {}", e),
@@ -4053,7 +4195,7 @@ fn main() -> glib::ExitCode {
         }
 
         // Periodic session save.
-        if state.borrow().session_save_ok {
+        if state.borrow().session_save_ok.get() || other_window {
             schedule_session_timer(&state);
         }
 
@@ -4083,28 +4225,33 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            win.connect_close_request(move |_| {
+            win.connect_close_request(move |_| crate::crash::guard("close_request", || {
                 if st.borrow().close_guard_skip.get() {
                     st.borrow().close_guard_skip.set(false);
                     let s = st.borrow();
                     s.focus.borrow_mut().save();
+                    anchor::bye();
                     return glib::Propagation::Proceed;
                 }
                 let terms = all_terms(&st);
                 if !close_guard(&st, "window".to_string(), &terms) {
                     return glib::Propagation::Stop;
                 }
-                if st.borrow().session_save_ok {
+                if owns_session(&st) {
                     save_session(&st);
                 }
+                st.borrow().session_lock.borrow_mut().take(); // the next start may restore
+                anchor::bye();
                 let s = st.borrow();
                 s.focus.borrow_mut().save();
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
         }
     });
+});
 
     app.connect_shutdown(|_| {
+        anchor::bye();
         routermodel::shutdown();
     });
 

@@ -54,7 +54,7 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-fn cut_chars(text: &str, max: usize) -> String {
+pub(crate) fn cut_chars(text: &str, max: usize) -> String {
     let mut out = String::new();
     for (i, ch) in text.chars().enumerate() {
         if i >= max {
@@ -65,7 +65,7 @@ fn cut_chars(text: &str, max: usize) -> String {
     out
 }
 
-fn last_chars(text: &str, n: usize) -> String {
+pub(crate) fn last_chars(text: &str, n: usize) -> String {
     let mut chars: Vec<char> = text.chars().collect();
     if chars.len() <= n {
         return text.to_string();
@@ -244,26 +244,32 @@ pub fn wire_settings(state: &Rc<RefCell<State>>) {
     {
         let weak = Rc::downgrade(state);
         sv.connect_change(move |key, value| {
+ crate::crash::guard("change", || {
             if let Some(st) = weak.upgrade() {
                 on_settings_change(&st, key, value);
             }
         });
+});
     }
     {
         let weak = Rc::downgrade(state);
         sv.connect_closed(move || {
+ crate::crash::guard("closed", || {
             if let Some(st) = weak.upgrade() {
                 crate::focus_focus_terminal(&st);
             }
         });
+});
     }
     {
         let weak = Rc::downgrade(state);
         extras.pop.connect_take(move |cand| {
+ crate::crash::guard("take", || {
             if let Some(st) = weak.upgrade() {
                 take_completion(&st, cand);
             }
         });
+});
     }
 }
 
@@ -396,7 +402,7 @@ pub fn grab_start(state: &Rc<RefCell<State>>) {
 }
 
 /// The full path of a text from the screen: `~`, a path from the working folder, `file.rs:12`.
-fn full_path(text: &str, cwd: &str, home: &str) -> String {
+pub(crate) fn full_path(text: &str, cwd: &str, home: &str) -> String {
     let mut p = text;
     while let Some((head, tail)) = p.rsplit_once(':') {
         if head.is_empty() || !tail.chars().all(|c| c.is_ascii_digit()) {
@@ -649,7 +655,7 @@ pub fn complete_open(state: &Rc<RefCell<State>>) -> bool {
 
 /// How to turn `typed_word` into `insert`: characters to delete, then text to type.
 /// Keeps the longest common beginning so only the differing part is replaced.
-fn completion_edit(typed_word: &str, insert: &str) -> (usize, String) {
+pub(crate) fn completion_edit(typed_word: &str, insert: &str) -> (usize, String) {
     let tw: Vec<char> = typed_word.chars().collect();
     let ins: Vec<char> = insert.chars().collect();
     let mut common = 0usize;
@@ -676,7 +682,7 @@ fn apply_completion(state: &Rc<RefCell<State>>, term: &Rc<Term>, replace: usize,
     if cand.insert.ends_with('/') {
         let gen = state.borrow().extras.pop_gen.get();
         let st = state.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
+        crate::timers::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
             if st.borrow().extras.pop_gen.get() != gen {
                 return;
             }
@@ -768,7 +774,7 @@ pub fn complete_key(
     if keyval == gdk::Key::BackSpace || printable {
         let gen = extras.pop_gen.get();
         let st = state.clone();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
+        crate::timers::timeout_add_local_once(std::time::Duration::from_millis(30), move || {
             if st.borrow().extras.pop_gen.get() != gen {
                 return;
             }
@@ -1018,19 +1024,23 @@ pub fn wire_sticky(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
     {
         let weak = Rc::downgrade(term);
         sticky.connect_jump(move |row| {
+ crate::crash::guard("jump", || {
             if let Some(t) = weak.upgrade() {
                 crate::term::set_top_row(t.widget(), row as f64);
             }
         });
+});
     }
     {
         // The terminal keeps this closure: a strong reference here would keep a closed terminal alive.
         let weak = Rc::downgrade(term);
         term.connect_shell(move |_ev| {
+ crate::crash::guard("shell", || {
             if let Some(t) = weak.upgrade() {
                 update_sticky(&t, &sticky);
             }
         });
+});
     }
 }
 

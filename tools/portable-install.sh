@@ -60,7 +60,12 @@ do_install() {
             echo "saved existing $LAUNCHER as $LAUNCHER.old"
         fi
     fi
-    install -m 755 "$src_bin" "$LAUNCHER"
+    # A full disk must not leave half a program: write beside it, then rename.
+    if ! { install -m 755 "$src_bin" "$LAUNCHER.new" && mv -f -- "$LAUNCHER.new" "$LAUNCHER"; }; then
+        rm -f -- "$LAUNCHER.new"
+        echo "error: could not write $LAUNCHER, the old version is unchanged" >&2
+        exit 1
+    fi
 
     mkdir -p "$ICON_DIR"
     # `vaanam --omarchy on` has the icon in the colours of the theme: an update leaves it.

@@ -358,6 +358,12 @@ impl Flow {
         let path = data_dir.join("day.jsonl");
         let mut store = cmdlog::DayStore::new(&path, 90);
         store.load(now_secs());
+        // Cut the file once per start. An empty store can be a wrong clock: then leave the file.
+        if !store.all().is_empty() {
+            if let Err(e) = store.compact() {
+                eprintln!("vaanam-rs: day file: {}", e);
+            }
+        }
         if std::env::var("VAANAM_TEST_ETA").map(|v| v == "1").unwrap_or(false) {
             let now = now_secs();
             for (i, ms) in [6000i64, 6050, 5980].iter().enumerate() {
@@ -453,7 +459,11 @@ fn refresh_daysky(state: &Rc<RefCell<State>>, ms: i64, moments: bool) {
         let home = std::env::var("HOME").unwrap_or_default();
         let accent = s.theme.accent.to_string();
         let today = crate::views::work_day_start(now, off);
-        let items = crate::views::items_for_day(today, now, off);
+        let items = if std::env::var("VAANAM_TEST_STARS").is_ok_and(|v| v == "1") {
+            crate::views::items_for_day(today, now, off)
+        } else {
+            s.flow.store.borrow().between(today, today + 86_400).into_iter().map(crate::views::star_to_item).collect()
+        };
         (s.daysky.clone(), items, now, off, home, accent)
     };
     ds.set(items, now, off, &home, &accent);
@@ -540,7 +550,7 @@ fn start_eta(
     flow.gens.borrow_mut().insert(pid, g);
     let state_w = Rc::downgrade(state);
     let term_w = Rc::downgrade(term);
-    glib::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
+    crate::timers::timeout_add_local_once(std::time::Duration::from_millis(1500), move || {
         let state = match state_w.upgrade() {
             Some(s) => s,
             None => return,
@@ -571,7 +581,7 @@ fn start_eta(
         let last: Rc<Cell<Option<f32>>> = Rc::new(Cell::new(None));
         let guess = Rc::new(guess);
         let start_secs = now_secs();
-        glib::timeout_add_local(std::time::Duration::from_millis(1000), move || {
+        crate::timers::timeout_add_local(std::time::Duration::from_millis(1000), move || {
             let state = match state_w2.upgrade() {
                 Some(s) => s,
                 None => return glib::ControlFlow::Break,
@@ -919,7 +929,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                     let end_row = fix_end_row(rec.end_row, term.widget().cursor_position().1);
                     let state_w = Rc::downgrade(state);
                     let term_w = Rc::downgrade(term);
-                    glib::timeout_add_local_once(
+                    crate::timers::timeout_add_local_once(
                         std::time::Duration::from_millis(40),
                         move || {
                             let state = match state_w.upgrade() {
@@ -945,20 +955,36 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                                 e.known_commands()
                             };
                             let flow = state.borrow().flow.clone();
-                            if let Some(fix) =
-                                fix_for(&line_c, exit, &output, &cwd_c, &commands)
-                            {
+                            // In a thread: it reads the folder, and a network folder can hang.
+                            let (tx, rx) = std::sync::mpsc::channel();
+                            std::thread::spawn(move || {
+                                let _ = tx.send(fix_for(&line_c, exit, &output, &cwd_c, &commands));
+                            });
+                            let term_w = Rc::downgrade(&term);
+                            let mut left = 250; // 5 seconds
+                            crate::timers::timeout_add_local(std::time::Duration::from_millis(20), move || {
+                                let fix = match rx.try_recv() {
+                                    Ok(fix) => fix,
+                                    Err(std::sync::mpsc::TryRecvError::Empty) if left > 0 => {
+                                        left -= 1;
+                                        return glib::ControlFlow::Continue;
+                                    }
+                                    Err(_) => None,
+                                };
+                                let Some(term) = term_w.upgrade() else { return glib::ControlFlow::Break };
+                                if term.log().last().map(|r| r.n) != Some(rec_n) || term.log().running().is_some() {
+                                    return glib::ControlFlow::Break; // another command by now
+                                }
                                 flow.set_offer(
                                     &term,
-                                    Some(crate::ghost::Offer {
+                                    fix.map(|fix| crate::ghost::Offer {
                                         command: fix.command,
                                         hint: format!("\u{21e5} {}", fix.why),
                                         fix: true,
                                     }),
                                 );
-                            } else {
-                                flow.set_offer(&term, None);
-                            }
+                                glib::ControlFlow::Break
+                            });
                         },
                     );
                 } else {

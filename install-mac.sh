@@ -370,10 +370,12 @@ install_rs_bundle() {
     fi
     local version
     version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$PROJECT_DIR/rust/app/Cargo.toml" | head -n 1)"
-    rm -rf -- "$APP_BUNDLE"
-    local macos_dir="$APP_BUNDLE/Contents/MacOS"
-    local res_dir="$APP_BUNDLE/Contents/Resources"
-    local share_dir="$APP_BUNDLE/Contents/share/vaanam/shaders"
+    # Build the new app beside the old one: the old one goes only when the new one runs.
+    local app="$APPS_DIR/.Vaanam-new.app"
+    rm -rf -- "$app"
+    local macos_dir="$app/Contents/MacOS"
+    local res_dir="$app/Contents/Resources"
+    local share_dir="$app/Contents/share/vaanam/shaders"
     mkdir -p "$macos_dir" "$res_dir" "$share_dir"
     cp -f -- "$bin" "$macos_dir/Vaanam"
     chmod 755 "$macos_dir/Vaanam"
@@ -390,7 +392,7 @@ install_rs_bundle() {
     <string>vaanam</string>"
     fi
 
-    cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
+    cat > "$app/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -425,10 +427,8 @@ $icon_key
 </dict>
 </plist>
 EOF
-    step_ok "app bundle at $APP_BUNDLE"
-
     if command -v codesign >/dev/null 2>&1; then
-        if codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1; then
+        if codesign --force --deep --sign - "$app" >/dev/null 2>&1; then
             step_ok "app bundle signed (ad hoc)"
         else
             step_note "codesign skipped"
@@ -436,6 +436,15 @@ EOF
     else
         step_note "codesign skipped"
     fi
+
+    if ! "$app/Contents/MacOS/Vaanam" --version > /dev/null 2>&1 || [ ! -s "$app/Contents/Info.plist" ]; then
+        rm -rf -- "$app"
+        step_fail "the new app could not be written (disk full?); the old one is unchanged"
+        exit 1
+    fi
+    rm -rf -- "$APP_BUNDLE"
+    mv -- "$app" "$APP_BUNDLE" || { step_fail "could not move the new app to $APP_BUNDLE"; exit 1; }
+    step_ok "app bundle at $APP_BUNDLE"
 }
 
 write_rs_launcher() {

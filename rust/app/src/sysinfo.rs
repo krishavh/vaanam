@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::{self, JoinHandle};
+use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use libc;
@@ -34,7 +34,7 @@ pub struct Snapshot {
 pub struct Sampler {
     snap: Arc<Mutex<Snapshot>>,
     stop: Arc<AtomicBool>,
-    handle: Mutex<Option<JoinHandle<()>>>,
+    rest: Arc<AtomicBool>,
 }
 
 impl Sampler {
@@ -44,12 +44,14 @@ impl Sampler {
         let stop = Arc::new(AtomicBool::new(false));
         let snap2 = Arc::clone(&snap);
         let stop2 = Arc::clone(&stop);
-        let handle = thread::spawn(move || {
+        let rest = Arc::new(AtomicBool::new(false));
+        let rest2 = Arc::clone(&rest);
+        thread::spawn(move || {
             let mut state = SamplerState::new();
             let mut next = Instant::now();
             while !stop2.load(Ordering::Relaxed) {
                 let now = Instant::now();
-                if now >= next {
+                if now >= next && !rest2.load(Ordering::Relaxed) {
                     let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         sample_once(&mut state)
                     }));
@@ -69,7 +71,7 @@ impl Sampler {
         Sampler {
             snap,
             stop,
-            handle: Mutex::new(Some(handle)),
+            rest,
         }
     }
 
@@ -78,14 +80,13 @@ impl Sampler {
     }
 
     pub fn stop(&self) {
+        // No join: the thread owns what it uses and ends by itself; the window does not wait for `ps`.
         self.stop.store(true, Ordering::Relaxed);
-        let mut guard = match self.handle.lock() {
-            Ok(g) => g,
-            Err(p) => p.into_inner(),
-        };
-        if let Some(h) = guard.take() {
-            let _ = h.join();
-        }
+    }
+
+    /// Nobody sees the window: measure nothing.
+    pub fn set_rest(&self, on: bool) {
+        self.rest.store(on, Ordering::Relaxed);
     }
 }
 
@@ -653,7 +654,7 @@ fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
 
 // ------------------------------------------------------------------ parsers
 
-fn parse_proc_stat(text: &str) -> (u64, u64, Vec<(u64, u64)>) {
+pub(crate) fn parse_proc_stat(text: &str) -> (u64, u64, Vec<(u64, u64)>) {
     let mut agg: Option<(u64, u64)> = None;
     let mut cores = Vec::new();
     for line in text.lines() {
@@ -681,7 +682,7 @@ fn parse_proc_stat(text: &str) -> (u64, u64, Vec<(u64, u64)>) {
     (total, idle, cores)
 }
 
-fn parse_meminfo(text: &str) -> (u64, u64) {
+pub(crate) fn parse_meminfo(text: &str) -> (u64, u64) {
     let mut total = 0u64;
     let mut avail = 0u64;
     for line in text.lines() {
@@ -704,7 +705,7 @@ fn parse_kb(s: &str) -> u64 {
     }
 }
 
-fn parse_net_dev(text: &str) -> (u64, u64) {
+pub(crate) fn parse_net_dev(text: &str) -> (u64, u64) {
     let mut rx = 0u64;
     let mut tx = 0u64;
     for line in text.lines() {
@@ -730,7 +731,7 @@ fn parse_net_dev(text: &str) -> (u64, u64) {
     (rx, tx)
 }
 
-fn parse_proc_pid_stat(text: &str) -> Option<(String, u64)> {
+pub(crate) fn parse_proc_pid_stat(text: &str) -> Option<(String, u64)> {
     let lp = text.find('(')?;
     let rp = text.rfind(')')?;
     if rp <= lp {
@@ -747,7 +748,7 @@ fn parse_proc_pid_stat(text: &str) -> Option<(String, u64)> {
     Some((name, utime.saturating_add(stime)))
 }
 
-fn parse_ps_time(s: &str) -> Option<f64> {
+pub(crate) fn parse_ps_time(s: &str) -> Option<f64> {
     let s = s.trim();
     if s.is_empty() {
         return None;
@@ -781,7 +782,7 @@ fn parse_ps_time(s: &str) -> Option<f64> {
     }
 }
 
-fn parse_ps_output(text: &str) -> Vec<(u32, f64, String)> {
+pub(crate) fn parse_ps_output(text: &str) -> Vec<(u32, f64, String)> {
     let mut out = Vec::new();
     for line in text.lines() {
         let mut it = line.split_whitespace();
@@ -819,7 +820,7 @@ fn parse_ps_output(text: &str) -> Vec<(u32, f64, String)> {
     out
 }
 
-fn parse_vm_stat(text: &str) -> Option<(u64, u64)> {
+pub(crate) fn parse_vm_stat(text: &str) -> Option<(u64, u64)> {
     let mut page_size = 0u64;
     if let Some(idx) = text.find("page size of ") {
         let rest = &text[idx + "page size of ".len()..];
@@ -856,7 +857,7 @@ fn parse_vm_stat(text: &str) -> Option<(u64, u64)> {
     Some((page_size, used_pages.saturating_mul(page_size)))
 }
 
-fn parse_netstat(text: &str) -> (u64, u64) {
+pub(crate) fn parse_netstat(text: &str) -> (u64, u64) {
     let mut rx = 0u64;
     let mut tx = 0u64;
     for line in text.lines() {
@@ -886,7 +887,7 @@ fn parse_netstat(text: &str) -> (u64, u64) {
     (rx, tx)
 }
 
-fn parse_pmset(text: &str) -> Option<(f32, bool)> {
+pub(crate) fn parse_pmset(text: &str) -> Option<(f32, bool)> {
     let pct_idx = text.find('%')?;
     let before = &text[..pct_idx];
     let token: String = before
@@ -907,7 +908,7 @@ fn parse_pmset(text: &str) -> Option<(f32, bool)> {
     Some((pct.clamp(0.0, 100.0), charging))
 }
 
-fn parse_boottime(text: &str) -> Option<u64> {
+pub(crate) fn parse_boottime(text: &str) -> Option<u64> {
     let idx = text.find("sec = ")?;
     let rest = &text[idx + "sec = ".len()..];
     let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();

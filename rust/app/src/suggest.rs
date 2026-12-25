@@ -426,6 +426,7 @@ pub struct SuggestEngine {
     history_file: Option<PathBuf>,
     max_history: usize,
     path_env: Option<String>,
+    path_read: Option<Instant>,
     home: PathBuf,
     history: Vec<String>,
     hist_counts: HashMap<String, usize>,
@@ -467,6 +468,7 @@ impl SuggestEngine {
             history_file: hf,
             max_history,
             path_env: path_env.map(|s| s.to_string()),
+            path_read: None,
             home: home_path,
             history: Vec::new(),
             hist_counts: HashMap::new(),
@@ -599,28 +601,22 @@ impl SuggestEngine {
             Some(p) => p.as_str(),
             None => return names,
         };
-        for d in path.split(':') {
-            if d.is_empty() {
-                continue;
-            }
-            let entries = match std::fs::read_dir(d) {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            for entry in entries.flatten() {
-                let meta = match entry.metadata() {
-                    Ok(m) => m,
-                    Err(_) => continue,
-                };
-                if meta.is_file() {
-                    use std::os::unix::fs::PermissionsExt;
-                    if meta.permissions().mode() & 0o111 != 0 {
-                        if let Some(name) = entry.file_name().to_str() {
-                            names.insert(name.to_string());
-                        }
+        for d in path.split(':').filter(|d| !d.is_empty()) {
+            // Each folder with a time limit: a dead network folder in PATH must not stop the start.
+            let found = crate::disk::ask(d, |d| {
+                use std::os::unix::fs::PermissionsExt;
+                let mut found = Vec::new();
+                let Ok(entries) = std::fs::read_dir(d) else { return found };
+                for entry in entries.flatten() {
+                    // Follow links: all of Homebrew and half of /usr/bin are links.
+                    let Ok(meta) = std::fs::metadata(entry.path()) else { continue };
+                    if meta.is_file() && meta.permissions().mode() & 0o111 != 0 {
+                        found.extend(entry.file_name().to_str().map(|n| n.to_string()));
                     }
                 }
-            }
+                found
+            });
+            names.extend(found.unwrap_or_default());
         }
         names
     }
@@ -635,11 +631,13 @@ impl SuggestEngine {
                 *counts.entry(w).or_insert(0) += 1;
             }
         }
-        let cmds = self.read_path_commands();
+        if self.path_read.is_none_or(|t| t.elapsed().as_secs() >= 120) {
+            self.commands = self.read_path_commands();
+            self.path_read = Some(Instant::now());
+        }
         let aliases = self.read_aliases();
         self.history = hist;
         self.hist_counts = counts;
-        self.commands = cmds;
         self.aliases = aliases;
         self.last_load = Instant::now();
         self.hist_sig = self.history_signature();
@@ -1049,9 +1047,6 @@ impl SuggestEngine {
         ci: bool,
     ) -> Option<Suggestion> {
         let cwd = cwd?;
-        if !Path::new(cwd).is_dir() {
-            return None;
-        }
         let first = first_word(typed);
         let (prefix, last) = last_word(typed);
         if last.is_empty() {
@@ -1085,57 +1080,36 @@ impl SuggestEngine {
         } else {
             cwd.to_string()
         };
-        if !Path::new(&expanded).is_dir() {
-            return None;
-        }
         let dirs_only = DIR_ONLY.contains(&first.as_str());
         let part_cmp = if ci {
             name_part.to_lowercase()
         } else {
             name_part.clone()
         };
-        let mut cands: Vec<(String, bool)> = Vec::new();
-        let entries = match std::fs::read_dir(&expanded) {
-            Ok(e) => e,
-            Err(_) => return None,
-        };
-        let mut n = 0usize;
-        for entry in entries {
-            n += 1;
-            if n > MAX_PATH_ENTRIES {
-                break;
+        let (part, hidden) = (part_cmp.clone(), name_part.starts_with('.'));
+        let cands: Vec<(String, bool)> = crate::disk::ask(&expanded, move |dir| {
+            let mut cands: Vec<(String, bool)> = Vec::new();
+            let Ok(entries) = std::fs::read_dir(dir) else { return cands };
+            for entry in entries.take(MAX_PATH_ENTRIES).flatten() {
+                let Ok(name) = entry.file_name().into_string() else { continue };
+                if name.is_empty() || name.starts_with('-') || !is_safe_name(&name) {
+                    continue;
+                }
+                if name.starts_with('.') && !hidden {
+                    continue;
+                }
+                let fits = if ci { name.to_lowercase().starts_with(&part) } else { name.starts_with(&part) };
+                if !fits {
+                    continue;
+                }
+                let is_dir = crate::disk::entry_is_dir(&entry);
+                if dirs_only && !is_dir {
+                    continue;
+                }
+                cands.push((name, is_dir));
             }
-            let entry = match entry {
-                Ok(e) => e,
-                Err(_) => continue,
-            };
-            let name = match entry.file_name().into_string() {
-                Ok(s) => s,
-                Err(_) => continue,
-            };
-            if name.is_empty() || name.starts_with('-') {
-                continue;
-            }
-            if !is_safe_name(&name) {
-                continue;
-            }
-            if name.starts_with('.') && !name_part.starts_with('.') {
-                continue;
-            }
-            let name_cmp = if ci {
-                name.to_lowercase()
-            } else {
-                name.clone()
-            };
-            if !name_cmp.starts_with(&part_cmp) {
-                continue;
-            }
-            let is_dir = entry.metadata().map(|m| m.is_dir()).unwrap_or(false);
-            if dirs_only && !is_dir {
-                continue;
-            }
-            cands.push((name, is_dir));
-        }
+            cands
+        })?;
         if cands.is_empty() {
             return None;
         }
@@ -1222,7 +1196,7 @@ impl SuggestEngine {
         if typed.is_empty() || typed.trim().is_empty() {
             return None;
         }
-        if typed.starts_with(' ') {
+        if typed.starts_with(char::is_whitespace) {
             return None;
         }
         if typed.len() > 300 {
@@ -1963,5 +1937,29 @@ mod tests {
         assert!(e.suggest(&long, Some(work), false).is_none());
         let _ = e.suggest(&"a".repeat(300), Some(work), false);
         let _ = e.suggest(&"a".repeat(301), Some(work), false);
+    }
+
+    #[test]
+    fn a_wide_space_first_gives_no_suggestion() {
+        let mut e = SuggestEngine::new(None, 100, None, None);
+        assert!(e.suggest("\u{3000}ls", Some("/tmp"), false).is_none());
+    }
+
+    #[test]
+    fn a_program_behind_a_link_is_known_and_a_linked_folder_is_a_folder() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let d = std::env::temp_dir().join(format!("vaanam-links-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("bin")).unwrap();
+        std::fs::create_dir_all(d.join("plainfolder")).unwrap();
+        std::fs::write(d.join("real-tool"), "x").unwrap();
+        std::fs::set_permissions(d.join("real-tool"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _ = symlink(d.join("real-tool"), d.join("bin/linked-tool"));
+        let _ = symlink(d.join("plainfolder"), d.join("linkfolder"));
+        let mut e = SuggestEngine::new(None, 100, d.join("bin").to_str(), None);
+        e.load();
+        assert!(e.is_command("linked-tool"));
+        let s = e.rule_path_with("cd linkf", d.to_str(), false).expect("a link to a folder");
+        assert!(s.text.ends_with("linkfolder/") || s.suffix.ends_with("older/"), "{:?}", s.suffix);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -344,11 +344,12 @@ pub fn shape(line: &str) -> String {
         }
         // Date: YYYY-MM-DD (checked before digit runs)
         if b.is_ascii_digit() && i + 10 <= bytes.len() {
-            let s = &line[i..i + 10];
-            if s.as_bytes()[4] == b'-' && s.as_bytes()[7] == b'-' {
-                let all_digits = s.as_bytes()[0..4].iter().all(|c| c.is_ascii_digit())
-                    && s.as_bytes()[5..7].iter().all(|c| c.is_ascii_digit())
-                    && s.as_bytes()[8..10].iter().all(|c| c.is_ascii_digit());
+            // Bytes, not text: ten bytes from here can end inside a Tamil letter or an emoji.
+            let s = &bytes[i..i + 10];
+            if s[4] == b'-' && s[7] == b'-' {
+                let all_digits = s[0..4].iter().all(|c| c.is_ascii_digit())
+                    && s[5..7].iter().all(|c| c.is_ascii_digit())
+                    && s[8..10].iter().all(|c| c.is_ascii_digit());
                 if all_digits {
                     out.push('*');
                     i += 10;
@@ -805,5 +806,13 @@ mod tests {
         o.learn(1, &a);
         o.learn(1, &b);
         assert_eq!(o.len(), 1);
+    }
+
+    #[test]
+    fn a_number_before_a_letter_of_any_script() {
+        for l in ["head -5 கோலம்.txt", "cat 2024-வரவு.txt", "vim 3章-まとめ.md", "cd ~/2026/தமிழ்"] {
+            assert!(!shape(l).is_empty());
+        }
+        assert_eq!(shape("log 2024-05-01 x"), "log * x");
     }
 }

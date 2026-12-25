@@ -47,7 +47,9 @@ fn watch(monitor: Result<gio::FileMonitor, glib::Error>, changed: impl Fn() + 's
     match monitor {
         Ok(m) => {
             m.set_rate_limit(100);
-            m.connect_changed(move |_, _, _, _| changed());
+            m.connect_changed(move |_, _, _, _| {
+                crate::crash::guard("theme", &changed);
+            });
             WATCH.with_borrow_mut(|w| w.push(m));
         }
         Err(e) => eprintln!("vaanam-rs: cannot watch the Omarchy theme: {}", e),
@@ -73,6 +75,7 @@ pub(crate) fn picture(sky: &str, w: i32, h: i32) -> Option<gtk4::Widget> {
     area.set_content_width(w);
     area.set_content_height(h);
     area.set_draw_func(move |_, cr, w, h| {
+ crate::crash::guard("draw_func", || {
         let colour = |i: usize| themes::hex_rgb(theme.palette[i]).map(f64::from);
         let [r, g, b] = colour(0);
         cr.set_source_rgb(r, g, b);
@@ -98,6 +101,7 @@ pub(crate) fn picture(sky: &str, w: i32, h: i32) -> Option<gtk4::Widget> {
         }
         let _ = cr.stroke();
     });
+});
     Some(area.upcast())
 }
 

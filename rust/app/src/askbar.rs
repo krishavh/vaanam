@@ -90,8 +90,7 @@ fn hint_for(mode: &str, busy: bool, has_command: bool, has_text: bool, error: &s
         return "thinking\u{2026}".to_string();
     }
     if has_command {
-        return "\u{23ce} put it on the line  \u{00b7}  \u{2303}\u{23ce} ask again  \u{00b7}  esc close"
-            .to_string();
+        return format!("\u{23ce} put it on the line  \u{00b7}  {} ask again  \u{00b7}  esc close", crate::os::answer_sign());
     }
     "\u{23ce} ask  \u{00b7}  esc close".to_string()
 }
@@ -260,15 +259,17 @@ impl AskBar {
         {
             let bar_c = bar.clone();
             entry.connect_changed(move |_e| {
+ crate::crash::guard("changed", || {
                 bar_c.on_entry_changed();
             });
+});
         }
 
         {
             let bar_c = bar.clone();
             let key_ctl = gtk4::EventControllerKey::new();
             key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                 if keyval == gtk4::gdk::Key::Escape {
                     bar_c.close();
                     return glib::Propagation::Stop;
@@ -277,35 +278,42 @@ impl AskBar {
                     || keyval == gtk4::gdk::Key::KP_Enter
                     || keyval == gtk4::gdk::Key::ISO_Enter
                 {
-                    let ctrl = mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK);
+                    // The same key as at the prompt: Ctrl+Enter, on a Mac Cmd+Enter.
+                    let ctrl = if crate::os::is_mac() {
+                        mods.intersects(gtk4::gdk::ModifierType::META_MASK | gtk4::gdk::ModifierType::SUPER_MASK)
+                    } else {
+                        mods.contains(gtk4::gdk::ModifierType::CONTROL_MASK)
+                    };
                     bar_c.handle_enter(ctrl);
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             entry.add_controller(key_ctl);
         }
 
         {
             let bar_c = bar.clone();
             entry.connect_activate(move |_e| {
+ crate::crash::guard("activate", || {
                 if !bar_c.is_open() {
                     return;
                 }
                 bar_c.handle_enter(false);
             });
+});
         }
 
         {
             let bar_c = bar.clone();
             let key_ctl = gtk4::EventControllerKey::new();
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, _mods| {
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, _mods| crate::crash::guard("key_pressed", || {
                 if keyval == gtk4::gdk::Key::Escape {
                     bar_c.close();
                     return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             bar.root.add_controller(key_ctl);
         }
 

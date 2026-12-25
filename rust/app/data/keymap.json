@@ -255,14 +255,14 @@
    "label": "Type a request in plain English",
    "keys": "",
    "mac_keys": "",
-   "note": "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter takes it."
+   "note": "Example: who is using port 8080. The grey text shows the command; Ctrl+Enter (Mac: Cmd+Enter) takes it."
   },
   {
    "id": "resolve",
    "group": "Type-ahead and plain English",
    "label": "Take the command for your words",
    "keys": "Ctrl+Enter",
-   "mac_keys": "Shift+Enter or Ctrl+Enter",
+   "mac_keys": "Cmd+Enter or Shift+Enter",
    "note": "Nothing runs until you press Enter."
   },
   {

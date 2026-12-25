@@ -122,7 +122,7 @@ pub fn connect<F: Fn(&str) + 'static>(term: &vte4::Terminal, f: F) {
             .map(|s| s.to_string())
             .unwrap_or_default();
         if !name.is_empty() {
-            f(&name);
+            crate::crash::guard("termprop", || f(&name));
         }
         None
     });

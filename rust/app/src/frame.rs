@@ -198,52 +198,64 @@ impl Frame {
         let hovered_enter = frame.hovered.clone();
         let weak_enter = Rc::downgrade(&frame);
         motion.connect_enter(move |_c, _x, _y| {
+ crate::crash::guard("enter", || {
             gh_enter.set(true);
             hovered_enter.set(None);
             if let Some(f) = weak_enter.upgrade() {
                 f.queue_buttons();
             }
         });
+});
         let gh_leave = frame.group_hovered.clone();
         let hovered_leave = frame.hovered.clone();
         let weak_leave = Rc::downgrade(&frame);
         motion.connect_leave(move |_c| {
+ crate::crash::guard("leave", || {
             gh_leave.set(false);
             hovered_leave.set(None);
             if let Some(f) = weak_leave.upgrade() {
                 f.queue_buttons();
             }
         });
+});
         frame.controls.add_controller(motion);
 
         // Window focus changes the button alpha.
         let weak_active = Rc::downgrade(&frame);
         win.connect_notify_local(Some("is-active"), move |w, _| {
+ crate::crash::guard("notify_local", || {
             if let Some(f) = weak_active.upgrade() {
                 f.active.set(w.is_active());
                 f.queue_buttons();
             }
         });
+});
 
         // Maximised / fullscreen / tiled change the corner radius.
         let weak_state = Rc::downgrade(&frame);
         win.connect_notify_local(Some("maximized"), move |w, _| {
+ crate::crash::guard("notify_local", || {
             if let Some(f) = weak_state.upgrade() {
                 f.update_corner(w);
             }
         });
+});
         let weak_state = Rc::downgrade(&frame);
         win.connect_notify_local(Some("fullscreen"), move |w, _| {
+ crate::crash::guard("notify_local", || {
             if let Some(f) = weak_state.upgrade() {
                 f.update_corner(w);
             }
         });
+});
         let weak_state = Rc::downgrade(&frame);
         win.connect_notify_local(Some("css-classes"), move |w, _| {
+ crate::crash::guard("notify_local", || {
             if let Some(f) = weak_state.upgrade() {
                 f.update_corner(w);
             }
         });
+});
 
         // Decoration layout: read once and on change.
         if let Some(settings) = gtk4::Settings::default() {
@@ -255,6 +267,7 @@ impl Frame {
 
             let weak_layout = Rc::downgrade(&frame);
             settings.connect_notify_local(Some("gtk-decoration-layout"), move |s, _| {
+ crate::crash::guard("notify_local", || {
                 if let Some(f) = weak_layout.upgrade() {
                     let layout = s
                         .property_value("gtk-decoration-layout")
@@ -263,6 +276,7 @@ impl Frame {
                     f.apply_layout(&layout);
                 }
             });
+});
         } else {
             frame.apply_layout(":minimize,maximize,close");
         }
@@ -432,21 +446,26 @@ impl Frame {
         let active = self.active.clone();
         let id = btn.id();
         area.set_draw_func(move |_area, cr, w, h| {
+ crate::crash::guard("draw_func", || {
             draw_button(cr, w, h, id, &group, &hovered, idx, &accent, &active);
         });
+});
 
         let motion = EventControllerMotion::new();
         let h_enter = self.hovered.clone();
         let weak_enter = self.weak_self.clone();
         motion.connect_enter(move |_c, _x, _y| {
+ crate::crash::guard("enter", || {
             h_enter.set(Some(idx));
             if let Some(f) = weak_enter.upgrade() {
                 f.queue_buttons();
             }
         });
+});
         let h_leave = self.hovered.clone();
         let weak_leave = self.weak_self.clone();
         motion.connect_leave(move |_c| {
+ crate::crash::guard("leave", || {
             if h_leave.get() == Some(idx) {
                 h_leave.set(None);
             }
@@ -454,16 +473,19 @@ impl Frame {
                 f.queue_buttons();
             }
         });
+});
         area.add_controller(motion);
 
         let click = GestureClick::new();
         click.set_button(1);
         let weak_click = self.weak_self.clone();
         click.connect_released(move |_g, _n, _x, _y| {
+ crate::crash::guard("released", || {
             if let Some(f) = weak_click.upgrade() {
                 f.fire_button(btn);
             }
         });
+});
         area.add_controller(click);
 
         area

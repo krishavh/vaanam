@@ -86,7 +86,7 @@ The sky named **Omarchy** is the kolam in the colours of your theme. It is the d
 - A window on a workspace that you do not see draws nothing.
 
 These are only defaults, and most of them have a setting: `theme`, `font`, `cursor_shape`, `cursor_blink`, `hud`,
-`top_row` (`"always"` or `"tabs"`), `titlebar`, `meteor_shake`, `confirm_close`. See the [guide](GUIDE.md#configuration).
+`top_row` (`"always"` or `"tabs"`), `titlebar`, `confirm_close`. See the [guide](GUIDE.md#configuration).
 
 ## Command line
 

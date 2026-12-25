@@ -884,7 +884,7 @@ impl FocusSession {
     }
 
     pub fn note_command(&mut self, line: &str, cwd: Option<&str>) {
-        if line.is_empty() || line.starts_with(' ') {
+        if line.is_empty() || line.starts_with(' ') || crate::history::is_secret_line(line) {
             return;
         }
         self.last_command = line.chars().take(MAX_CMD_CHARS).collect();

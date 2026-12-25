@@ -279,12 +279,50 @@ pub fn pid_cwd(pid: i32) -> Option<String> {
     }
 }
 
+/// The process group that has the terminal of this shell now. The pid of the shell itself = it waits.
+pub fn foreground_pid(shell_pid: i32) -> Option<i32> {
+    if is_mac() {
+        return tpgid_mac(shell_pid);
+    }
+    if shell_pid <= 0 {
+        return None;
+    }
+    let stat = std::fs::read_to_string(format!("/proc/{}/stat", shell_pid)).ok()?;
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(5)?.parse().ok().filter(|p| *p > 0)
+}
+
+/// True when `name` is a program: a path to a file, or a name in PATH.
+pub fn has_program(name: &str) -> bool {
+    if name.contains('/') {
+        return Path::new(name).is_file();
+    }
+    !name.is_empty()
+        && std::env::var_os("PATH").is_some_and(|p| std::env::split_paths(&p).any(|d| d.join(name).is_file()))
+}
+
 pub fn foreground_name(shell_pid: i32) -> Option<String> {
     if is_mac() {
         foreground_name_mac(shell_pid)
     } else {
         foreground_name_linux(shell_pid)
     }
+}
+
+/// The key that takes the answer for plain words (and asks the AI): Ctrl+Enter, on a Mac Cmd+Enter.
+/// Shift+Enter on a Mac is the second way; it goes to the program when there is nothing to take.
+pub fn takes_answer(mac: bool, ctrl: bool, shift: bool, alt: bool, cmd: bool) -> bool {
+    if mac {
+        // Ctrl+Enter was the key before 0.9.4. For fingers that remember it, it must not run the plain words.
+        (cmd != ctrl) && !shift && !alt
+    } else {
+        ctrl && !shift && !alt && !cmd
+    }
+}
+
+/// Its sign in the hints.
+pub fn answer_sign() -> &'static str {
+    if is_mac() { "\u{2318}\u{23ce}" } else { "\u{2303}\u{23ce}" }
 }
 
 /// Bytes for the shell for a macOS text key, or None when the key is not one.
@@ -795,5 +833,14 @@ mod tests {
         assert!(!pane_nav_mods(false, true, false, true, true, false));
         assert!(!pane_nav_mods(true, true, true, false, true, true));
         assert!(!pane_nav_mods(true, true, false, true, true, true));
+    }
+
+    #[test]
+    fn the_answer_key_is_cmd_enter_on_a_mac() {
+        assert!(takes_answer(true, false, false, false, true));
+        assert!(takes_answer(true, true, false, false, false), "the old key still works");
+        assert!(takes_answer(false, true, false, false, false));
+        assert!(!takes_answer(false, false, false, false, true));
+        assert!(!takes_answer(true, false, true, false, true) && !takes_answer(false, true, true, false, false));
     }
 }

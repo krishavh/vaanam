@@ -188,15 +188,18 @@ pub fn wire(state: &Rc<RefCell<State>>) {
     {
         let weak = Rc::downgrade(state);
         medal.connect_clicked(move || {
+ crate::crash::guard("clicked", || {
             if let Some(st) = weak.upgrade() {
                 toggle(&st);
             }
         });
+});
     }
 
     {
         let weak = Rc::downgrade(state);
         medal.connect_complete(move || {
+ crate::crash::guard("complete", || {
             let Some(st) = weak.upgrade() else {
                 return;
             };
@@ -215,26 +218,31 @@ pub fn wire(state: &Rc<RefCell<State>>) {
             }
             crate::toast(&st, "TODAY'S KOLAM IS COMPLETE", 3500);
         });
+});
     }
 
     {
         let weak = Rc::downgrade(state);
         view.connect_closed(move || {
+ crate::crash::guard("closed", || {
             if let Some(st) = weak.upgrade() {
                 if let Some(t) = crate::active_term(&st) {
                     t.widget().grab_focus();
                 }
             }
         });
+});
     }
 
     {
         let weak = Rc::downgrade(state);
         view.connect_save(move |day, t, kind| {
+ crate::crash::guard("save", || {
             if let Some(st) = weak.upgrade() {
                 save_picture(&st, day, t, kind);
             }
         });
+});
     }
 }
 

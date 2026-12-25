@@ -3,6 +3,7 @@
 //! `OmniView` is the glass card. `omni.rs` holds the entries and the ranking;
 //! this file only draws the bar, keeps the selection and calls back.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
@@ -338,10 +339,12 @@ impl OmniView {
 
                 let weak_c = weak.clone();
                 button.connect_clicked(move |_| {
+ crate::crash::guard("clicked", || {
                     if let Some(ov) = weak_c.upgrade() {
                         ov.activate_row(i, false);
                     }
                 });
+});
 
                 rows.push(RowWidgets {
                     button,
@@ -388,12 +391,14 @@ impl OmniView {
         {
             let ov_c = ov.clone();
             ov.entry.connect_changed(move |e| {
+ crate::crash::guard("changed", || {
                 if ov_c.suppress.get() {
                     return;
                 }
                 let text = e.text().to_string();
                 ov_c.on_query_changed(&text);
             });
+});
         }
 
         // Key handling on the entry. Capture phase: GtkEntry handles Return
@@ -402,7 +407,7 @@ impl OmniView {
             let ov_c = ov.clone();
             let key_ctl = gtk4::EventControllerKey::new();
             key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| {
+            key_ctl.connect_key_pressed(move |_c, keyval, _keycode, mods| crate::crash::guard("key_pressed", || {
                 let alt = mods.contains(gtk4::gdk::ModifierType::ALT_MASK);
                 let name = match keyval {
                     gtk4::gdk::Key::Escape => "Esc",
@@ -421,7 +426,7 @@ impl OmniView {
                 } else {
                     glib::Propagation::Proceed
                 }
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             ov.entry.add_controller(key_ctl);
         }
 
@@ -430,11 +435,13 @@ impl OmniView {
         {
             let ov_c = ov.clone();
             ov.entry.connect_activate(move |_e| {
+ crate::crash::guard("activate", || {
                 if !ov_c.is_open() {
                     return;
                 }
                 ov_c.activate(false);
             });
+});
         }
 
         ov
@@ -506,13 +513,13 @@ impl OmniView {
     pub fn set_accent(&self, hex: &str) {
         *self.accent.borrow_mut() = hex.to_string();
         let css = format!(
-            ".vaanam-omni-row {{ padding: 6px 10px; border-radius: 9px; }}\n\
-             .vaanam-omni-sel {{ background-color: rgba(255,255,255,0.08); }}\n\
-             .vaanam-omni-sign {{ opacity: 0.55; font-size: 10pt; }}\n\
-             .vaanam-omni-detail {{ opacity: 0.45; font-size: 9pt; }}\n\
-             .vaanam-omni-hint {{ opacity: 0.40; font-size: 8pt; }}\n\
-             .vaanam-omni-entry {{ font-size: 12pt; }}\n\
-             .vaanam-omni-sel .vaanam-omni-sign {{ color: {}; }}\n",
+            ".vaanam-omni-row {{ padding: 8px 12px; border-radius: 10px; color: #eef2f8; }}\n\
+             .vaanam-omni-sel {{ background-image: none; background-color: alpha({0}, 0.17); box-shadow: inset 3px 0 0 {0}; }}\n\
+             .vaanam-omni-sign {{ color: alpha({0}, 0.80); font-size: 11pt; }}\n\
+             .vaanam-omni-detail {{ color: rgba(226,232,242,0.66); font-size: 9.5pt; }}\n\
+             .vaanam-omni-hint {{ color: rgba(226,232,242,0.55); font-size: 9pt; margin-top: 8px; }}\n\
+             .vaanam-omni-entry {{ font-size: 14pt; color: #ffffff; caret-color: {0}; }}\n\
+             .vaanam-omni-sel .vaanam-omni-sign {{ color: {0}; }}\n",
             hex
         );
         crate::omarchy::style(&self.css, &css);
@@ -596,7 +603,7 @@ impl OmniView {
 
     fn cancel_delay(&self) {
         if let Some(id) = self.delay_source.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
     }
 
@@ -605,7 +612,7 @@ impl OmniView {
         if slow {
             self.cancel_delay();
             let weak = self.weak.borrow().clone();
-            let id = glib::timeout_add_local_once(Duration::from_millis(DELAY_MS), move || {
+            let id = crate::timers::timeout_add_local_once(Duration::from_millis(DELAY_MS), move || {
                 if let Some(ov) = weak.upgrade() {
                     *ov.delay_source.borrow_mut() = None;
                     let cur = ov.entry.text().to_string();

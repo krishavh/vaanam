@@ -1,6 +1,7 @@
 //! Star map wiring: day selection, pick actions, test data.
 //! Child of the crate root; uses private items of main.rs through `crate::`.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -161,7 +162,7 @@ impl RecapCard {
         let my = g.get().wrapping_add(1);
         g.set(my);
         let weak = Rc::downgrade(self);
-        glib::timeout_add_local_once(std::time::Duration::from_secs(12), move || {
+        crate::timers::timeout_add_local_once(std::time::Duration::from_secs(12), move || {
             if g.get() != my {
                 return;
             }
@@ -257,7 +258,7 @@ fn utc_offset_now() -> i64 {
     }
 }
 
-fn star_to_item(s: &Star) -> Item {
+pub(crate) fn star_to_item(s: &Star) -> Item {
     (s.t, s.ms, s.exit, s.line.clone(), s.cwd.clone())
 }
 
@@ -970,14 +971,18 @@ pub fn wire_bar(state: &Rc<RefCell<State>>) {
     {
         let st = state.clone();
         omni.connect_run(move |entry, alt| {
+ crate::crash::guard("run", || {
             run_bar_entry(&st, entry, alt);
         });
+});
     }
     {
         let st = state.clone();
         omni.connect_closed(move || {
+ crate::crash::guard("closed", || {
             crate::focus_focus_terminal(&st);
         });
+});
     }
 }
 
@@ -986,22 +991,28 @@ pub fn wire(state: &Rc<RefCell<State>>) {
     {
         let st = state.clone();
         stars.view.connect_pick(move |line, cwd, how| {
+ crate::crash::guard("pick", || {
             on_pick(&st, line, cwd, how);
         });
+});
     }
     {
         let st = state.clone();
         let stars_c = stars.clone();
         stars.view.connect_closed(move || {
+ crate::crash::guard("closed", || {
             stars_c.fade_in();
             crate::focus_focus_terminal(&st);
         });
+});
     }
     {
         let st = state.clone();
         stars.view.connect_day(move |delta| {
+ crate::crash::guard("day", || {
             on_day(&st, delta);
         });
+});
     }
 }
 
@@ -1098,7 +1109,7 @@ fn hover_show(state: &Rc<RefCell<State>>, term: &Rc<Term>, x: f64, y: f64) -> Op
         let looked = peek::look(&path_c, now);
         let _ = tx.send(looked);
     });
-    glib::timeout_add_local(std::time::Duration::from_millis(20), move || {
+    crate::timers::timeout_add_local(std::time::Duration::from_millis(20), move || {
         match rx.try_recv() {
             Ok(looked) => {
                 if gen.get() != my_gen {
@@ -1165,13 +1176,13 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         Rc::new(move |x: f64, y: f64| {
             peek::trace("arm");
             if let Some(id) = pending_c.take() {
-                id.remove();
+                id.stop();
             }
             let pending2 = pending_c.clone();
             let hover_open2 = hover_open_c.clone();
             let st2 = st_w.clone();
             let term2 = term_w.clone();
-            let id = glib::timeout_add_local_once(
+            let id = crate::timers::timeout_add_local_once(
                 std::time::Duration::from_millis(180),
                 move || {
                     pending2.set(None);
@@ -1208,6 +1219,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let mod_down_c = mod_down.clone();
         let arm_c = arm.clone();
         motion.connect_motion(move |ctl, x, y| {
+ crate::crash::guard("motion", || {
             let (lx, ly) = last_pos_c.get();
             if (x - lx).abs() <= 0.5 && (y - ly).abs() <= 0.5 {
                 return;
@@ -1237,7 +1249,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             ));
             if !wanted && !mod_down_c.get() {
                 if let Some(id) = pending_c.take() {
-                    id.remove();
+                    id.stop();
                 }
                 last_cell_c.set(None);
                 if hover_open_c.get() {
@@ -1253,6 +1265,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             last_cell_c.set(Some(cell));
             arm_c(x, y);
         });
+});
     }
     {
         let st = state.clone();
@@ -1261,8 +1274,9 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let hover_open_c = hover_open.clone();
         let motion_w = motion.clone();
         motion.connect_leave(move |ctl| {
+ crate::crash::guard("leave", || {
             if let Some(id) = pending_c.take() {
-                id.remove();
+                id.stop();
             }
             last_cell_c.set(None);
             if !hover_open_c.get() {
@@ -1272,7 +1286,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             let st_c = st.clone();
             let hover_open_c2 = hover_open_c.clone();
             let motion_w2 = motion_w.clone();
-            glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+            crate::timers::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
                 let _ = &motion_w2;
                 let contains = ctl_c.contains_pointer();
                 peek::trace(&format!("leave contains={}", contains));
@@ -1287,6 +1301,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
                 hover_open_c2.set(false);
             });
         });
+});
     }
     term.widget().add_controller(motion);
 
@@ -1303,7 +1318,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let hover_open_c = hover_open.clone();
         let mod_down_c = mod_down.clone();
         let arm_c = arm.clone();
-        key.connect_key_pressed(move |_ctl, keyval, _kc, _mods| {
+        key.connect_key_pressed(move |_ctl, keyval, _kc, _mods| crate::crash::guard("key_pressed", || {
             peek::trace(&format!("key {} pressed", crate::normalize_key(keyval)));
             let mac = crate::os::is_mac();
             if !is_wanted_mod(keyval, mac) {
@@ -1313,7 +1328,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
                     hover_open_c.set(false);
                 }
                 if let Some(id) = pending_c.take() {
-                    id.remove();
+                    id.stop();
                 }
                 last_cell_c.set(None);
                 return glib::Propagation::Proceed;
@@ -1331,7 +1346,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             last_cell_c.set(Some(cell));
             arm_c(px, py);
             glib::Propagation::Proceed
-        });
+        }).unwrap_or(glib::Propagation::Proceed));
     }
     {
         let st = state.clone();
@@ -1340,6 +1355,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let hover_open_c = hover_open.clone();
         let mod_down_c = mod_down.clone();
         key.connect_key_released(move |_ctl, keyval, _kc, _mods| {
+ crate::crash::guard("key_released", || {
             peek::trace(&format!("key {} released", crate::normalize_key(keyval)));
             let mac = crate::os::is_mac();
             if !is_wanted_mod(keyval, mac) {
@@ -1347,7 +1363,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             }
             mod_down_c.set(false);
             if let Some(id) = pending_c.take() {
-                id.remove();
+                id.stop();
             }
             last_cell_c.set(None);
             if hover_open_c.get() {
@@ -1356,6 +1372,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
                 hover_open_c.set(false);
             }
         });
+});
     }
     term.widget().add_controller(key);
 
@@ -1367,6 +1384,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let window = state.borrow().window.clone();
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_leave(move |_| {
+ crate::crash::guard("leave", || {
             peek::trace("focus-leave");
             mod_down_c.set(false);
             if hover_open_c.get() {
@@ -1375,6 +1393,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
                 hover_open_c.set(false);
             }
         });
+});
         window.add_controller(focus);
     }
 
@@ -1391,6 +1410,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             let opened_at_c = opened_at.clone();
             let hover_open_c2 = hover_open.clone();
             a.connect_value_changed(move |_adj| {
+ crate::crash::guard("value_changed", || {
                 let cur = crate::term::top_row(term_c.widget());
                 if !hover_open_c2.get() {
                     opened_at_c.set(Some(cur));
@@ -1408,13 +1428,14 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
                 }
                 opened_at_c.set(Some(cur));
                 if let Some(id) = pending_c.take() {
-                    id.remove();
+                    id.stop();
                 }
                 last_cell_c.set(None);
                 let card = st.borrow().peek_card.clone();
                 card.hide_because("scroll");
                 hover_open_c2.set(false);
             });
+});
         }
     }
 
@@ -1532,7 +1553,7 @@ pub fn peek_action(state: &Rc<RefCell<State>>) {
         let looked = peek::look(&path, now);
         let _ = tx.send(looked);
     });
-    glib::timeout_add_local(std::time::Duration::from_millis(20), move || {
+    crate::timers::timeout_add_local(std::time::Duration::from_millis(20), move || {
         match rx.try_recv() {
             Ok(looked) => {
                 if gen.get() != my_gen {
@@ -1577,7 +1598,7 @@ pub fn peek_path(state: &Rc<RefCell<State>>, path: &str) {
         let looked = peek::look(&p, now);
         let _ = tx.send(looked);
     });
-    glib::timeout_add_local(std::time::Duration::from_millis(20), move || {
+    crate::timers::timeout_add_local(std::time::Duration::from_millis(20), move || {
         match rx.try_recv() {
             Ok(looked) => {
                 if gen.get() != my_gen {

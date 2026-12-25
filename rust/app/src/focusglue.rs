@@ -189,7 +189,7 @@ pub(crate) fn focus_ensure_tick(state: &Rc<RefCell<State>>) {
     let st = state.clone();
     let cfg = state.borrow().cfg.clone();
     let interval = focus_interval_ms(&cfg);
-    glib::timeout_add_local(Duration::from_millis(interval), move || {
+    crate::timers::timeout_add_local(Duration::from_millis(interval), move || {
         let (events, snap, is_off) = {
             let s = st.borrow();
             let mut sess = s.focus.borrow_mut();

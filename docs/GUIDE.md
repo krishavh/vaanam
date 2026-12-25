@@ -12,6 +12,34 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.9.4: your shells do not end with the window
+
+- **Nothing shakes the window.** The impact of the big meteors is gone, and the big meteors are off. The side panel has a fixed
+  width, so its numbers cannot move the terminal.
+- **A window that dies does not take your shells with it.** When the window ends with an error or is killed (`kill -9`,
+  Force Quit), the programs in all tabs run on. Open Vaanam again within ten minutes and they are back in their tabs and panes, still running.
+  A window that you close yourself ends its shells as before. After a restart of the computer, or when the memory is
+  full, the tabs and their text come back, not the programs.
+- **A clearer screen.** Each command stands on a band of light, so you find it between the output; a failed one is red. The
+  search window, the settings and the table view have readable letters on a quiet ground, and the table is as high as its rows.
+- **Errors that ended the window are repaired.** A command that ran for 5 seconds or more could end the window 4 seconds later. The
+  same happened with a file name in Tamil or another script after `>` or after a number, with a change of tabs soon after a
+  tab closed, with a click on *Size* in the table view, and when the terminal that started Vaanam was closed.
+- **One broken feature stays one broken feature.** The callbacks of the window have a net now. An error goes to
+  `~/.local/share/vaanam/crash.log` (private, never sent), and the window goes on.
+- **Closing a tab ends its programs.** They ran on, unseen, until the window closed. And a tab that runs a shell script asks
+  before it closes, the same as for other programs.
+- **Your settings are safe.** An update leaves a `config.json` with a small mistake alone. A linked settings file stays a link.
+  A second window does not write over the tabs of the first; it saves its own when the first one is closed. All tabs come back, not only the first twelve.
+- **Passwords.** What you type at a password prompt was saved as a command in the day file in rare cases (after a repeated
+  command). That is repaired, and the filter for secrets knows `DB_PASSWORD=`, `GITHUB_TOKEN=` and the like. To delete what an
+  older version saved: `rm ~/.local/share/vaanam/day.jsonl` (your stars of the last 90 days go too).
+- **Network folders** that stop answering do not freeze the window.
+- The suggestions know the programs that are installed on your computer, and links to folders.
+- Mac: **Cmd+Enter** takes the command for your words and asks the AI, in place of Ctrl+Enter. Cmd+Right goes to the end of the line. `kill port 3000` ends only the server. The side panel rests while the window
+  is hidden. An update builds the published release, and the old app goes only after the new one runs.
+- Vi mode: Esc goes to the shell at the first press.
+
 ## New in 0.9.3
 
 - The side panel stands still. Its list of busy programs got longer and shorter in every second, most of all on a quiet
@@ -27,7 +55,7 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 - Update in place: `vaanam --update`, or *Update Vaanam* in the one bar. See [Update](#update).
 - macOS: the open side panel does not make the window lay itself out again every second any more. This was the
   likely cause of a jerk once a second.
-- macOS: the window does not tremble any more when a big meteor passes. `meteor_shake` puts it back.
+- macOS: the window does not tremble any more when a big meteor passes.
 
 ## New in 0.9.0
 
@@ -71,8 +99,8 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
   I" when you come back. See "Focus mode" below.
 - Kolam, the default sky: a living kolam of three parts that turn against each other and change all the time.
   Ctrl+Alt+K, Cmd+Shift+K or the button at the top switches to another sky and back.
-- Meteors: about every 6 minutes a big one crosses the sky and the window trembles (`meteor_every` minutes,
-  0 = never; `meteor_shake`). More often on the nights of the real yearly showers, never in a focus sprint.
+- Big meteors are off. `"meteor_every": 6` brings one about every 6 minutes, more often on the nights of the real yearly
+  showers, never in a focus sprint. The window never shakes.
 - Reading light: the sky steps back where text is (`reading_light`).
 - Live sky: the theme "Ursid" is an evening with a meteor shower. The theme "Sky" follows the real time of day (dawn, noon, sunset, night with moon
   and stars). Nine more scenes: Singularity, Monsoon, Aurora, Nebula, Horizon, Abyss, Ember, Void, Mecha (a machine world
@@ -148,7 +176,7 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
   lint) and your snippets. "Save the last command as a snippet" is an action in the bar. A snippet
   with `<name>` puts the cursor there. Switch: `"one_bar": false` gives the old list. F1 / Cmd+/
   still opens the key list.
-- **Calculator.** `=3*47` shows `= 141` after the cursor; Ctrl+Enter (macOS also Shift+Enter) copies
+- **Calculator.** `=3*47` shows `= 141` after the cursor; Ctrl+Enter (macOS: Cmd+Enter) copies
   it. Also `= 15% of 240`, `= 2 gib in mb`, `= 100 c in f`, `= 255 in hex`, `= now + 3 days`, a unix
   time, `= #7aa2f7`.
 - **Jump and copy.** Ctrl+Shift+Up / Down (Cmd+Up / Cmd+Down) jumps between commands; Ctrl+Shift+O
@@ -279,7 +307,7 @@ The desktop entry has matching right-click actions: "Connect over SSH" and "Open
 
 ## Plain English, on your machine
 
-Type a request in plain words at the prompt and press Ctrl+Enter. Vaanam turns it into a shell
+Type a request in plain words at the prompt and press Ctrl+Enter (Mac: Cmd+Enter). Vaanam turns it into a shell
 command and inserts it. You still press Enter yourself.
 
 | You type | You get |
@@ -564,8 +592,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `fps` | `30` |
 | `idle_fps` | `15` |
 | `render_scale` | `1.0` (Python window: `0.5`) |
-| `meteor_every` (Rust window) | `6` |
-| `meteor_shake` (Rust window) | `true`, on a Mac `false` |
+| `meteor_every` (Rust window) | `0`: no big meteors; else the minutes between two |
 | `reading_light` (Rust window) | `true` |
 | `glass_blur` | `5.0` |
 | `dim` | `null` |
@@ -577,6 +604,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 | `cursor_shape` | `"ibeam"` |
 | `cursor_blink` | `true` |
 | `restore_session` | `true` |
+| `keep_shells` (Rust window) | `true`: shells live on for ten minutes when the window dies |
 | `restore_scrollback` (Rust window) | `true` |
 | `restore_lines` (Rust window) | `2000` |
 | `confirm_risky` (Rust window) | `true` |
@@ -605,7 +633,7 @@ The file is `~/.config/vaanam/config.json`. Only the keys you change are stored.
 
 On Omarchy some defaults are different, so that Vaanam looks like the other terminals there: `theme` `"omarchy"`,
 `font` the font of the system, `cursor_shape` `"block"`, `cursor_blink` `false`, `hud` `false`, `top_row` `"tabs"`,
-`meteor_shake` `false`, `confirm_close` `false`. See [Vaanam on Omarchy](OMARCHY.md).
+`confirm_close` `false`. See [Vaanam on Omarchy](OMARCHY.md).
 
 `~/.config/vaanam/local.json` is a second, read-only settings file in the same folder. It takes the
 same keys as `config.json` and is merged on top of it (dicts deep-merge, lists replace). The app
@@ -659,8 +687,9 @@ The Rust window saves the session to `session.json` in the config folder (mode 6
 layout, the folder of each pane and its last screen text (`restore_lines` rows, default 2000).
 Text that looks like a key, a token or a private key is replaced with `[hidden]` before it is
 written. This is a filter, not a promise: set `"restore_scrollback": false` to save no screen
-text, or `"restore_session": false` to save nothing. Shells do not keep running after the
-window closes (that step is not built yet); the restored text is shown dim, above a new prompt.
+text, or `"restore_session": false` to save nothing. Shells end when you close the
+window. When the window dies, a second small process keeps them for ten minutes and the next window takes them back
+(`"keep_shells": false` switches this off); the restored text is shown dim, above a new prompt.
 
 ## Performance
 

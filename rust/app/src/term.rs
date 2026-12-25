@@ -1,5 +1,6 @@
 // Port of vaanam/terminal.py: one VTE terminal with theme, signals and helpers.
 
+use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -70,6 +71,9 @@ pub struct Term {
     #[allow(dead_code)]
     refresh_pending: Rc<Cell<bool>>,
     spawned: Rc<Cell<bool>>,
+    closed: Rc<Cell<bool>>,
+    /// The last folder that the shell named, and if it is a folder on this machine.
+    dir_known: RefCell<Option<(String, bool)>>,
     key_buf: Rc<RefCell<Option<String>>>,
     log: Rc<RefCell<cmdlog::Log>>,
     shell_cbs: Rc<RefCell<Vec<Box<dyn Fn(&ShellEv)>>>>,
@@ -104,6 +108,7 @@ struct SpawnInfo {
 
 struct SpawnCtx {
     pid: Rc<Cell<i32>>,
+    closed: Rc<Cell<bool>>,
     term: vte4::Terminal,
     key: usize,
 }
@@ -121,6 +126,7 @@ fn restart_without_hooks(hooked: bool, elapsed_ms: u128, status: i32, already: b
 fn spawn_async(
     term: &vte4::Terminal,
     pid: &Rc<Cell<i32>>,
+    closed: &Rc<Cell<bool>>,
     argv: &[String],
     env: &[String],
     dir: &str,
@@ -142,6 +148,7 @@ fn spawn_async(
     });
     let ctx = Box::new(SpawnCtx {
         pid: pid.clone(),
+        closed: closed.clone(),
         term: term.clone(),
         key,
     });
@@ -212,7 +219,31 @@ unsafe extern "C" fn spawn_cb(
         ctx.term.feed(text.as_bytes());
         return;
     }
+    if ctx.closed.get() {
+        hang_up(pid as i32); // closed while the shell was starting
+        return;
+    }
     ctx.pid.set(pid as i32);
+    if let Some(pty) = ctx.term.pty() {
+        crate::anchor::hold(pid as i32, pty.fd());
+    }
+}
+
+/// Tell a shell and its programs that their terminal is gone, as the kernel does when a terminal closes.
+/// `nohup` and `tmux` go on. The shell is the leader of its session and of its process group.
+fn hang_up(pid: i32) {
+    if pid > 1 {
+        // SAFETY: plain kill(2) calls; a pid that is gone gives an error that we ignore.
+        unsafe {
+            let front = crate::os::foreground_pid(pid).filter(|p| *p > 1 && *p != pid);
+            if let Some(p) = front {
+                libc::kill(-p, libc::SIGHUP);
+                libc::kill(-p, libc::SIGCONT);
+            }
+            libc::kill(-pid, libc::SIGHUP);
+            libc::kill(-pid, libc::SIGCONT);
+        }
+    }
 }
 
 fn transparent() -> gdk::RGBA {
@@ -360,7 +391,29 @@ pub fn page_rows(t: &vte4::Terminal) -> f64 {
     }
 }
 
+/// The width changed and VTE wrapped the text anew: look for the prompts again in the last rows.
+fn find_prompts_again(term: &vte4::Terminal, log: &Rc<RefCell<cmdlog::Log>>) {
+    const LOOK_BACK: i64 = 600;
+    let cols = term.column_count();
+    let last = term.cursor_position().1;
+    let first = (rows_total(term).0 as i64).max(last - LOOK_BACK);
+    let rows: Vec<(i64, String)> = (first..=last)
+        .map(|r| (r, term.text_range_format(vte4::Format::Text, r, 0, r, cols).0.map(|t| t.to_string()).unwrap_or_default()))
+        .collect();
+    log.borrow_mut().find_rows(&rows);
+}
+
 /// Recompute the badge list and the mark of the last command.
+/// The rows of the prompts that got a command, and if the command failed.
+fn band_rows(lg: &cmdlog::Log) -> Vec<(i64, bool)> {
+    let failed = |r: &cmdlog::Rec| r.exit.is_some_and(|e| !matches!(e, 0 | 130 | 143 | -1));
+    let mut b: Vec<(i64, bool)> =
+        lg.recs().iter().filter(|r| !r.line.is_empty()).filter_map(|r| r.prompt_row.map(|p| (p, failed(r)))).collect();
+    b.sort_unstable();
+    b.dedup_by_key(|x| x.0);
+    b
+}
+
 fn refresh_badges_now(
     term: &vte4::Terminal,
     log: &Rc<RefCell<cmdlog::Log>>,
@@ -410,12 +463,14 @@ fn refresh_badges_now(
         };
         (list, mark)
     };
+    let bands = band_rows(&log.borrow());
+    badges.set_bands(bands);
     badges.set(list, mark);
 }
 
 /// Cut trailing punctuation from a link. A closing bracket stays when the
 /// link itself contains the matching opening bracket, as in Wikipedia links.
-fn trim_link(s: &str) -> &str {
+pub(crate) fn trim_link(s: &str) -> &str {
     let mut end = s.len();
     loop {
         let rest = &s[..end];
@@ -730,6 +785,7 @@ impl Term {
             click.set_button(1);
             click.set_propagation_phase(gtk4::PropagationPhase::Capture);
             click.connect_pressed(move |gesture, _n_press, x, y| {
+ crate::crash::guard("pressed", || {
                 let state = gesture
                     .current_event()
                     .map(|e| e.modifier_state())
@@ -865,6 +921,7 @@ impl Term {
                     }
                 }
             });
+});
             term.add_controller(click);
         }
 
@@ -885,6 +942,7 @@ impl Term {
         let last_activity = Rc::new(Cell::new(0.0f64));
         let last_activity_cb = last_activity.clone();
         term.connect_contents_changed(move |_t| {
+ crate::crash::guard("contents_changed", || {
             let now = glib::monotonic_time() as f64 / 1_000_000.0;
             if now - last_activity_cb.get() < 0.05 {
                 return;
@@ -894,23 +952,34 @@ impl Term {
                 cb(Activity::Output);
             }
         });
+});
 
         // Bell.
         let bell_cbs = activity_cbs.clone();
         term.connect_bell(move |_t| {
+ crate::crash::guard("bell", || {
             for cb in bell_cbs.borrow().iter() {
                 cb(Activity::Bell);
             }
         });
+});
 
         let pid = Rc::new(Cell::new(0));
 
         // Child exited.
         let exit_cbs = exited_cbs.clone();
         let pid_c = pid.clone();
+        let closed = Rc::new(Cell::new(false));
+        let closed_c = closed.clone();
         term.connect_child_exited(move |t, status| {
+ crate::crash::guard("child_exited", || {
             let key = t.as_ptr() as usize;
             let info = SPAWN_INFO.with(|m| m.borrow_mut().remove(&key));
+            crate::anchor::release(pid_c.get());
+            pid_c.set(0); // never signal a number that another program may get
+            if closed_c.get() {
+                return;
+            }
             let force_close = std::env::var("VAANAM_CLOSE_ON_EXIT")
                 .map(|v| v == "1")
                 .unwrap_or(false);
@@ -925,7 +994,7 @@ impl Term {
                                 status
                             );
                             HOOKS_FAILED.store(true, Ordering::Relaxed);
-                            spawn_async(t, &pid_c, &r.argv, &r.env, &r.dir, false, None);
+                            spawn_async(t, &pid_c, &closed_c, &r.argv, &r.env, &r.dir, false, None);
                             return;
                         }
                     }
@@ -949,6 +1018,7 @@ impl Term {
                 cb();
             }
         });
+});
 
         // Title changes are not needed for stage 1 beyond title() polling.
 
@@ -970,7 +1040,7 @@ impl Term {
             let buf_key = key_buf.clone();
             let pending_key = risk_pending.clone();
             let typed_key = typed_at_enter.clone();
-            key_ctl.connect_key_pressed(move |_ctl, keyval, _keycode, state| {
+            key_ctl.connect_key_pressed(move |_ctl, keyval, _keycode, state| crate::crash::guard("key_pressed", || {
                 for cb in key_cbs.borrow().iter() {
                     cb(Activity::Key);
                 }
@@ -1012,7 +1082,7 @@ impl Term {
                 *buf_key.borrow_mut() = None;
                 ghost_key.note_edit();
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
         }
         term.add_controller(key_ctl);
 
@@ -1029,13 +1099,14 @@ impl Term {
             let started_c = no_events_started.clone();
             let ghost_c = ghost.clone();
             term.connect_contents_changed(move |_t| {
+ crate::crash::guard("contents_changed", || {
                 if !hooked_c.get() || started_c.get() {
                     return;
                 }
                 started_c.set(true);
                 let prompt_c2 = prompt_c.clone();
                 let ghost_c2 = ghost_c.clone();
-                glib::timeout_add_local_once(Duration::from_secs(8), move || {
+                crate::timers::timeout_add_local_once(Duration::from_secs(8), move || {
                     if prompt_c2.get() {
                         return;
                     }
@@ -1046,6 +1117,7 @@ impl Term {
                     }
                 });
             });
+});
         }
 
         let scroller = gtk4::ScrolledWindow::new();
@@ -1061,6 +1133,7 @@ impl Term {
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
         overlay.set_child(Some(&scroller));
+        overlay.add_overlay(badges.sizer());
         overlay.add_overlay(badges.widget());
         overlay.add_overlay(ghost.label());
 
@@ -1071,7 +1144,9 @@ impl Term {
             let log_c = log.clone();
             let last_cols_c = last_cols.clone();
             let term_w = term.downgrade();
+            let badges_r = badges.clone();
             term.connect_contents_changed(move |_t| {
+ crate::crash::guard("contents_changed", || {
                 if pending.get() {
                     return;
                 }
@@ -1081,7 +1156,8 @@ impl Term {
                 let l = log_c.clone();
                 let lc = last_cols_c.clone();
                 let tw = term_w.clone();
-                glib::timeout_add_local_once(Duration::from_millis(14), move || {
+                let bd = badges_r.clone();
+                crate::timers::timeout_add_local_once(Duration::from_millis(14), move || {
                     p.set(false);
                     if let Some(tc) = tw.upgrade() {
                         let cols = tc.column_count();
@@ -1095,7 +1171,8 @@ impl Term {
                                 let prompts_n = l.borrow().prompt_rows_len();
                                 let l2 = l.clone();
                                 let tw2 = tw.clone();
-                                glib::timeout_add_local_once(
+                                let bd2 = bd.clone();
+                                crate::timers::timeout_add_local_once(
                                     Duration::from_millis(60),
                                     move || {
                                         if let Some(tc2) = tw2.upgrade() {
@@ -1109,6 +1186,8 @@ impl Term {
                                             drop(lg);
                                             let row2 = tc2.cursor_position().1;
                                             l2.borrow_mut().set_prompt_row(row2);
+                                            find_prompts_again(&tc2, &l2);
+                                            refresh_badges_now(&tc2, &l2, &bd2);
                                         }
                                     },
                                 );
@@ -1118,26 +1197,30 @@ impl Term {
                     g.on_change();
                 });
             });
+});
         }
         {
             let ghost_c = ghost.clone();
             let pending = refresh_pending.clone();
             term.connect_cursor_moved(move |_t| {
+ crate::crash::guard("cursor_moved", || {
                 if pending.get() {
                     return;
                 }
                 pending.set(true);
                 let g = ghost_c.clone();
                 let p = pending.clone();
-                glib::timeout_add_local_once(Duration::from_millis(14), move || {
+                crate::timers::timeout_add_local_once(Duration::from_millis(14), move || {
                     p.set(false);
                     g.on_change();
                 });
             });
+});
         }
 
         if vteprops::available() {
             let log_c = log.clone();
+            let ghost_vi = ghost.clone();
             let cbs_c = shell_cbs.clone();
             let typed_c = typed_at_enter.clone();
             let pid_c = pid.clone();
@@ -1164,8 +1247,10 @@ impl Term {
                     Some(v) => v,
                     None => return,
                 };
-                let typed = (*typed_c.borrow()).clone();
-                let typed_ref = typed.as_deref();
+                // Only the start of a command may use the typed text, and only once. What a person
+                // types later goes to the program, and it can be a password.
+                let typed = if name == shellint::PROP_PROMPT { None } else { typed_c.borrow_mut().take() };
+                let typed_ref = typed.as_deref().filter(|_| name == shellint::PROP_PRE);
                 let pid = pid_c.get();
                 let cwd = if pid > 0 { crate::os::pid_cwd(pid) } else { None };
                 let now = std::time::SystemTime::now()
@@ -1176,6 +1261,7 @@ impl Term {
                 {
                     let mut lg = log_c.borrow_mut();
                     if name == shellint::PROP_PROMPT {
+                        ghost_vi.set_vi(val.ends_with("|vi"));
                         prompt_seen_c.set(true);
                         let row = tc.cursor_position().1;
                         lg.on_prompt(row);
@@ -1214,7 +1300,7 @@ impl Term {
                         let prompts_n = log_c.borrow().prompt_rows_len();
                         let l2 = log_c.clone();
                         let tw2 = term_w.clone();
-                        glib::timeout_add_local_once(
+                        crate::timers::timeout_add_local_once(
                             Duration::from_millis(60),
                             move || {
                                 if let Some(tc2) = tw2.upgrade() {
@@ -1278,11 +1364,13 @@ impl Term {
                         };
                         (list, mark)
                     };
+                    let bands = band_rows(&log_c.borrow());
+                    badges_c.set_bands(bands);
                     badges_c.set(list, mark);
                 }
                 if let Some(e) = ev {
                     for cb in cbs_c.borrow().iter() {
-                        cb(&e);
+                        crate::crash::guard("shell event", || cb(&e));
                     }
                 }
             });
@@ -1307,6 +1395,8 @@ impl Term {
             start_dir: RefCell::new(None),
             refresh_pending,
             spawned: Rc::new(Cell::new(false)),
+            closed,
+            dir_known: RefCell::new(None),
             key_buf,
             log,
             shell_cbs,
@@ -1330,13 +1420,13 @@ impl Term {
             let scroll_ctl =
                 gtk4::EventControllerScroll::new(gtk4::EventControllerScrollFlags::BOTH_AXES);
             scroll_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            scroll_ctl.connect_scroll(move |_c, _dx, _dy| {
+            scroll_ctl.connect_scroll(move |_c, _dx, _dy| crate::crash::guard("scroll", || {
                 gen_c.set(gen_c.get().wrapping_add(1));
                 if let Some(id) = tick_cell.borrow_mut().take() {
-                    id.remove();
+                    id.stop();
                 }
                 glib::Propagation::Proceed
-            });
+            }).unwrap_or(glib::Propagation::Proceed));
             t.term.add_controller(scroll_ctl);
         }
 
@@ -1460,9 +1550,12 @@ impl Term {
 
     pub fn spawn(&self, cwd: Option<&str>, exec: Option<&str>) {
         let mac = crate::os::is_mac();
-        let shell = self
-            .shell
-            .clone()
+        let set = self.shell.clone();
+        if let Some(name) = set.as_deref().filter(|n| !crate::os::has_program(n)) {
+            eprintln!("vaanam-rs: the shell of the settings does not exist: {}", name);
+        }
+        let shell = set
+            .filter(|n| crate::os::has_program(n))
             .or_else(|| {
                 std::env::var("SHELL")
                     .ok()
@@ -1485,7 +1578,7 @@ impl Term {
         let mut argv = shell_argv(&shell, exec, mac);
 
         let workdir = cwd
-            .filter(|d| !d.is_empty() && std::path::Path::new(d).is_dir())
+            .filter(|d| !d.is_empty() && crate::disk::is_dir(d))
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
                 std::env::var("HOME").unwrap_or_else(|_| "/".to_string())
@@ -1564,6 +1657,7 @@ impl Term {
         let spawned = self.spawned.clone();
         let term = self.term.clone();
         let pid = self.pid.clone();
+        let closed = self.closed.clone();
         let restart = if hooked {
             Some(Restart {
                 argv: pre_argv,
@@ -1582,6 +1676,7 @@ impl Term {
             spawn_async(
                 &term,
                 &pid,
+                &closed,
                 &argv_owned,
                 &envv_owned,
                 &workdir_owned,
@@ -1602,22 +1697,24 @@ impl Term {
         let map_id_c = map_id.clone();
         let map_id_cb = map_id.clone();
         let handler = term_map.connect_map(move |_t| {
+ crate::crash::guard("map", || {
             if spawned_map.get() {
                 return;
             }
             let d = do_spawn_map.clone();
             let id_cell = map_id_cb.clone();
-            glib::idle_add_local_once(move || {
+            crate::timers::idle_add_local_once(move || {
                 id_cell.set(None);
                 d();
             });
         });
+});
         map_id.set(Some(handler));
         let do_spawn_timeout = do_spawn.clone();
         let spawned_timeout = self.spawned.clone();
         let term_timeout = self.term.clone();
         let started = std::time::Instant::now();
-        glib::timeout_add_local(Duration::from_millis(100), move || {
+        crate::timers::timeout_add_local(Duration::from_millis(100), move || {
             if spawned_timeout.get() {
                 return glib::ControlFlow::Break;
             }
@@ -1717,11 +1814,69 @@ impl Term {
         folder
     }
 
+    /// Show a shell that outlived its window. False = the terminal could not be taken, start a new shell.
+    pub fn adopt(self: &Rc<Self>, pid: i32, fd: std::os::fd::OwnedFd) -> bool {
+        let pty = match vte4::Pty::foreign_sync(fd, gtk4::gio::Cancellable::NONE) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("vaanam-rs: a held shell: {}", e);
+                return false;
+            }
+        };
+        self.spawned.set(true);
+        self.pid.set(pid);
+        self.hooked.set(true);
+        crate::anchor::hold(pid, pty.fd());
+        self.term.set_pty(Some(&pty));
+        // The shell is no child of this process: watch it by its pid.
+        let me = Rc::downgrade(self);
+        let mut round = 0;
+        crate::timers::timeout_add_local(Duration::from_millis(250), move || {
+            let Some(t) = me.upgrade() else { return glib::ControlFlow::Break };
+            if t.closed.get() {
+                return glib::ControlFlow::Break;
+            }
+            // SAFETY: signal 0 asks only if the process is there.
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                crate::anchor::release(pid);
+                t.pid.set(0);
+                for cb in t.exited_cbs.borrow().iter() {
+                    cb();
+                }
+                return glib::ControlFlow::Break;
+            }
+            round += 1;
+            if round == 3 || round == 4 {
+                // One column less and back: the shell and full-screen programs draw their picture again.
+                let (rows, cols) = (t.term.row_count() as i32, t.term.column_count() as i32);
+                let _ = pty.set_size(rows, if round == 3 { cols - 1 } else { cols });
+            }
+            glib::ControlFlow::Continue
+        });
+        true
+    }
+
+    /// The tab or pane closes: end its shell now. The widget itself can live longer than the pane.
+    pub fn close(&self) {
+        self.closed.set(true);
+        self.spawned.set(true); // a shell that did not start yet stays unborn
+        crate::anchor::release(self.pid.get());
+        hang_up(self.pid.replace(0));
+    }
+
     pub fn cwd(&self) -> Option<String> {
         if let Some(uri) = self.term.current_directory_uri() {
             let s = uri.to_string();
             if let Some(path) = uri_to_path(&s) {
-                if std::path::Path::new(&path).is_dir() {
+                // Ask the disk once per folder: this runs twice a second, and a dead network
+                // folder answers after minutes.
+                let known = self.dir_known.borrow().as_ref().filter(|(p, _)| *p == path).map(|(_, ok)| *ok);
+                let ok = known.unwrap_or_else(|| {
+                    let ok = crate::disk::is_dir(&path);
+                    *self.dir_known.borrow_mut() = Some((path.clone(), ok));
+                    ok
+                });
+                if ok {
                     return Some(path);
                 }
             }
@@ -1813,7 +1968,8 @@ impl Term {
         }
         let cwd = self.cwd().unwrap_or_default();
         let home = std::env::var("HOME").unwrap_or_default();
-        let d = decide::decide_run(line, &cwd, &home, false);
+        let d = crate::crash::guard("command check", || decide::decide_run(line, &cwd, &home, false))
+            .unwrap_or_else(|| decide::Decision::check_failed());
         if d.verdict != Verdict::Confirm || d.level < 2 {
             return false;
         }
@@ -1865,7 +2021,7 @@ impl Term {
         }));
         if disabled {
             let term = self.term.clone();
-            glib::timeout_add_local_once(Duration::from_millis(200), move || {
+            crate::timers::timeout_add_local_once(Duration::from_millis(200), move || {
                 term.set_input_enabled(false);
             });
         }
@@ -2138,7 +2294,7 @@ impl Term {
             return;
         }
         if let Some(id) = self.jump_tick.borrow_mut().take() {
-            id.remove();
+            id.stop();
         }
         let gen = self.jump_gen.get().wrapping_add(1);
         self.jump_gen.set(gen);
@@ -2147,7 +2303,7 @@ impl Term {
         let tick_cell = self.jump_tick.clone();
         let start = Instant::now();
         let dur = Duration::from_millis(160);
-        let id = self.term.add_tick_callback(move |_w, _clock| {
+        let id = self.term.add_tick_callback(move |_w, _clock| crate::crash::guard("tick_callback", || {
             if gen_c.get() != gen {
                 return glib::ControlFlow::Break;
             }
@@ -2163,7 +2319,7 @@ impl Term {
             } else {
                 glib::ControlFlow::Continue
             }
-        });
+        }).unwrap_or(glib::ControlFlow::Continue));
         *self.jump_tick.borrow_mut() = Some(id);
     }
 
@@ -2186,13 +2342,13 @@ impl Term {
         let list = self.log.borrow().badges(5000);
         self.badges.set(list, mark);
         if let Some(old) = self.mark_source.take() {
-            old.remove();
+            old.stop();
         }
         let badges_w = Rc::downgrade(&self.badges);
         let term_c = self.term.clone();
         let log_c = self.log.clone();
         let src_c = self.mark_source.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+        let id = crate::timers::timeout_add_local_once(Duration::from_millis(1500), move || {
             src_c.set(None);
             if let Some(b) = badges_w.upgrade() {
                 refresh_badges_now(&term_c, &log_c, &b);

@@ -1218,7 +1218,7 @@ def t_mac():
         r = nl.Router(which=lambda n: None, run=lambda argv, timeout: (1, ""))
         cases = [
             ("what is using port 8080", "lsof -nP -iTCP:8080 -sTCP:LISTEN"),
-            ("kill port 3000", "lsof -ti tcp:3000 | xargs kill"),
+            ("kill port 3000", "lsof -ti tcp:3000 -sTCP:LISTEN | xargs kill"),
             ("open ports", "lsof -nP -iTCP -sTCP:LISTEN"),
             ("update the system", "brew update && brew upgrade"),
             ("memory usage", "top -l 1 -s 0 | grep PhysMem; vm_stat"),

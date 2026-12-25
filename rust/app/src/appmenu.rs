@@ -281,10 +281,12 @@ pub fn install(
     app.set_menubar(Some(&menu));
     let action = gtk4::gio::SimpleAction::new("run", Some(glib::VariantTy::STRING));
     action.connect_activate(move |_, param| {
+ crate::crash::guard("activate", || {
         if let Some(s) = param.and_then(|v| v.get::<String>()) {
             f(&s);
         }
     });
+});
     win.add_action(&action);
 }
 
