@@ -5,7 +5,9 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 
+use crate::a11y;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::{pango, DrawingArea, Label};
@@ -48,6 +50,21 @@ pub fn owner(
         return None;
     }
     Some(i)
+}
+
+/// Pure. True when the first visible row belongs to the prompt and not to the output of a command.
+/// `prompt_row` = row of the prompt after the last command, when it is known.
+pub fn prompt_on_top(at_prompt: bool, prompt_row: Option<i64>, top: i64, cursor_row: i64) -> bool {
+    at_prompt && (prompt_row.is_some_and(|p| top >= p) || (cursor_row >= top && cursor_row <= top + 2))
+}
+
+/// What the sticky header needs to know about the pane right now.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+pub struct Now {
+    pub second: bool,
+    pub draws: bool,
+    pub at_prompt: bool,
+    pub prompt_row: Option<i64>,
 }
 
 /// Pure. Marks for the map: (y 0..1, kind) kind 0 = normal, 1 = failed,
@@ -122,12 +139,18 @@ pub struct Sticky {
     header_opacity: Cell<f64>,
     header_fade_gen: Cell<u64>,
     map_visible_until: Cell<i64>,
+    map_timer: Cell<bool>,
     map_hover: Cell<bool>,
     map_marks: RefCell<Vec<(f64, u8)>>,
     map_first: Cell<i64>,
     map_last: Cell<i64>,
     map_height: Cell<i32>,
+    updated_at: Cell<Option<Instant>>,
+    last_header: RefCell<Option<(i64, String, Option<i32>, Option<i64>, String, bool)>>,
+    last_map_draw: RefCell<Option<(Vec<(f64, u8)>, i64, i64, i32, i64, i64)>>,
+    map_visible: Cell<bool>,
     me: RefCell<Weak<Sticky>>,
+    now_cb: RefCell<Option<Rc<dyn Fn() -> Now>>>,
 }
 
 impl Sticky {
@@ -178,6 +201,15 @@ impl Sticky {
         map.set_can_target(true);
         map.set_hexpand(false);
         map.set_vexpand(true);
+        let mac = crate::os::is_mac();
+        let prev = crate::keymap::pretty(&crate::keymap::first_key("cmd-prev", mac), mac);
+        let next = crate::keymap::pretty(&crate::keymap::first_key("cmd-next", mac), mac);
+        let jump_keys = format!("{} and {}", prev, next);
+        a11y::part(&map, gtk4::AccessibleRole::Group, "Marks of the commands");
+        a11y::way(&map, &jump_keys);
+        let header_keys = crate::keymap::pretty(&crate::keymap::first_key("cmd-prev", mac), mac);
+        a11y::part(&header, gtk4::AccessibleRole::Group, "Command of this output");
+        a11y::way(&header, &header_keys);
 
         let rc = Rc::new_cyclic(|weak| Sticky {
             term: term.clone(),
@@ -200,12 +232,18 @@ impl Sticky {
             header_opacity: Cell::new(0.0),
             header_fade_gen: Cell::new(0),
             map_visible_until: Cell::new(0),
+            map_timer: Cell::new(false),
             map_hover: Cell::new(false),
             map_marks: RefCell::new(Vec::new()),
             map_first: Cell::new(0),
             map_last: Cell::new(0),
             map_height: Cell::new(0),
+            updated_at: Cell::new(None),
+            last_header: RefCell::new(None),
+            last_map_draw: RefCell::new(None),
+            map_visible: Cell::new(true),
             me: RefCell::new(weak.clone()),
+            now_cb: RefCell::new(None),
         });
 
         install_css(&term.display());
@@ -228,6 +266,27 @@ impl Sticky {
                 }
             });
 });
+        }
+
+        {
+            let weak = Rc::downgrade(&rc);
+            term.connect_cursor_moved(move |_| {
+                crate::crash::guard("cursor_moved", || {
+                    if let Some(s) = weak.upgrade() {
+                        s.schedule_update();
+                    }
+                });
+            });
+        }
+        {
+            let weak = Rc::downgrade(&rc);
+            term.connect_contents_changed(move |_| {
+                crate::crash::guard("contents_changed", || {
+                    if let Some(s) = weak.upgrade() {
+                        s.schedule_update();
+                    }
+                });
+            });
         }
 
         // Map draw.
@@ -327,20 +386,28 @@ impl Sticky {
     }
 
     pub fn set_colors(&self, accent: &str, fg: &str, font: &str, px: f64) {
+        let mut changed = false;
         if !accent.is_empty() {
             *self.accent.borrow_mut() = accent.to_string();
+            changed = true;
         }
         if !fg.is_empty() {
             *self.fg.borrow_mut() = fg.to_string();
+            changed = true;
         }
         if !font.is_empty() {
             *self.font.borrow_mut() = font.to_string();
+            changed = true;
         }
         if px > 0.0 {
             self.px.set(px);
+            changed = true;
         }
-        self.apply_header_style();
-        self.map.queue_draw();
+        if changed {
+            *self.last_header.borrow_mut() = None;
+            self.apply_header_style();
+            self.map.queue_draw();
+        }
     }
 
     pub fn set_enabled(&self, on: bool) {
@@ -360,24 +427,52 @@ impl Sticky {
         *self.jump_cb.borrow_mut() = Some(Box::new(f));
     }
 
+    pub fn connect_now<F: Fn() -> Now + 'static>(&self, f: F) {
+        *self.now_cb.borrow_mut() = Some(Rc::new(f));
+    }
+
+    #[allow(dead_code)]
+    pub fn header_line(&self) -> String {
+        if self.header_shown.get() {
+            "header=on".to_string()
+        } else {
+            "header=off".to_string()
+        }
+    }
+
     fn schedule_update(&self) {
         if self.destroyed.get() || self.pending.get() {
             return;
         }
         self.pending.set(true);
         let weak = self.me.borrow().clone();
-        crate::timers::idle_add_local_once(move || {
-            if let Some(s) = weak.upgrade() {
-                s.pending.set(false);
-                s.update();
-            }
-        });
+        let since_ms = self
+            .updated_at
+            .get()
+            .map(|t| t.elapsed().as_millis() as u64);
+        let wait = wait_ms(since_ms);
+        if wait == 0 {
+            crate::timers::idle_add_local_once(move || {
+                if let Some(s) = weak.upgrade() {
+                    s.pending.set(false);
+                    s.update();
+                }
+            });
+        } else {
+            crate::timers::timeout_add_local_once(Duration::from_millis(wait), move || {
+                if let Some(s) = weak.upgrade() {
+                    s.pending.set(false);
+                    s.update();
+                }
+            });
+        }
     }
 
     fn update(&self) {
         if self.destroyed.get() {
             return;
         }
+        self.updated_at.set(Some(Instant::now()));
         if self.term.vadjustment().is_none() {
             self.hide_header();
             return;
@@ -388,16 +483,34 @@ impl Sticky {
         let rows = self.term.row_count();
         if !self.enabled.get() || alt || rows < 6 {
             self.hide_header();
-            self.map.set_visible(false);
+            if self.map_visible.get() {
+                self.map_visible.set(false);
+                self.map.set_visible(false);
+            }
             return;
         }
-        self.map.set_visible(true);
+        if !self.map_visible.get() {
+            self.map_visible.set(true);
+            self.map.set_visible(true);
+        }
 
         let top = crate::term::top_row(&self.term).floor() as i64;
         let cursor_row = upper as i64 - 1;
+        let cursor = self.term.cursor_position().1;
+        let now = {
+            let cb = self.now_cb.borrow().clone();
+            match cb {
+                Some(cb) => cb(),
+                None => Now::default(),
+            }
+        };
         let cmds = self.cmds.borrow().clone();
         let idx = owner(&cmds, top, cursor_row);
-        if let Some(i) = idx {
+        if now.second || now.draws {
+            self.hide_header();
+        } else if prompt_on_top(now.at_prompt, now.prompt_row, top, cursor) {
+            self.hide_header();
+        } else if let Some(i) = idx {
             let (row, line, exit, ms) = &cmds[i];
             self.show_header(*row, line, *exit, *ms);
         } else {
@@ -410,16 +523,50 @@ impl Sticky {
         let last = last as i64;
         let h = self.map.height();
         let m = marks(&cmds, first, last, h);
-        *self.map_marks.borrow_mut() = m;
-        self.map_first.set(first);
-        self.map_last.set(last);
-        self.map_height.set(h);
-        self.map.queue_draw();
+        let top_row = crate::term::top_row(&self.term).floor() as i64;
+        let page_i = page as i64;
+        let changed = {
+            let last_draw = self.last_map_draw.borrow();
+            match last_draw.as_ref() {
+                Some((lm, lf, ll, lh, lt, lp)) => {
+                    *lm != m
+                        || *lf != first
+                        || *ll != last
+                        || *lh != h
+                        || *lt != top_row
+                        || *lp != page_i
+                }
+                None => true,
+            }
+        };
+        if changed {
+            *self.map_marks.borrow_mut() = m.clone();
+            self.map_first.set(first);
+            self.map_last.set(last);
+            self.map_height.set(h);
+            *self.last_map_draw.borrow_mut() = Some((m, first, last, h, top_row, page_i));
+            self.map.queue_draw();
+        }
     }
 
     fn show_header(&self, row: i64, line: &str, exit: Option<i32>, ms: Option<i64>) {
-        let failed = matches!(exit, Some(c) if c != 0);
         let accent = self.accent.borrow().clone();
+        let shown = self.header_shown.get();
+        {
+            let last = self.last_header.borrow();
+            if let Some((lrow, lline, lexit, lms, laccent, lshown)) = last.as_ref() {
+                if *lrow == row
+                    && lline.as_str() == line
+                    && *lexit == exit
+                    && *lms == ms
+                    && laccent.as_str() == accent.as_str()
+                    && *lshown == shown
+                {
+                    return;
+                }
+            }
+        }
+        let failed = matches!(exit, Some(c) if c != 0);
         let color = if failed { FAIL_COLOR } else { accent.as_str() };
         self.header_prompt.set_markup(&format!(
             "<span foreground=\"{}\">{}</span>",
@@ -443,9 +590,18 @@ impl Sticky {
         }
         // Store the row for click.
         self.header.set_tooltip_text(Some(&format!("row {}", row)));
+        *self.last_header.borrow_mut() = Some((
+            row,
+            line.to_string(),
+            exit,
+            ms,
+            accent,
+            self.header_shown.get(),
+        ));
     }
 
     fn hide_header(&self) {
+        *self.last_header.borrow_mut() = None;
         if !self.header_shown.get() {
             return;
         }
@@ -488,6 +644,7 @@ impl Sticky {
     }
 
     fn apply_header_style(&self) {
+        *self.last_header.borrow_mut() = None;
         let font = self.font.borrow().clone();
         let px = self.px.get();
         let fd = pango::FontDescription::from_string(&font);
@@ -557,8 +714,9 @@ impl Sticky {
         let val = (lo + norm * (upper - lo) - page / 2.0).clamp(lo, (upper - page).max(lo));
         crate::term::set_top_row(&self.term, val);
         self.map_visible_until.set(
-            glib::monotonic_time() / 1_000_000 + MAP_FADE_MS as i64,
+            glib::monotonic_time() / 1_000 + MAP_FADE_MS as i64,
         );
+        self.arm_map_timer();
         self.map.queue_draw();
     }
 
@@ -575,9 +733,28 @@ impl Sticky {
             crate::term::set_top_row(&self.term, val);
         }
         self.map_visible_until.set(
-            glib::monotonic_time() / 1_000_000 + MAP_FADE_MS as i64,
+            glib::monotonic_time() / 1_000 + MAP_FADE_MS as i64,
         );
+        self.arm_map_timer();
         self.map.queue_draw();
+    }
+
+    /// One timer that draws the map again when the bright time is over.
+    fn arm_map_timer(&self) {
+        if self.map_timer.get() {
+            return;
+        }
+        self.map_timer.set(true);
+        let weak = self.me.borrow().clone();
+        crate::timers::timeout_add_local_once(
+            Duration::from_millis(MAP_FADE_MS + 20),
+            move || {
+                if let Some(s) = weak.upgrade() {
+                    s.map_timer.set(false);
+                    s.map.queue_draw();
+                }
+            },
+        );
     }
 
     fn draw_map(&self, _area: &DrawingArea, cr: &gtk4::cairo::Context, w: i32, h: i32) {
@@ -589,7 +766,7 @@ impl Sticky {
         if upper - lo <= page + 0.5 {
             return;
         }
-        let now = glib::monotonic_time() / 1_000_000;
+        let now = glib::monotonic_time() / 1_000;
         let visible = self.map_hover.get() || now < self.map_visible_until.get();
         let alpha = if visible { 1.0 } else { 0.35 };
 
@@ -648,6 +825,14 @@ impl Drop for Sticky {
 fn fill(cr: &gtk4::cairo::Context) {
     if let Err(e) = cr.fill() {
         eprintln!("sticky: cairo fill: {}", e);
+    }
+}
+
+fn wait_ms(since_ms: Option<u64>) -> u64 {
+    match since_ms {
+        None => 0,
+        Some(ms) if ms >= 40 => 0,
+        Some(ms) => 40 - ms,
     }
 }
 
@@ -836,5 +1021,24 @@ mod tests {
         assert!((g - 162.0 / 255.0).abs() < 1e-9);
         assert!((b - 247.0 / 255.0).abs() < 1e-9);
         assert_eq!(hex_rgb("bad"), (0.48, 0.64, 0.97));
+    }
+
+    #[test]
+    fn wait_ms_cases() {
+        assert_eq!(wait_ms(None), 0);
+        assert_eq!(wait_ms(Some(0)), 40);
+        assert_eq!(wait_ms(Some(39)), 1);
+        assert_eq!(wait_ms(Some(40)), 0);
+        assert_eq!(wait_ms(Some(1000)), 0);
+    }
+
+    #[test]
+    fn prompt_on_top_cases() {
+        assert!(!prompt_on_top(false, Some(20), 20, 20));
+        assert!(prompt_on_top(true, Some(20), 20, 20));
+        assert!(!prompt_on_top(true, Some(20), 12, 40));
+        assert!(prompt_on_top(true, None, 5, 5));
+        assert!(!prompt_on_top(true, None, 5, 30));
+        assert!(prompt_on_top(true, Some(50), 30, 31));
     }
 }

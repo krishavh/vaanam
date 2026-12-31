@@ -42,6 +42,9 @@ pub(crate) fn config_file_exists() -> bool {
 }
 
 pub(crate) fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
+    if crate::quick::is_quick() {
+        return false;
+    }
     match std::env::var("VAANAM_RESTORE").ok().as_deref() {
         Some("1") => true,
         Some("0") => false,
@@ -51,7 +54,10 @@ pub(crate) fn session_save_allowed(opts: &Opts, cfg: &config::Config) -> bool {
                 || opts.self_test
                 || opts.seconds.is_some()
                 || opts.shot.is_some()
-                || opts.cwd.is_some();
+                || opts.cwd.is_some()
+                || opts.take.is_some()
+                || opts.workspace.is_some()
+                || opts.profile.is_some();
             cfg.restore_session && !blocking
         }
     }
@@ -125,38 +131,7 @@ pub(crate) fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
         let restore_lines = s.cfg.restore_lines;
         let mut tabs: Vec<session::TabState> = Vec::new();
         for t in s.tabs.iter() {
-            let mut layout = t.panes.layout();
-            let texts: Vec<Option<String>> = if restore_sb {
-                t.panes
-                    .terms()
-                    .iter()
-                    .map(|term| {
-                        let raw = term.history_text(restore_lines);
-                        if raw.trim().is_empty() {
-                            None
-                        } else {
-                            let cleaned = session::strip_restored(&raw);
-                            let trimmed =
-                                session::trim_scrollback(&cleaned, restore_lines, 65536);
-                            if trimmed.is_empty() {
-                                None
-                            } else {
-                                Some(session::redact_scrollback(&trimmed))
-                            }
-                        }
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            let mut idx = 0usize;
-            fill_pane_scrollback(&mut layout, &texts, &mut idx);
-            let active_pane = t.panes.active_index();
-            tabs.push(session::TabState {
-                layout,
-                active_pane,
-                name: t.name.clone(),
-            });
+            tabs.push(tab_state(t, restore_sb, restore_lines));
         }
         let active_tab = s
             .tabs
@@ -192,6 +167,56 @@ pub(crate) fn build_session(state: &Rc<RefCell<State>>) -> session::Session {
         font_scale: Some(font_scale),
         saved_at: session_now_secs(),
         pids: shell_pids(state),
+    }
+}
+
+pub(crate) fn kept_text(term: &Rc<Term>, lines: usize) -> Option<String> {
+    let raw = term.history_text(lines);
+    if raw.trim().is_empty() {
+        return None;
+    }
+    let cleaned = session::strip_restored(&raw);
+    let trimmed = session::trim_scrollback(&cleaned, lines, 65536);
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(session::redact_scrollback(&trimmed))
+    }
+}
+
+pub(crate) fn tab_state(t: &Tab, with_text: bool, lines: usize) -> session::TabState {
+    let mut layout = t.panes.layout();
+    let texts: Vec<Option<String>> = if with_text {
+        t.panes
+            .terms()
+            .iter()
+            .map(|term| kept_text(term, lines))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut idx = 0usize;
+    fill_pane_scrollback(&mut layout, &texts, &mut idx);
+    let active_pane = t.panes.active_index();
+    let looks: Vec<session::PaneLook> = t
+        .panes
+        .terms()
+        .iter()
+        .map(|term| colourglue::look_of(term))
+        .collect();
+    let looks = if looks
+        .iter()
+        .all(|l| l.profile.is_none() && l.colours.is_none())
+    {
+        Vec::new()
+    } else {
+        looks
+    };
+    session::TabState {
+        layout,
+        active_pane,
+        name: t.name.clone(),
+        looks,
     }
 }
 
@@ -331,6 +356,7 @@ pub(crate) fn restore_tab(
     } else {
         None
     };
+    colourglue::next_look(state, tab.looks.get(0));
     let tab_id = add_tab_restored(
         state,
         first_cwd.as_deref(),
@@ -365,6 +391,7 @@ pub(crate) fn restore_tab(
         } else {
             None
         };
+        colourglue::next_look(state, tab.looks.get(pane_index));
         let term = make_term_restored(
             state,
             cwd.as_deref(),
@@ -373,19 +400,46 @@ pub(crate) fn restore_tab(
             Some(&banner),
             take(pane_index),
         );
-        wire_term(state, &term, tab_id, &panes);
+        wire_term(state, &term);
         panes.split_at(*idx, *vertical, term, *ratio);
     }
     panes.set_active_index(tab.active_pane);
     Some(tab_id)
 }
 
-pub(crate) fn first_run_hint_text() -> String {
-    if crate::os::is_mac() {
-        "\u{2318}/  \u{00b7}  SHORTCUTS      \u{2318}K  \u{00b7}  EVERYTHING ELSE".to_string()
+fn hint_key(id: &str, mac: bool, default_text: &str) -> String {
+    let keys = crate::userkeysglue::current();
+    let changed = keys.changed.iter().any(|s| s == id);
+    if changed {
+        let k = crate::keymap::first_key(id, mac);
+        let p = crate::keymap::pretty(&k, mac);
+        if p.is_empty() {
+            String::new()
+        } else {
+            p
+        }
     } else {
-        "F1  \u{00b7}  SHORTCUTS      CTRL+SHIFT+P  \u{00b7}  EVERYTHING ELSE".to_string()
+        default_text.to_string()
     }
+}
+
+pub(crate) fn first_run_hint_text() -> String {
+    let mac = crate::os::is_mac();
+    let shortcuts_default = if mac { "\u{2318}/" } else { "F1" };
+    let palette_default = if mac { "\u{2318}K" } else { "CTRL+SHIFT+P" };
+    let shortcuts = hint_key("shortcuts", mac, shortcuts_default);
+    let palette = hint_key("palette", mac, palette_default);
+    let shortcuts_part = if shortcuts.is_empty() {
+        "SHORTCUTS".to_string()
+    } else {
+        format!("{}  \u{00b7}  SHORTCUTS", shortcuts)
+    };
+    let palette_part = if palette.is_empty() {
+        "EVERYTHING ELSE".to_string()
+    } else {
+        format!("{}  \u{00b7}  EVERYTHING ELSE", palette)
+    };
+    format!("{}      {}", shortcuts_part, palette_part)
 }
 
 pub(crate) fn schedule_first_run_hint(state: &Rc<RefCell<State>>) {

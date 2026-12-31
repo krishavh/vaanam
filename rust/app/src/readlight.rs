@@ -4,6 +4,69 @@
 use super::*;
 use vte4::TerminalExt;
 
+thread_local! {
+    static WATCH: RefCell<Option<Watch>> = RefCell::new(None);
+}
+
+struct Watch {
+    last_ms: Option<u64>,
+    pending: bool,
+}
+
+impl Watch {
+    /// Ask for a measure at `now_ms`. None when a timer is already waiting, else the wait in ms.
+    fn ask(&mut self, now_ms: u64) -> Option<u64> {
+        if self.pending {
+            return None;
+        }
+        let since = self.last_ms.map(|t| now_ms.saturating_sub(t));
+        let wait = next_wait(since);
+        self.pending = true;
+        Some(wait)
+    }
+
+    /// The timer has fired: no timer waits any more, and the last measure was at `now_ms`.
+    fn done(&mut self, now_ms: u64) {
+        self.pending = false;
+        self.last_ms = Some(now_ms);
+    }
+}
+
+/// How long to wait before the next measure, in ms. 80 when nothing was measured for 250 ms or more
+/// (or never), else the time left to 250 but at least 80.
+fn next_wait(since_last_ms: Option<u64>) -> u64 {
+    match since_last_ms {
+        Some(ms) if ms < 250 => (250 - ms).max(80),
+        _ => 80,
+    }
+}
+
+/// Measure the active tab 80 ms after output, and not again before 250 ms have passed.
+pub(crate) fn watch(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
+    let weak = Rc::downgrade(state);
+    term.widget().connect_contents_changed(move |_| {
+        crate::crash::guard("contents_changed", || {
+            let now = gtk4::glib::monotonic_time() as u64 / 1000;
+            let wait = WATCH.with(|cell| {
+                let mut slot = cell.borrow_mut();
+                let w = slot.get_or_insert(Watch { last_ms: None, pending: false });
+                w.ask(now)
+            });
+            let Some(wait) = wait else { return; };
+            let weak2 = weak.clone();
+            crate::timers::timeout_add_local_once(std::time::Duration::from_millis(wait), move || {
+                WATCH.with(|cell| {
+                    if let Some(w) = cell.borrow_mut().as_mut() {
+                        w.done(gtk4::glib::monotonic_time() as u64 / 1000);
+                    }
+                });
+                let Some(st) = weak2.upgrade() else { return; };
+                measure_and_apply(&st);
+            });
+        });
+    });
+}
+
 fn smoothstep(e0: f64, e1: f64, x: f64) -> f64 {
     let t = ((x - e0) / (e1 - e0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -280,5 +343,27 @@ mod tests {
         assert!(fill_of(&rows, 100).0 > 0.7, "five short lines on a bright kolam must be easy to read");
         rows.truncate(1);
         assert!(fill_of(&[4, 0, 0, 0], 100).0 < 0.05, "a lone prompt keeps the whole sky");
+    }
+
+    #[test]
+    fn next_wait_rules() {
+        assert_eq!(next_wait(None), 80);
+        assert_eq!(next_wait(Some(0)), 250);
+        assert_eq!(next_wait(Some(100)), 150);
+        assert_eq!(next_wait(Some(170)), 80);
+        assert_eq!(next_wait(Some(249)), 80);
+        assert_eq!(next_wait(Some(250)), 80);
+        assert_eq!(next_wait(Some(1000)), 80);
+    }
+
+    #[test]
+    fn watch_asks_once() {
+        let mut w = Watch { last_ms: None, pending: false };
+        assert_eq!(w.ask(0), Some(80));
+        for _ in 0..1000 {
+            assert_eq!(w.ask(0), None);
+        }
+        w.done(1000);
+        assert_eq!(w.ask(1100), Some(150));
     }
 }

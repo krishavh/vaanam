@@ -4,6 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate::a11y;
 use gtk4::prelude::*;
 use gtk4::{pango, Label};
 use vte4::prelude::*;
@@ -122,6 +123,32 @@ pub fn fits(row_text_cols: i64, cols: i64, chars: i64) -> bool {
     used + chars + 3 <= cols
 }
 
+/// Pure. Badge colours and opacity for a ground colour. `None` is the sky.
+pub fn colours_on(ground: Option<crate::schemes::Rgb>) -> (String, String, f64) {
+    match ground {
+        None => (FAIL_COLOR.to_string(), GREY_COLOR.to_string(), BADGE_ALPHA),
+        Some(bg) => {
+            if crate::schemes::luminance(bg) < 0.18 {
+                (FAIL_COLOR.to_string(), GREY_COLOR.to_string(), BADGE_ALPHA)
+            } else {
+                let fail = match crate::schemes::parse_hex(FAIL_COLOR) {
+                    Some(c) => c,
+                    None => [0, 0, 0],
+                };
+                let grey = match crate::schemes::parse_hex(GREY_COLOR) {
+                    Some(c) => c,
+                    None => [0, 0, 0],
+                };
+                (
+                    crate::schemes::hex(crate::schemes::lift(fail, bg, 5.0)),
+                    crate::schemes::hex(crate::schemes::lift(grey, bg, 5.0)),
+                    0.95,
+                )
+            }
+        }
+    }
+}
+
 pub struct Badges {
     fixed: gtk4::Fixed,
     term: vte4::Terminal,
@@ -138,11 +165,16 @@ pub struct Badges {
     mark_class: RefCell<&'static str>,
     fg: RefCell<String>,
     accent: RefCell<String>,
+    fail: RefCell<String>,
+    grey: RefCell<String>,
+    alpha: Cell<f64>,
     enabled: Cell<bool>,
     pending: Cell<bool>,
     destroyed: Cell<bool>,
     shown: Cell<usize>,
     total: Cell<usize>,
+    away: RefCell<Option<Rc<dyn Fn() -> bool>>>,
+    followed: RefCell<Option<gtk4::Adjustment>>,
 }
 
 impl Badges {
@@ -152,6 +184,7 @@ impl Badges {
         fixed.set_can_focus(false);
         fixed.set_halign(gtk4::Align::Fill);
         fixed.set_valign(gtk4::Align::Fill);
+        a11y::silent(&fixed);
 
         let mark_box = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
         mark_box.set_size_request(2, 0);
@@ -175,6 +208,7 @@ impl Badges {
         let sizer = gtk4::DrawingArea::new();
         sizer.set_can_target(false);
         sizer.set_can_focus(false);
+        a11y::silent(&sizer);
 
         let rc = Rc::new_cyclic(|_| Badges {
             fixed,
@@ -192,11 +226,16 @@ impl Badges {
             mark_class: RefCell::new(MARK_OK),
             fg: RefCell::new("#e6e6e6".to_string()),
             accent: RefCell::new("#7aa2f7".to_string()),
+            fail: RefCell::new(FAIL_COLOR.to_string()),
+            grey: RefCell::new(GREY_COLOR.to_string()),
+            alpha: Cell::new(BADGE_ALPHA),
             enabled: Cell::new(true),
             pending: Cell::new(false),
             destroyed: Cell::new(false),
             shown: Cell::new(0),
             total: Cell::new(0),
+            away: RefCell::new(None),
+            followed: RefCell::new(None),
         });
 
         {
@@ -215,17 +254,6 @@ impl Badges {
                     }
                 });
             });
-        }
-
-        if let Some(adj) = term.vadjustment() {
-            let weak = Rc::downgrade(&rc);
-            adj.connect_value_changed(move |_| {
- crate::crash::guard("value_changed", || {
-                if let Some(b) = weak.upgrade() {
-                    b.schedule_place();
-                }
-            });
-});
         }
 
         {
@@ -255,6 +283,29 @@ impl Badges {
     /// An empty layer over the whole pane; put it into the same overlay.
     pub fn sizer(&self) -> &gtk4::DrawingArea {
         &self.sizer
+    }
+
+    /// Listen to the adjustment that the terminal has now. The ScrolledWindow gives the terminal a new one.
+    pub fn follow_scroll(self: &Rc<Self>) {
+        let adj = match self.term.vadjustment() {
+            Some(a) => a,
+            None => return,
+        };
+        {
+            let mut cur = self.followed.borrow_mut();
+            if cur.as_ref().is_some_and(|a| a.as_ptr() == adj.as_ptr()) {
+                return;
+            }
+            *cur = Some(adj.clone());
+        }
+        let weak = Rc::downgrade(self);
+        adj.connect_value_changed(move |_| {
+            crate::crash::guard("value_changed", || {
+                if let Some(b) = weak.upgrade() {
+                    b.schedule_place();
+                }
+            });
+        });
     }
 
     pub fn widget(&self) -> &gtk4::Fixed {
@@ -307,6 +358,21 @@ impl Badges {
         self.place();
     }
 
+    pub fn set_ground(&self, ground: Option<crate::schemes::Rgb>) {
+        let (fail, grey, alpha) = colours_on(ground);
+        *self.fail.borrow_mut() = fail;
+        *self.grey.borrow_mut() = grey;
+        self.alpha.set(alpha);
+        let labels: Vec<Label> = self.labels.borrow().clone();
+        for label in labels {
+            label.set_opacity(alpha);
+        }
+        for c in self.label_color.borrow_mut().iter_mut() {
+            *c = None;
+        }
+        self.place();
+    }
+
     pub fn set_colors(&self, fg: &str, accent: &str) {
         if !fg.is_empty() {
             *self.fg.borrow_mut() = fg.to_string();
@@ -336,6 +402,14 @@ impl Badges {
         } else {
             self.place();
         }
+    }
+
+    pub fn set_away<F: Fn() -> bool + 'static>(&self, f: F) {
+        *self.away.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn place_soon(self: &Rc<Self>) {
+        self.schedule_place();
     }
 
     fn hide_all(&self) {
@@ -388,7 +462,7 @@ impl Badges {
             label.set_can_target(false);
             label.set_can_focus(false);
             label.set_visible(false);
-            label.set_opacity(BADGE_ALPHA);
+            label.set_opacity(self.alpha.get());
             label.set_ellipsize(pango::EllipsizeMode::None);
             self.fixed.put(&label, 0.0, 0.0);
             labels.push(label);
@@ -399,13 +473,19 @@ impl Badges {
         labels[idx].clone()
     }
 
-    fn apply_label(&self, idx: usize, label: &Label, text: &str, color: &str, font_key: &str, fd: &pango::FontDescription) {
+    fn apply_label(&self, idx: usize, label: &Label, text: &str, color: &str, failed: bool, font_key: &str, fd: &pango::FontDescription) {
         let need_text = self.label_text.borrow()[idx].as_deref() != Some(text);
         let need_color = self.label_color.borrow()[idx].as_deref() != Some(color);
         let need_font = self.label_font.borrow()[idx].as_deref() != Some(font_key);
         if need_text {
             label.set_text(text);
             self.label_text.borrow_mut()[idx] = Some(text.to_string());
+            let name = if text.chars().all(|c| !c.is_alphanumeric()) {
+                if failed { "failed".to_string() } else { "ok".to_string() }
+            } else {
+                text.to_string()
+            };
+            a11y::name(label, &name);
         }
         if need_color || need_font {
             let attrs = pango::AttrList::new();
@@ -427,6 +507,13 @@ impl Badges {
         if !self.enabled.get() {
             self.hide_all();
             return;
+        }
+        let away = self.away.borrow().clone();
+        if let Some(away) = away {
+            if away() {
+                self.hide_all();
+                return;
+            }
         }
         let cw = self.term.char_width();
         let ch = self.term.char_height();
@@ -458,6 +545,8 @@ impl Badges {
         let font_key = fd.to_string();
         let fg = self.fg.borrow().clone();
         let accent = self.accent.borrow().clone();
+        let fail = self.fail.borrow().clone();
+        let grey = self.grey.borrow().clone();
 
         let mut used = 0usize;
         for (idx, y) in vis {
@@ -481,17 +570,19 @@ impl Badges {
             if !fits(row_cols, cols, chars) {
                 continue;
             }
-            let color = if *kind == 1 { FAIL_COLOR } else { GREY_COLOR };
+            let color = if *kind == 1 { fail.as_str() } else { grey.as_str() };
             let label = self.label_for(used);
-            self.apply_label(used, &label, text, color, &font_key, &fd);
+            self.apply_label(used, &label, text, color, *kind == 1, &font_key, &fd);
+            // Show before measuring: GTK gives 0 for a hidden widget, and the
+            // badge would then stand one label width too far right.
+            if !label.is_visible() {
+                label.set_visible(true);
+            }
             let (_, nat_w, _, _) = label.measure(gtk4::Orientation::Horizontal, -1);
             let (_, nat_h, _, _) = label.measure(gtk4::Orientation::Vertical, -1);
             let x = (cols as f64 * cw as f64 - nat_w as f64).max(0.0);
             let y_off = ((ch as f64 - nat_h as f64) / 2.0).max(0.0);
             self.fixed.move_(&label, x, y as f64 + y_off);
-            if !label.is_visible() {
-                label.set_visible(true);
-            }
             used += 1;
         }
         self.shown.set(used);
@@ -560,12 +651,53 @@ impl Badges {
             Some((a, b, f)) => format!("mark={}..{} failed={}", a, b, f),
             None => "mark=none".to_string(),
         };
+        let bands = self.bands.borrow().iter().filter(|b| b.is_visible()).count();
+        let ch = self.term.char_height();
+        let mut at: Vec<i64> = Vec::new();
+        if ch > 0 {
+            for b in self.bands.borrow().iter() {
+                if b.is_visible() {
+                    let (_, y) = self.fixed.child_position(b);
+                    at.push((y / ch as f64).round() as i64);
+                }
+            }
+        }
+        at.sort_unstable();
+        let at_s = if at.is_empty() {
+            "-".to_string()
+        } else {
+            at.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(",")
+        };
+        let cw = self.term.char_width();
+        let cols = self.term.column_count() as i64;
+        let mut right = 0i32;
+        if cw > 0 && cols > 0 {
+            let edge = cols as f64 * cw as f64;
+            let mut max_r = f64::MIN;
+            let labels = self.labels.borrow().clone();
+            for label in labels.iter() {
+                if label.is_visible() {
+                    let (x, _) = self.fixed.child_position(label);
+                    let (_, nat_w, _, _) = label.measure(gtk4::Orientation::Horizontal, -1);
+                    let r = x + nat_w as f64 - edge;
+                    if r > max_r {
+                        max_r = r;
+                    }
+                }
+            }
+            if max_r != f64::MIN {
+                right = max_r.round() as i32;
+            }
+        }
         format!(
-            "BADGES total={} shown={} [{}] {}",
+            "BADGES total={} shown={} [{}] {} right={} bands={} at={}",
             total,
             shown,
             texts.join("|"),
-            mark_s
+            mark_s,
+            right,
+            bands,
+            at_s
         )
     }
 }
@@ -664,6 +796,39 @@ mod tests {
         assert!(is_wide('\u{1100}'));
         assert!(is_wide('\u{65e5}'));
         assert!(!is_wide('\u{00e9}'));
+    }
+
+    #[test]
+    fn colours_on_sky_and_dark() {
+        assert_eq!(
+            colours_on(None),
+            (FAIL_COLOR.to_string(), GREY_COLOR.to_string(), BADGE_ALPHA)
+        );
+        assert_eq!(
+            colours_on(Some([20, 22, 30])),
+            (FAIL_COLOR.to_string(), GREY_COLOR.to_string(), BADGE_ALPHA)
+        );
+    }
+
+    #[test]
+    fn colours_on_light_ground() {
+        let bg = [243, 233, 210];
+        let (fail, grey, alpha) = colours_on(Some(bg));
+        assert!(alpha >= 0.9);
+        let f = crate::schemes::parse_hex(&fail).unwrap_or([0, 0, 0]);
+        let g = crate::schemes::parse_hex(&grey).unwrap_or([0, 0, 0]);
+        assert!(
+            crate::schemes::ratio(f, bg) >= 4.5,
+            "fail {} ratio {}",
+            fail,
+            crate::schemes::ratio(f, bg)
+        );
+        assert!(
+            crate::schemes::ratio(g, bg) >= 4.5,
+            "grey {} ratio {}",
+            grey,
+            crate::schemes::ratio(g, bg)
+        );
     }
 
     #[test]

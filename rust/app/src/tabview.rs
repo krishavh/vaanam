@@ -1,5 +1,6 @@
 //! Tab strip widget for the Vaanam window: soft pill, mood signs, rename, drag and drop.
 
+use crate::a11y;
 use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
@@ -17,7 +18,7 @@ const STRIP_CLASS: &str = "vaanam-tabstrip";
 const CLOSE_CLASS: &str = "vaanam-tab-close";
 const NEW_CLASS: &str = "vaanam-tab-new";
 const RENAME_CLASS: &str = "vaanam-tab-rename";
-const DRAG_PREFIX: &str = "vaanam-tab:";
+const LOG_CLASS: &str = "vaanam-tab-log";
 
 const GOOD_COLOR: &str = "#7fe0a8";
 const BAD_COLOR: &str = "#ff6b7f";
@@ -50,13 +51,15 @@ fn install_css(display: &gdk::Display) {
                  .{close}:hover {{ background-color: rgba(255,255,255,0.10); }}\n\
                  .{new} {{ border-radius: 9px; min-width: {h}px; min-height: {h}px; padding: 0; background: transparent; border: none; box-shadow: none; outline: none; }}\n\
                  .{new}:hover {{ background-color: rgba(255,255,255,0.08); }}\n\
-                 .{rename} {{ min-height: {h}px; padding: 0 4px; border-radius: 6px; background-color: rgba(0,0,0,0.35); color: #ffffff; border: 1px solid rgba(255,255,255,0.18); }}\n",
+                 .{rename} {{ min-height: {h}px; padding: 0 4px; border-radius: 6px; background-color: rgba(0,0,0,0.35); color: #ffffff; border: 1px solid rgba(255,255,255,0.18); }}\n\
+                 .{log} {{ font-size: 8px; font-weight: bold; opacity: 0.75; padding: 0 3px; }}\n",
                 strip = STRIP_CLASS,
                 tab = TAB_CLASS,
                 active = TAB_ACTIVE_CLASS,
                 close = CLOSE_CLASS,
                 new = NEW_CLASS,
                 rename = RENAME_CLASS,
+                log = LOG_CLASS,
                 pad = STRIP_PAD,
                 h = TAB_HEIGHT,
                 cs = CLOSE_SIZE,
@@ -165,12 +168,25 @@ fn order_after_move(order: &[usize], dragged: usize, target: usize, before: bool
     out
 }
 
+fn order_with(order: &[usize], id: usize, index: usize) -> Vec<usize> {
+    if !order.contains(&id) {
+        return order.to_vec();
+    }
+    let mut out: Vec<usize> = order.iter().copied().filter(|x| *x != id).collect();
+    let at = index.min(out.len());
+    out.insert(at, id);
+    out
+}
+
 fn drop_place(x: f64, width: f64) -> bool {
     x < width / 2.0
 }
 
-fn parse_drag_id(text: &str) -> Option<usize> {
-    text.strip_prefix(DRAG_PREFIX).and_then(|s| s.parse::<usize>().ok())
+fn dropped_outside(left_ms_ago: Option<u128>) -> bool {
+    match left_ms_ago {
+        Some(ms) => ms > 150,
+        None => false,
+    }
 }
 
 fn mood_text(mood: Mood) -> String {
@@ -184,6 +200,80 @@ fn mood_text(mood: Mood) -> String {
     }
 }
 
+/// Words a screen reader says for a tab: title, then the mood, then ssh, then the log.
+fn tab_words(title: &str, mood: Mood, ssh: bool, log: bool) -> String {
+    let name = if title.chars().any(|c| c.is_alphanumeric()) {
+        title.to_string()
+    } else {
+        match title.trim() {
+            "~" => "home folder".to_string(),
+            "/" => "top folder".to_string(),
+            _ => "tab".to_string(),
+        }
+    };
+    let mut parts: Vec<String> = vec![name];
+    match mood {
+        Mood::Idle => {}
+        Mood::Running { frac: None } => parts.push("running".to_string()),
+        Mood::Running { frac: Some(f) } => {
+            parts.push("running".to_string());
+            let pct = (f.clamp(0.0, 1.0) * 100.0).round() as i32;
+            parts.push(format!("{} percent", pct));
+        }
+        Mood::Good => parts.push("done".to_string()),
+        Mood::Bad => parts.push("failed".to_string()),
+        Mood::Bell => parts.push("bell".to_string()),
+    }
+    if ssh {
+        parts.push("ssh".to_string());
+    }
+    if log {
+        parts.push("session log".to_string());
+    }
+    parts.join(", ")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TabKey {
+    Select,
+    Close,
+    Rename,
+    FocusLeft,
+    FocusRight,
+    MoveLeft,
+    MoveRight,
+    First,
+    Last,
+}
+
+fn tab_key(name: &str, shift: bool) -> Option<TabKey> {
+    match name {
+        "Return" | "KP_Enter" | "space" => Some(TabKey::Select),
+        "Delete" => Some(TabKey::Close),
+        "F2" => Some(TabKey::Rename),
+        "Left" => Some(if shift { TabKey::MoveLeft } else { TabKey::FocusLeft }),
+        "Right" => Some(if shift { TabKey::MoveRight } else { TabKey::FocusRight }),
+        "Home" => Some(TabKey::First),
+        "End" => Some(TabKey::Last),
+        _ => None,
+    }
+}
+
+fn key_name(keyval: gdk::Key) -> &'static str {
+    match keyval {
+        gdk::Key::Return => "Return",
+        gdk::Key::KP_Enter => "KP_Enter",
+        gdk::Key::space => "space",
+        gdk::Key::Delete => "Delete",
+        gdk::Key::F2 => "F2",
+        gdk::Key::Left => "Left",
+        gdk::Key::Right => "Right",
+        gdk::Key::Home => "Home",
+        gdk::Key::End => "End",
+        _ => "",
+    }
+}
+
 struct TabEntry {
     id: usize,
     root: gtk4::Overlay,
@@ -193,6 +283,8 @@ struct TabEntry {
     label: gtk4::Label,
     stack: gtk4::Stack,
     entry: gtk4::Entry,
+    log_sign: gtk4::Label,
+    log_on: Cell<bool>,
     close: gtk4::Button,
     line_left: gtk4::DrawingArea,
     line_right: gtk4::DrawingArea,
@@ -209,6 +301,9 @@ struct TabEntry {
     clear_timer: RefCell<Option<glib::SourceId>>,
     fade_timer: RefCell<Option<glib::SourceId>>,
     destroyed: Cell<bool>,
+    words: RefCell<String>,
+    chosen: Cell<bool>,
+    place: Cell<(usize, usize)>,
 }
 
 impl TabEntry {
@@ -257,6 +352,10 @@ pub struct TabStrip {
     new_cb: RefCell<Option<Rc<dyn Fn()>>>,
     moved_cb: RefCell<Option<Rc<dyn Fn(&[usize])>>>,
     renamed_cb: RefCell<Option<Rc<dyn Fn(usize, Option<&str>)>>>,
+    torn_cb: RefCell<Option<Rc<dyn Fn(usize)>>>,
+    foreign_cb: RefCell<Option<Rc<dyn Fn(&str) -> bool>>>,
+    left_at: Cell<Option<std::time::Instant>>,
+    motion_added: Cell<bool>,
     destroyed: Cell<bool>,
     me: RefCell<Weak<TabStrip>>,
 }
@@ -269,11 +368,13 @@ impl TabStrip {
 
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 2);
         content.set_valign(gtk4::Align::Center);
+        a11y::part(&content, gtk4::AccessibleRole::TabList, "Tabs");
 
         let scrolled = gtk4::ScrolledWindow::new();
         scrolled.set_policy(gtk4::PolicyType::External, gtk4::PolicyType::Never);
         scrolled.set_child(Some(&content));
         scrolled.set_focusable(false);
+        a11y::name(&scrolled, "Tabs");
         scrolled.set_valign(gtk4::Align::Center);
         scrolled.set_propagate_natural_width(true);
         scrolled.set_propagate_natural_height(true);
@@ -282,10 +383,13 @@ impl TabStrip {
 
         let new_button = gtk4::Button::new();
         new_button.add_css_class(NEW_CLASS);
-        new_button.set_can_focus(false);
+        new_button.add_css_class("vaanam-key-focus");
+        new_button.set_can_focus(true);
+        new_button.set_focus_on_click(false);
         new_button.set_tooltip_text(Some("New tab"));
         new_button.set_label("+");
         new_button.set_valign(gtk4::Align::Center);
+        a11y::name(&new_button, "New tab");
 
         root.append(&scrolled);
         root.append(&new_button);
@@ -307,6 +411,10 @@ impl TabStrip {
             new_cb: RefCell::new(None),
             moved_cb: RefCell::new(None),
             renamed_cb: RefCell::new(None),
+            torn_cb: RefCell::new(None),
+            foreign_cb: RefCell::new(None),
+            left_at: Cell::new(None),
+            motion_added: Cell::new(false),
             destroyed: Cell::new(false),
             me: RefCell::new(weak.clone()),
         });
@@ -352,6 +460,53 @@ impl TabStrip {
             });
 });
         }
+
+        {
+            let weak = Rc::downgrade(&rc);
+            rc.scrolled.hadjustment().connect_page_size_notify(move |_| {
+                crate::crash::guard("page_size", || {
+                    if let Some(ts) = weak.upgrade() {
+                        let tabs: Vec<Rc<TabEntry>> = ts.tabs.borrow().clone();
+                        if let Some(t) = tabs.iter().find(|t| t.active.get()).cloned() {
+                            let ts_c = Rc::downgrade(&ts);
+                            let t_c = Rc::downgrade(&t);
+                            crate::timers::idle_add_local_once(move || {
+                                crate::crash::guard("scroll_now", || {
+                                    if let (Some(ts), Some(t)) = (ts_c.upgrade(), t_c.upgrade()) {
+                                        ts.scroll_now(&t);
+                                    }
+                                });
+                            });
+                        }
+                    }
+                });
+            });
+        }
+
+        // Foreign tabs dropped beside the tabs of this strip.
+        {
+            let weak = Rc::downgrade(&rc);
+            let drop = gtk4::DropTarget::new(glib::Type::STRING, gdk::DragAction::MOVE);
+            drop.connect_drop(move |_, value, _x, _y| crate::crash::guard("drop", || {
+                let text = value.get::<String>().unwrap_or_default();
+                let (_, pid) = match crate::handoff::parse_drag(&text) {
+                    Some(v) => v,
+                    None => return false,
+                };
+                let own = pid == 0 || pid == std::process::id() as i32;
+                if own {
+                    return false;
+                }
+                if let Some(ts) = weak.upgrade() {
+                    let cb = ts.foreign_cb.borrow().clone();
+                    if let Some(cb) = cb {
+                        return cb(&text);
+                    }
+                }
+                false
+            }).unwrap_or(false));
+            rc.root.add_controller(drop);
+        }
         {
             let weak = Rc::downgrade(&rc);
             rc.root.connect_unmap(move |_| {
@@ -368,6 +523,10 @@ impl TabStrip {
 
     pub fn widget(&self) -> &gtk4::Box {
         &self.root
+    }
+
+    pub fn room(&self) -> gtk4::Adjustment {
+        self.scrolled.hadjustment()
     }
 
     pub fn connect_select<F: Fn(usize) + 'static>(&self, f: F) {
@@ -390,6 +549,14 @@ impl TabStrip {
         *self.renamed_cb.borrow_mut() = Some(Rc::new(f));
     }
 
+    pub fn connect_torn<F: Fn(usize) + 'static>(&self, f: F) {
+        *self.torn_cb.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn connect_foreign<F: Fn(&str) -> bool + 'static>(&self, f: F) {
+        *self.foreign_cb.borrow_mut() = Some(Rc::new(f));
+    }
+
     fn find(&self, id: usize) -> Option<Rc<TabEntry>> {
         self.tabs.borrow().iter().find(|t| t.id == id).cloned()
     }
@@ -400,8 +567,12 @@ impl TabStrip {
         }
         let root = gtk4::Overlay::new();
         root.add_css_class(TAB_CLASS);
+        root.add_css_class("vaanam-key-focus");
         root.set_valign(gtk4::Align::Center);
         root.set_tooltip_text(None);
+        root.set_focusable(true);
+        root.set_focus_on_click(false);
+        a11y::role(&root, gtk4::AccessibleRole::Tab);
 
         let content = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         content.set_valign(gtk4::Align::Center);
@@ -411,6 +582,7 @@ impl TabStrip {
         ssh_bar.set_valign(gtk4::Align::Center);
         ssh_bar.set_can_focus(false);
         ssh_bar.set_visible(false);
+        a11y::silent(&ssh_bar);
         ssh_bar.set_draw_func(|_, cr, w, h| {
  crate::crash::guard("draw_func", || {
             cr.set_source_rgba(1.0, 1.0, 1.0, 0.0);
@@ -423,6 +595,7 @@ impl TabStrip {
         sign.set_valign(gtk4::Align::Center);
         sign.set_can_focus(false);
         sign.set_visible(true);
+        a11y::silent(&sign);
 
         let sign_revealer = gtk4::Revealer::new();
         sign_revealer.set_transition_type(gtk4::RevealerTransitionType::SlideRight);
@@ -444,6 +617,7 @@ impl TabStrip {
         entry.set_visible(false);
         entry.set_valign(gtk4::Align::Center);
         entry.set_width_chars(10);
+        a11y::name(&entry, "Name of the tab");
 
         let stack = gtk4::Stack::new();
         stack.set_hhomogeneous(false);
@@ -452,6 +626,13 @@ impl TabStrip {
         stack.add_child(&entry);
         stack.set_visible_child(&label);
 
+        let log_sign = gtk4::Label::new(Some("LOG"));
+        log_sign.add_css_class(LOG_CLASS);
+        log_sign.set_can_focus(false);
+        log_sign.set_valign(gtk4::Align::Center);
+        log_sign.set_tooltip_text(Some("The text of this tab goes into a log file"));
+        log_sign.set_visible(false);
+
         let close = gtk4::Button::new();
         close.add_css_class(CLOSE_CLASS);
         close.set_can_focus(false);
@@ -459,10 +640,13 @@ impl TabStrip {
         close.set_label("\u{2715}");
         close.set_opacity(0.0);
         close.set_tooltip_text(Some("Close tab"));
+        a11y::name(&close, &format!("Close tab {}", title));
+        a11y::way(&close, "Delete on the tab");
 
         content.append(&ssh_bar);
         content.append(&sign_revealer);
         content.append(&stack);
+        content.append(&log_sign);
         content.append(&close);
 
         let line_left = gtk4::DrawingArea::new();
@@ -471,6 +655,7 @@ impl TabStrip {
         line_left.set_valign(gtk4::Align::Fill);
         line_left.set_can_focus(false);
         line_left.set_visible(false);
+        a11y::silent(&line_left);
 
         let line_right = gtk4::DrawingArea::new();
         line_right.set_size_request(2, -1);
@@ -478,6 +663,7 @@ impl TabStrip {
         line_right.set_valign(gtk4::Align::Fill);
         line_right.set_can_focus(false);
         line_right.set_visible(false);
+        a11y::silent(&line_right);
 
         // The content is the main child: an overlay child would give the tab no width.
         root.set_child(Some(&content));
@@ -493,6 +679,8 @@ impl TabStrip {
             label: label.clone(),
             stack,
             entry: entry.clone(),
+            log_sign: log_sign.clone(),
+            log_on: Cell::new(false),
             close: close.clone(),
             line_left: line_left.clone(),
             line_right: line_right.clone(),
@@ -509,6 +697,9 @@ impl TabStrip {
             clear_timer: RefCell::new(None),
             fade_timer: RefCell::new(None),
             destroyed: Cell::new(false),
+            words: RefCell::new(String::new()),
+            chosen: Cell::new(false),
+            place: Cell::new((0, 0)),
         });
 
         // Sign drawing.
@@ -595,12 +786,110 @@ impl TabStrip {
             root.add_controller(motion);
         }
 
+        // Drag source.
+        let drag = gtk4::DragSource::new();
+        drag.set_actions(gdk::DragAction::MOVE);
+        {
+            let weak_ts = self.me.borrow().clone();
+            let weak_tab = Rc::downgrade(&tab);
+            drag.connect_prepare(move |_, _x, _y| {
+                if let Some(t) = weak_tab.upgrade() {
+                    if let Some(ts) = weak_ts.upgrade() {
+                        ts.dragging.set(Some(t.id));
+                        let text = crate::handoff::drag_text(t.id);
+                        let value = glib::Value::from(&text);
+                        return Some(gdk::ContentProvider::for_value(&value));
+                    }
+                }
+                None
+            });
+            let weak_ts = self.me.borrow().clone();
+            let weak_icon = Rc::downgrade(&tab);
+            drag.connect_drag_begin(move |src, _| {
+ crate::crash::guard("drag_begin", || {
+                if let Some(t) = weak_icon.upgrade() {
+                    let picture = gtk4::WidgetPaintable::new(Some(&t.root)).current_image();
+                    src.set_icon(Some(&picture), t.root.width() / 2, t.root.height() / 2);
+                    if let Some(ts) = weak_ts.upgrade() {
+                        ts.left_at.set(None);
+                        if !ts.motion_added.get() {
+                            ts.motion_added.set(true);
+                            if let Some(root) = t.root.root() {
+                                let motion = gtk4::DropControllerMotion::new();
+                                let ts_w = ts.me.borrow().clone();
+                                motion.connect_enter(move |_, _x, _y| {
+                                    crate::crash::guard("enter", || {
+                                        if let Some(ts) = ts_w.upgrade() {
+                                            ts.left_at.set(None);
+                                        }
+                                    });
+                                });
+                                let ts_w = ts.me.borrow().clone();
+                                motion.connect_leave(move |_| {
+                                    crate::crash::guard("leave", || {
+                                        if let Some(ts) = ts_w.upgrade() {
+                                            ts.left_at.set(Some(std::time::Instant::now()));
+                                        }
+                                    });
+                                });
+                                root.add_controller(motion);
+                            }
+                        }
+                    }
+                }
+            });
+});
+            let weak_ts_end = self.me.borrow().clone();
+            drag.connect_drag_end(move |_, _drag, _delete| {
+ crate::crash::guard("drag_end", || {
+                if let Some(ts) = weak_ts_end.upgrade() {
+                    ts.dragging.set(None);
+                    ts.hide_drop_lines();
+                }
+            });
+});
+            let weak_ts = self.me.borrow().clone();
+            let weak_tab = Rc::downgrade(&tab);
+            drag.connect_drag_cancel(move |_, _drag, reason| crate::crash::guard("drag_cancel", || {
+                if reason == gdk::DragCancelReason::UserCancelled {
+                    return false;
+                }
+                let Some(t) = weak_tab.upgrade() else { return false };
+                let Some(ts) = weak_ts.upgrade() else { return false };
+                // On Wayland the button goes up before the leave event: only a pointer that
+                // really left the window more than 150 ms ago tears the tab off.
+                let left_ms_ago = ts
+                    .left_at
+                    .get()
+                    .map(|at| at.elapsed().as_millis());
+                if !dropped_outside(left_ms_ago) {
+                    return false;
+                }
+                let id = t.id;
+                let ts_c = weak_ts.clone();
+                crate::timers::idle_add_local_once(move || {
+                    if let Some(ts) = ts_c.upgrade() {
+                        let cb = ts.torn_cb.borrow().clone();
+                        if let Some(cb) = cb {
+                            cb(id);
+                        }
+                    }
+                });
+                true
+            }).unwrap_or(false));
+        }
+
         // Click select.
         {
             let weak_ts = self.me.borrow().clone();
             let weak_tab = Rc::downgrade(&tab);
             let click = gtk4::GestureClick::new();
             click.set_button(1);
+            click.connect_pressed(|g, _, _, _| {
+                crate::crash::guard("pressed", || {
+                    g.set_state(gtk4::EventSequenceState::Claimed);
+                });
+            });
             click.connect_released(move |_, _n, _x, _y| {
  crate::crash::guard("released", || {
                 if let Some(t) = weak_tab.upgrade() {
@@ -616,6 +905,7 @@ impl TabStrip {
                 }
             });
 });
+            click.group_with(&drag);
             root.add_controller(click);
         }
 
@@ -638,6 +928,7 @@ impl TabStrip {
                 }
             });
 });
+            click.group_with(&drag);
             root.add_controller(click);
         }
 
@@ -677,6 +968,52 @@ impl TabStrip {
             });
 });
             root.add_controller(click);
+        }
+
+        // Keys on a focused tab.
+        {
+            let weak_ts = self.me.borrow().clone();
+            let weak_tab = Rc::downgrade(&tab);
+            let key = gtk4::EventControllerKey::new();
+            key.set_propagation_phase(gtk4::PropagationPhase::Bubble);
+            key.connect_key_pressed(move |_, keyval, _keycode, state| crate::crash::guard("key_pressed", || {
+                let Some(t) = weak_tab.upgrade() else { return glib::Propagation::Proceed };
+                if !t.root.is_focus() {
+                    return glib::Propagation::Proceed;
+                }
+                let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+                let Some(k) = tab_key(key_name(keyval), shift) else {
+                    return glib::Propagation::Proceed;
+                };
+                let Some(ts) = weak_ts.upgrade() else { return glib::Propagation::Proceed };
+                match k {
+                    TabKey::Select => {
+                        let cb = ts.select_cb.borrow().clone();
+                        if let Some(cb) = cb {
+                            cb(t.id);
+                        }
+                    }
+                    TabKey::Close => {
+                        let cb = ts.close_cb.borrow().clone();
+                        if let Some(cb) = cb {
+                            cb(t.id);
+                        }
+                    }
+                    TabKey::Rename => ts.rename(t.id),
+                    TabKey::FocusLeft => ts.focus_neighbour(t.id, -1),
+                    TabKey::FocusRight => ts.focus_neighbour(t.id, 1),
+                    TabKey::MoveLeft => {
+                        ts.shift(t.id, -1);
+                    }
+                    TabKey::MoveRight => {
+                        ts.shift(t.id, 1);
+                    }
+                    TabKey::First => ts.focus_edge(true),
+                    TabKey::Last => ts.focus_edge(false),
+                }
+                glib::Propagation::Stop
+            }).unwrap_or(glib::Propagation::Proceed));
+            root.add_controller(key);
         }
 
         // Rename entry.
@@ -729,43 +1066,7 @@ impl TabStrip {
             entry.add_controller(key);
         }
 
-        // Drag source.
-        {
-            let weak_ts = self.me.borrow().clone();
-            let weak_tab = Rc::downgrade(&tab);
-            let drag = gtk4::DragSource::new();
-            drag.set_actions(gdk::DragAction::MOVE);
-            drag.connect_prepare(move |_, _x, _y| {
-                if let Some(t) = weak_tab.upgrade() {
-                    if let Some(ts) = weak_ts.upgrade() {
-                        ts.dragging.set(Some(t.id));
-                        let text = format!("{}{}", DRAG_PREFIX, t.id);
-                        let value = glib::Value::from(&text);
-                        return Some(gdk::ContentProvider::for_value(&value));
-                    }
-                }
-                None
-            });
-            let weak_ts = self.me.borrow().clone();
-            let weak_icon = Rc::downgrade(&tab);
-            drag.connect_drag_begin(move |src, _| {
- crate::crash::guard("drag_begin", || {
-                if let Some(t) = weak_icon.upgrade() {
-                    let picture = gtk4::WidgetPaintable::new(Some(&t.root)).current_image();
-                    src.set_icon(Some(&picture), t.root.width() / 2, t.root.height() / 2);
-                }
-            });
-});
-            drag.connect_drag_end(move |_, _drag, _delete| {
- crate::crash::guard("drag_end", || {
-                if let Some(ts) = weak_ts.upgrade() {
-                    ts.dragging.set(None);
-                    ts.hide_drop_lines();
-                }
-            });
-});
-            root.add_controller(drag);
-        }
+        root.add_controller(drag);
 
         // Drop target.
         {
@@ -782,6 +1083,8 @@ impl TabStrip {
                                 ts.show_drop_line(&t, before);
                                 return gdk::DragAction::MOVE;
                             }
+                        } else {
+                            return gdk::DragAction::MOVE;
                         }
                     }
                 }
@@ -802,10 +1105,20 @@ impl TabStrip {
             let weak_tab = Rc::downgrade(&tab);
             drop.connect_drop(move |_, value, x, _y| crate::crash::guard("drop", || {
                 let text = value.get::<String>().unwrap_or_default();
-                let dragged = match parse_drag_id(&text) {
-                    Some(id) => id,
+                let (dragged, pid) = match crate::handoff::parse_drag(&text) {
+                    Some(v) => v,
                     None => return false,
                 };
+                let own = pid == 0 || pid == std::process::id() as i32;
+                if !own {
+                    if let Some(ts) = weak_ts.upgrade() {
+                        let cb = ts.foreign_cb.borrow().clone();
+                        if let Some(cb) = cb {
+                            return cb(&text);
+                        }
+                    }
+                    return false;
+                }
                 if let Some(t) = weak_tab.upgrade() {
                     if let Some(ts) = weak_ts.upgrade() {
                         if dragged == t.id {
@@ -827,6 +1140,7 @@ impl TabStrip {
         self.content.append(&root);
         self.tabs.borrow_mut().push(tab);
         self.refresh_titles();
+        self.tell();
         self.update_anim_timer();
     }
 
@@ -835,11 +1149,23 @@ impl TabStrip {
             Some(t) => t,
             None => return,
         };
+        let had_focus = tab.root.is_focus();
+        let idx = self.tabs.borrow().iter().position(|t| t.id == id);
         tab.cancel_timers();
         tab.destroyed.set(true);
         self.content.remove(&tab.root);
         self.tabs.borrow_mut().retain(|t| t.id != id);
         self.refresh_titles();
+        self.tell();
+        if had_focus {
+            let tabs: Vec<Rc<TabEntry>> = self.tabs.borrow().clone();
+            let next = idx
+                .and_then(|i| tabs.get(i).cloned())
+                .or_else(|| tabs.last().cloned());
+            if let Some(t) = next {
+                t.root.grab_focus();
+            }
+        }
         self.update_anim_timer();
     }
 
@@ -852,6 +1178,7 @@ impl TabStrip {
                 update_tab_visuals(t);
             }
         }
+        self.tell();
         if let Some(t) = self.find(id) {
             if t.mood.get().is_good() || t.mood.get().is_bad() || t.mood.get().is_bell() {
                 if let Some(old) = t.clear_timer.borrow_mut().take() {
@@ -918,6 +1245,7 @@ impl TabStrip {
         ts.set_mood(1, Mood::Bell);
         ts.set_mood(1, Mood::Idle);
         ts.set_ssh(1, Some("#7aa2f7"));
+        ts.set_log(1, true);
         ts.set_accent("#7aa2f7", "#e6e6e6");
         let _ = ts.order();
         ts.rename(1);
@@ -958,7 +1286,16 @@ impl TabStrip {
             *t.good_timer.borrow_mut() = Some(sid);
         }
         t.sign.queue_draw();
+        self.tell();
         self.update_anim_timer();
+    }
+
+    pub fn set_log(&self, id: usize, on: bool) {
+        if let Some(t) = self.find(id) {
+            t.log_on.set(on);
+            t.log_sign.set_visible(on);
+            self.tell();
+        }
     }
 
     pub fn set_ssh(&self, id: usize, color: Option<&str>) {
@@ -967,6 +1304,7 @@ impl TabStrip {
             *t.ssh_color.borrow_mut() = rgb;
             t.ssh_bar.set_visible(rgb.is_some());
             t.ssh_bar.queue_draw();
+            self.tell();
         }
     }
 
@@ -1025,7 +1363,9 @@ impl TabStrip {
         t.stack.set_visible_child(&t.label);
         t.entry.set_visible(false);
         self.refresh_titles();
-        if let Some(cb) = self.renamed_cb.borrow().as_ref() {
+        self.tell();
+        let cb = self.renamed_cb.borrow().clone();
+        if let Some(cb) = cb {
             cb(t.id, name.as_deref());
         }
     }
@@ -1047,15 +1387,89 @@ impl TabStrip {
             let full = t.effective_title();
             let shown = ellipsize_middle(&full, max);
             t.label.set_text(&shown);
-            t.label.set_max_width_chars(max as i32);
+            t.label.set_max_width_chars(max as i32 + 1);
             // The title is already short: without a minimum the strip gives it three dots.
-            t.label.set_width_chars((shown.chars().count() as i32).clamp(2, max as i32));
+            t.label.set_width_chars(
+                (shown.chars().count() as i32 + 1).clamp(3, max as i32 + 1),
+            );
             if shown != full {
                 t.root.set_tooltip_text(Some(&full));
             } else {
                 t.root.set_tooltip_text(None);
             }
         }
+        self.tell();
+    }
+
+    /// Tell screen readers the words, the chosen state and the place of every tab.
+    /// Only what changed is set again.
+    fn tell(&self) {
+        let tabs: Vec<Rc<TabEntry>> = self.tabs.borrow().clone();
+        let n = tabs.len();
+        for (idx, t) in tabs.iter().enumerate() {
+            let title = t.effective_title();
+            let words = tab_words(
+                &title,
+                t.mood.get(),
+                t.ssh_color.borrow().is_some(),
+                t.log_on.get(),
+            );
+            if *t.words.borrow() != words {
+                a11y::name(&t.root, &words);
+                a11y::name(&t.close, &format!("Close tab {}", title));
+                *t.words.borrow_mut() = words;
+            }
+            let active = t.active.get();
+            if t.chosen.get() != active {
+                a11y::chosen(&t.root, active);
+                t.chosen.set(active);
+            }
+            let place = (idx + 1, n);
+            if t.place.get() != place {
+                a11y::place(&t.root, place.0, place.1);
+                t.place.set(place);
+            }
+        }
+    }
+
+    fn focus_neighbour(&self, id: usize, dir: i32) {
+        let tabs: Vec<Rc<TabEntry>> = self.tabs.borrow().clone();
+        let Some(idx) = tabs.iter().position(|t| t.id == id) else { return };
+        let next = idx as i32 + dir;
+        if next < 0 {
+            return;
+        }
+        if let Some(t) = tabs.get(next as usize) {
+            t.root.grab_focus();
+        } else if dir > 0 {
+            self.new_button.grab_focus();
+        }
+    }
+
+    fn focus_edge(&self, first: bool) {
+        let tabs: Vec<Rc<TabEntry>> = self.tabs.borrow().clone();
+        if let Some(t) = if first { tabs.first() } else { tabs.last() } {
+            t.root.grab_focus();
+        }
+    }
+
+    pub fn focus_tab(&self, id: usize) {
+        if let Some(t) = self.find(id) {
+            t.root.grab_focus();
+        }
+    }
+
+    pub fn shift(&self, id: usize, by: i32) -> bool {
+        let order = self.order();
+        let Some(idx) = order.iter().position(|x| *x == id) else { return false };
+        let target = idx as i32 + by;
+        if target < 0 || target as usize >= order.len() {
+            return false;
+        }
+        let mut new_order = order;
+        new_order.swap(idx, target as usize);
+        self.set_order(new_order);
+        true
     }
 
     /// Scroll to a tab. A new tab has no place yet, so look again after the next layout.
@@ -1106,17 +1520,18 @@ impl TabStrip {
         }
     }
 
-    fn move_tab(&self, dragged: usize, target: usize, before: bool) {
-        let order = self.order();
-        let new_order = order_after_move(&order, dragged, target, before);
-        if new_order == order {
-            return;
-        }
+    fn set_order(&self, new_order: Vec<usize>) {
         let tabs: Vec<Rc<TabEntry>> = self.tabs.borrow().clone();
         let mut ordered: Vec<Rc<TabEntry>> = Vec::with_capacity(new_order.len());
         for id in &new_order {
             if let Some(t) = tabs.iter().find(|t| t.id == *id) {
                 ordered.push(t.clone());
+            }
+        }
+        let focused = ordered.iter().find(|t| t.root.is_focus()).cloned();
+        if focused.is_some() {
+            if let Some(root) = self.root.root() {
+                root.set_focus(None::<&gtk4::Widget>);
             }
         }
         for t in &ordered {
@@ -1126,10 +1541,33 @@ impl TabStrip {
             self.content.append(&t.root);
         }
         *self.tabs.borrow_mut() = ordered;
-        if let Some(cb) = self.moved_cb.borrow().as_ref() {
+        if let Some(t) = focused {
+            t.root.grab_focus();
+        }
+        let cb = self.moved_cb.borrow().clone();
+        if let Some(cb) = cb {
             cb(&new_order);
         }
         self.refresh_titles();
+        self.tell();
+    }
+
+    fn move_tab(&self, dragged: usize, target: usize, before: bool) {
+        let order = self.order();
+        let new_order = order_after_move(&order, dragged, target, before);
+        if new_order == order {
+            return;
+        }
+        self.set_order(new_order);
+    }
+
+    pub fn place(&self, id: usize, index: usize) {
+        let order = self.order();
+        let new_order = order_with(&order, id, index);
+        if new_order == order {
+            return;
+        }
+        self.set_order(new_order);
     }
 
     fn start_good_fade(&self, t: &Rc<TabEntry>) {
@@ -1172,7 +1610,8 @@ impl TabStrip {
         if self.destroyed.get() {
             return;
         }
-        let need = self.tabs.borrow().iter().any(|t| t.mood.get().is_running_unknown());
+        let need = !crate::calm::still()
+            && self.tabs.borrow().iter().any(|t| t.mood.get().is_running_unknown());
         if need && self.root.is_mapped() {
             if self.anim_timer.borrow().is_none() {
                 let weak = self.me.borrow().clone();
@@ -1221,7 +1660,8 @@ impl TabStrip {
         for t in &tabs {
             let title = t.effective_title();
             let mood = mood_text(t.mood.get());
-            parts.push(format!("{}:\"{}\" {}", t.id, title, mood));
+            let log = if t.log_on.get() { " log" } else { "" };
+            parts.push(format!("{}:\"{}\" {}{}", t.id, title, mood, log));
         }
         let active_s = active.map(|a| a.to_string()).unwrap_or_else(|| "none".to_string());
         format!("TABS n={} active={} | {}", tabs.len(), active_s, parts.join(" | "))
@@ -1289,10 +1729,15 @@ fn draw_sign(t: &Rc<TabEntry>, ts: &Rc<TabStrip>, cr: &cairo::Context, w: i32, h
             stroke(cr);
         }
         Mood::Running { frac: None } => {
-            let a = t.angle.get() as f64;
             cr.set_source_rgba(ar, ag, ab, 0.95);
             cr.set_line_width(1.5);
-            cr.arc(cx, cy, r, a, a + std::f64::consts::FRAC_PI_2);
+            if crate::calm::still() {
+                // No motion: a fixed three-quarter ring instead of a turning arc.
+                cr.arc(cx, cy, r, -std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * 1.5);
+            } else {
+                let a = t.angle.get() as f64;
+                cr.arc(cx, cy, r, a, a + std::f64::consts::FRAC_PI_2);
+            }
             stroke(cr);
         }
         Mood::Good => {
@@ -1305,14 +1750,21 @@ fn draw_sign(t: &Rc<TabEntry>, ts: &Rc<TabStrip>, cr: &cairo::Context, w: i32, h
         Mood::Bad => {
             if let Some((r, g, b)) = hex_rgb(BAD_COLOR) {
                 cr.set_source_rgba(r, g, b, 0.95);
-                cr.arc(cx, cy, 2.5, 0.0, std::f64::consts::PI * 2.0);
-                fill(cr);
+                cr.set_line_width(1.6);
+                cr.set_line_cap(cairo::LineCap::Round);
+                cr.move_to(cx - 3.0, cy - 3.0);
+                cr.line_to(cx + 3.0, cy + 3.0);
+                stroke(cr);
+                cr.move_to(cx + 3.0, cy - 3.0);
+                cr.line_to(cx - 3.0, cy + 3.0);
+                stroke(cr);
             }
         }
         Mood::Bell => {
             cr.set_source_rgba(ar, ag, ab, 0.95);
-            cr.arc(cx, cy, 2.5, 0.0, std::f64::consts::PI * 2.0);
-            fill(cr);
+            cr.set_line_width(1.3);
+            cr.arc(cx, cy, 2.6, 0.0, std::f64::consts::PI * 2.0);
+            stroke(cr);
         }
     }
 }
@@ -1394,6 +1846,15 @@ mod tests {
     }
 
     #[test]
+    fn order_with_moves_to_index() {
+        let o = vec![1, 2, 3, 4];
+        assert_eq!(order_with(&o, 4, 0), vec![4, 1, 2, 3]);
+        assert_eq!(order_with(&o, 1, 2), vec![2, 3, 1, 4]);
+        assert_eq!(order_with(&o, 2, 99), vec![1, 3, 4, 2]);
+        assert_eq!(order_with(&o, 9, 0), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
     fn drop_place_left() {
         assert!(drop_place(10.0, 100.0));
         assert!(drop_place(49.9, 100.0));
@@ -1406,14 +1867,24 @@ mod tests {
     }
 
     #[test]
+    fn dropped_outside_rule() {
+        assert!(!dropped_outside(None));
+        assert!(!dropped_outside(Some(20)));
+        assert!(!dropped_outside(Some(150)));
+        assert!(dropped_outside(Some(151)));
+    }
+
+    #[test]
     fn parse_drag_id_ok() {
-        assert_eq!(parse_drag_id("vaanam-tab:42"), Some(42));
+        assert_eq!(crate::handoff::parse_drag("vaanam-tab:42"), Some((42, 0)));
+        assert_eq!(crate::handoff::parse_drag("vaanam-tab:42:1234"), Some((42, 1234)));
     }
 
     #[test]
     fn parse_drag_id_bad() {
-        assert_eq!(parse_drag_id("other:42"), None);
-        assert_eq!(parse_drag_id("vaanam-tab:x"), None);
+        assert_eq!(crate::handoff::parse_drag("other:42"), None);
+        assert_eq!(crate::handoff::parse_drag("vaanam-tab:x"), None);
+        assert_eq!(crate::handoff::parse_drag("vaanam-tab:1:2:3"), None);
     }
 
     #[test]
@@ -1424,6 +1895,38 @@ mod tests {
         assert_eq!(mood_text(Mood::Good), "good");
         assert_eq!(mood_text(Mood::Bad), "bad");
         assert_eq!(mood_text(Mood::Bell), "bell");
+    }
+
+    #[test]
+    fn tab_words_all_moods() {
+        assert_eq!(tab_words("build", Mood::Idle, false, false), "build");
+        assert_eq!(tab_words("build", Mood::Running { frac: None }, false, false), "build, running");
+        assert_eq!(tab_words("build", Mood::Running { frac: Some(0.4) }, false, false), "build, running, 40 percent");
+        assert_eq!(tab_words("build", Mood::Bad, false, false), "build, failed");
+        assert_eq!(tab_words("build", Mood::Good, false, false), "build, done");
+        assert_eq!(tab_words("build", Mood::Bell, false, false), "build, bell");
+        assert_eq!(tab_words("work", Mood::Idle, true, false), "work, ssh");
+        assert_eq!(tab_words("~", Mood::Idle, false, false), "home folder");
+        assert_eq!(tab_words("/", Mood::Idle, false, false), "top folder");
+        assert_eq!(tab_words("...", Mood::Idle, false, false), "tab");
+        assert_eq!(tab_words("work", Mood::Idle, true, true), "work, ssh, session log");
+        assert_eq!(tab_words("build", Mood::Idle, false, true), "build, session log");
+    }
+
+    #[test]
+    fn tab_key_table() {
+        assert_eq!(tab_key("Return", false), Some(TabKey::Select));
+        assert_eq!(tab_key("KP_Enter", false), Some(TabKey::Select));
+        assert_eq!(tab_key("space", false), Some(TabKey::Select));
+        assert_eq!(tab_key("Delete", false), Some(TabKey::Close));
+        assert_eq!(tab_key("F2", false), Some(TabKey::Rename));
+        assert_eq!(tab_key("Left", false), Some(TabKey::FocusLeft));
+        assert_eq!(tab_key("Right", false), Some(TabKey::FocusRight));
+        assert_eq!(tab_key("Left", true), Some(TabKey::MoveLeft));
+        assert_eq!(tab_key("Right", true), Some(TabKey::MoveRight));
+        assert_eq!(tab_key("Home", false), Some(TabKey::First));
+        assert_eq!(tab_key("End", false), Some(TabKey::Last));
+        assert_eq!(tab_key("a", false), None);
     }
 
     #[test]
@@ -1459,7 +1962,7 @@ mod tests {
         let _ = ellipsize_middle("abcdef", 4);
         let _ = order_after_move(&[1, 2], 1, 2, true);
         let _ = drop_place(1.0, 10.0);
-        let _ = parse_drag_id("vaanam-tab:1");
+        let _ = crate::handoff::parse_drag("vaanam-tab:1");
         let _ = mood_text(Mood::Idle);
         let _ = Mood::Idle.is_idle();
         let _ = Mood::Running { frac: None }.is_running_unknown();

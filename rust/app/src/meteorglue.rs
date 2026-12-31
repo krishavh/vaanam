@@ -50,6 +50,9 @@ fn blocked(state: &Rc<RefCell<State>>) -> bool {
     if s.cfg.meteor_every <= 0.0 {
         return true;
     }
+    if crate::calm::still() {
+        return true;
+    }
     if let Some(t) = s.focus_last_input.get().into() {
         let _ = t;
     }

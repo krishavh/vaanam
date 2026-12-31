@@ -61,18 +61,68 @@ pub(crate) fn focus_terminal_if_free(state: &Rc<RefCell<State>>) {
             || s.askbar.is_open()
             || s.sshpick.is_open()
             || s.omni.is_open()
-            || s.stars.view.is_open();
+            || s.stars.view.is_open()
+            || s.kolam.view.is_open();
         (s.window.clone(), open)
     };
-    if open {
+    if open || crate::areas::card_open(state) {
         return;
     }
     if let Some(w) = gtk4::prelude::GtkWindowExt::focus(&win) {
-        if w.is::<gtk4::Entry>() || w.is::<gtk4::TextView>() {
+        if w.is::<gtk4::Entry>() || w.is::<gtk4::TextView>() || w.is::<gtk4::Text>() {
             return;
         }
     }
+    let area = crate::areas::area_of(state);
+    if (area == crate::areas::Area::Top || area == crate::areas::Area::Panel)
+        && crate::areas::there()
+    {
+        return;
+    }
     focus_focus_terminal(state);
+}
+
+pub(crate) fn close_left_behind(state: &Rc<RefCell<State>>) -> bool {
+    let mut closed = false;
+    let omni = state.borrow().omni.clone();
+    if omni.is_open() {
+        omni.close();
+        closed = true;
+    }
+    if crate::windowglue::naming() {
+        crate::windowglue::leave_name(state);
+        closed = true;
+    }
+    let entry = state.borrow().focus_jot_entry.clone();
+    if gtk4::prelude::WidgetExt::is_visible(&entry) {
+        entry.set_text("");
+        entry.set_visible(false);
+        closed = true;
+    }
+    closed
+}
+
+pub(crate) fn watch_focus(state: &Rc<RefCell<State>>) {
+    let win = state.borrow().window.clone();
+    let weak = Rc::downgrade(state);
+    gtk4::prelude::GtkWindowExt::connect_focus_widget_notify(&win, move |_| {
+        let weak = weak.clone();
+        let _ = crate::crash::guard("focus-widget", move || {
+            crate::timers::idle_add_local_once(move || {
+                let st = match weak.upgrade() {
+                    Some(s) => s,
+                    None => return,
+                };
+                let win = st.borrow().window.clone();
+                let focused = gtk4::prelude::GtkWindowExt::focus(&win);
+                if let Some(w) = focused {
+                    if w.is::<vte4::Terminal>() {
+                        let _ = close_left_behind(&st);
+                    }
+                }
+            });
+        });
+    });
 }
 
 pub(crate) fn focus_calm_on(state: &Rc<RefCell<State>>) {

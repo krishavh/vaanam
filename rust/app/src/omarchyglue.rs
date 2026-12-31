@@ -18,15 +18,21 @@ pub(crate) fn start(state: &Rc<RefCell<State>>) {
     if let Some(dir) = omarchy::current_dir(&home) {
         // `omarchy theme set` removes `theme` and renames the next one into its place: watch the folder around it.
         let st = state.clone();
-        watch(gio::File::for_path(dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE), move || {
-            if omarchy::load() && st.borrow().cfg.theme == omarchy::SKY {
-                retheme(&st, themes::get(omarchy::SKY), false);
-            }
-        });
+        let look = vec![dir.join("theme"), dir.join("theme").join("colors.toml")];
+        watch(
+            gio::File::for_path(&dir).monitor_directory(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE),
+            look,
+            move || {
+                if omarchy::load() && st.borrow().cfg.theme == omarchy::SKY {
+                    retheme(&st, themes::get(omarchy::SKY), false);
+                }
+            },
+        );
     }
     let st = state.clone();
-    let fonts = gio::File::for_path(home.join(".config/fontconfig/fonts.conf"));
-    watch(fonts.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE), move || {
+    let fonts_path = home.join(".config/fontconfig/fonts.conf");
+    let fonts = gio::File::for_path(&fonts_path);
+    watch(fonts.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE), vec![fonts_path], move || {
         let st = st.clone();
         glib::spawn_future_local(async move {
             if omarchy::read_font().await {
@@ -43,17 +49,23 @@ pub(crate) fn start(state: &Rc<RefCell<State>>) {
     });
 }
 
-fn watch(monitor: Result<gio::FileMonitor, glib::Error>, changed: impl Fn() + 'static) {
+fn watch(monitor: Result<gio::FileMonitor, glib::Error>, look_at: Vec<PathBuf>, changed: impl Fn() + 'static) {
+    let changed = Rc::new(changed);
     match monitor {
         Ok(m) => {
             m.set_rate_limit(100);
+            let c = changed.clone();
             m.connect_changed(move |_, _, _, _| {
-                crate::crash::guard("theme", &changed);
+                crate::crash::guard("theme", &*c);
             });
             WATCH.with_borrow_mut(|w| w.push(m));
         }
         Err(e) => eprintln!("vaanam-rs: cannot watch the Omarchy theme: {}", e),
     }
+    let c = changed.clone();
+    crate::filewatch::watch(look_at, move || {
+        crate::crash::guard("theme", &*c);
+    });
 }
 
 /// The window has the name that the shell or the program gives it, as the bar of Omarchy shows it.
@@ -61,7 +73,12 @@ pub(crate) fn name_window(state: &Rc<RefCell<State>>) {
     let Some(term) = active_term(state) else {
         return;
     };
-    let name = term.widget().window_title().filter(|t| !t.is_empty()).map_or_else(|| term.title(), String::from);
+    let name = term
+        .widget()
+        .window_title()
+        .map(|t| crate::progtitle::clean(t.as_str()))
+        .filter(|t| !t.is_empty())
+        .map_or_else(|| term.title(), String::from);
     let win = state.borrow().window.clone();
     if win.title().as_deref() != Some(name.as_str()) {
         win.set_title(Some(&name));
@@ -133,7 +150,7 @@ fn program_in(term: &Rc<Term>) -> bool {
 /// True for a key of Vaanam that has nothing to do here, so that tmux or an editor gets it: Alt+arrow with one
 /// pane, Alt+digit and Ctrl+PageUp/PageDown with one tab, Ctrl+Space while a program runs.
 pub(crate) fn for_the_program(state: &Rc<RefCell<State>>, key: gdk::Key, ctrl: bool, shift: bool, alt: bool, cmd: bool) -> bool {
-    if cmd || shift || crate::os::is_mac() {
+    if cmd || crate::os::is_mac() {
         return false;
     }
     let (tabs, panes) = {
@@ -142,8 +159,17 @@ pub(crate) fn for_the_program(state: &Rc<RefCell<State>>, key: gdk::Key, ctrl: b
     };
     match key {
         gdk::Key::Left | gdk::Key::Right | gdk::Key::Up | gdk::Key::Down => alt && !ctrl && panes < 2,
-        gdk::Key::Page_Up | gdk::Key::Page_Down => ctrl && !alt && tabs < 2,
-        gdk::Key::space => ctrl && !alt && active_term(state).is_some_and(|t| program_in(&t)),
-        k => alt && !ctrl && tabs < 2 && k.to_unicode().is_some_and(|c| c.is_ascii_digit()),
+        gdk::Key::Page_Up | gdk::Key::Page_Down => !shift && ctrl && !alt && tabs < 2,
+        gdk::Key::space => !shift && ctrl && !alt && active_term(state).is_some_and(|t| program_in(&t)),
+        k => {
+            if shift {
+                return false;
+            }
+            let ch = k.to_unicode();
+            if alt && !ctrl && tabs < 2 && ch.is_some_and(|c| c.is_ascii_digit()) {
+                return true;
+            }
+            ctrl && alt && panes < 2 && ch.is_some_and(|c| matches!(c, 'z' | 'x' | 'r' | 'e' | 'n'))
+        }
     }
 }

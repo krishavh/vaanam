@@ -255,6 +255,9 @@ pub fn wire_settings(state: &Rc<RefCell<State>>) {
         let weak = Rc::downgrade(state);
         sv.connect_closed(move || {
  crate::crash::guard("closed", || {
+            crate::userkeysglue::settings_closed();
+            crate::profview::clear();
+            crate::wsglue::forget();
             if let Some(st) = weak.upgrade() {
                 crate::focus_focus_terminal(&st);
             }
@@ -274,6 +277,16 @@ pub fn wire_settings(state: &Rc<RefCell<State>>) {
 }
 
 fn on_settings_change(state: &Rc<RefCell<State>>, key: &str, value: serde_json::Value) {
+    if crate::profglue::change(state, key, &value) {
+        return;
+    }
+    if crate::wsglue::change(state, key, &value) {
+        return;
+    }
+    if key.starts_with("@key:") {
+        crate::userkeysglue::settings_ask(state, key, value.as_str().unwrap_or(""));
+        return;
+    }
     if key == "@open-file" {
         let path = config_json_path();
         if !path.exists() {
@@ -325,6 +338,7 @@ pub fn toggle_settings(state: &Rc<RefCell<State>>) {
     };
     let accent = state.borrow().theme.accent.to_string();
     sv.set_accent(&accent);
+    sv.set_lists(crate::profglue::schemes());
     sv.open(root, skies, fonts, w, h);
 }
 
@@ -438,11 +452,25 @@ fn grab_activate(state: &Rc<RefCell<State>>, i: usize) {
     close_grab(state);
     match hit.kind {
         grab::Kind::Path => {
+            if let Some(term) = active_term(state) {
+                if crate::remoteglue::refuse_far(state, &term) {
+                    return;
+                }
+            }
             let home = std::env::var("HOME").unwrap_or_default();
             let cwd = active_term(state).and_then(|t| t.cwd()).unwrap_or_default();
             views::peek_path(state, &full_path(&hit.text, &cwd, &home));
         }
-        grab::Kind::Url => crate::open_target(state, &hit.text),
+        grab::Kind::Url => {
+            if hit.text.starts_with("file:") {
+                if let Some(term) = active_term(state) {
+                    if crate::remoteglue::refuse_far(state, &term) {
+                        return;
+                    }
+                }
+            }
+            crate::open_target(state, &hit.text);
+        }
         grab::Kind::Email => crate::open_target(state, &format!("mailto:{}", hit.text)),
         // A hash or a number has nothing to open.
         _ => copy_text(state, &hit.text),
@@ -999,6 +1027,7 @@ fn update_sticky(term: &Rc<Term>, sticky: &Rc<sticky::Sticky>) {
 }
 
 pub fn wire_sticky(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
+    crate::readlight::watch(state, term);
     let sticky = sticky::Sticky::new(term.widget());
     let (accent, fg, font, fpx) = {
         let s = state.borrow();
@@ -1016,10 +1045,32 @@ pub fn wire_sticky(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
     term.root().add_overlay(sticky.map());
     sticky.header().set_halign(gtk4::Align::Fill);
     sticky.header().set_valign(gtk4::Align::Start);
-    sticky.map().set_halign(gtk4::Align::Fill);
-    sticky.map().set_valign(gtk4::Align::Fill);
-    sticky.map().set_hexpand(true);
-    sticky.map().set_vexpand(true);
+    sticky.header().set_widget_name("vaanam-sticky-head");
+    // The map keeps its own narrow place at the edge; stretched, it takes every click of the pane.
+    sticky.map().set_widget_name("vaanam-map");
+    {
+        let weak = Rc::downgrade(term);
+        sticky.connect_now(move || {
+            let t = match weak.upgrade() {
+                Some(t) => t,
+                None => return sticky::Now::default(),
+            };
+            let second = t.full_screen();
+            let draws = t.draws_itself();
+            let (at_prompt, prompt_row) = {
+                let lg = t.log();
+                let at_prompt = lg.at_prompt();
+                let prompt_row = lg.recs().last().and_then(|r| r.end_row);
+                (at_prompt, prompt_row)
+            };
+            sticky::Now {
+                second,
+                draws,
+                at_prompt,
+                prompt_row,
+            }
+        });
+    }
     update_sticky(term, &sticky);
     {
         let weak = Rc::downgrade(term);
@@ -1052,7 +1103,20 @@ pub fn sticky_line(state: &Rc<RefCell<State>>) -> String {
     let lg = term.log();
     let n = lg.recs().len();
     let running = lg.running().is_some();
-    format!("STICKY n={} running={}", n, running)
+    let mut map_w = 0i32;
+    let mut header_on = false;
+    let mut child = term.root().first_child();
+    while let Some(c) = child {
+        if c.widget_name() == "vaanam-map" && c.is_visible() {
+            map_w = c.width();
+        }
+        if c.widget_name() == "vaanam-sticky-head" && c.is_visible() && c.opacity() > 0.5 {
+            header_on = true;
+        }
+        child = c.next_sibling();
+    }
+    let header = if header_on { "header=on" } else { "header=off" };
+    format!("STICKY n={} running={} {} map={}", n, running, header, map_w)
 }
 
 #[cfg(test)]

@@ -4,6 +4,7 @@
 # Works on a locked screen too (no pictures are taken). Prints one RESULT line; FAIL lines name the check.
 cd "$(dirname "$0")/.." || exit 2
 B="$PWD/rust/app/target/release/vaanam-rs"
+REPO="$PWD"
 [ -x "$B" ] || { echo "no binary: build rust/app first"; exit 2; }
 # About 10 minutes of windows that open and close: only when you say so, or on a private headless screen.
 case "${WAYLAND_DISPLAY:-}" in wayland-[0-9]*) [ -n "${RSCHECK_HERE:-}" ] || { echo "This opens about 100 windows on YOUR screen. Run it with RSCHECK_HERE=1, or see docs/TESTING.md for a private screen."; exit 2; };; esac
@@ -11,21 +12,44 @@ case "${WAYLAND_DISPLAY:-}" in wayland-[0-9]*) [ -n "${RSCHECK_HERE:-}" ] || { e
 command -v timeout >/dev/null 2>&1 || timeout(){ [ "$1" = -k ] && shift 2; if command -v gtimeout >/dev/null 2>&1; then gtimeout "$@"; else perl -e 'alarm shift; exec @ARGV or exit 127' "$@"; fi; }
 # A test window must never take the shells that a real window left behind.
 export VAANAM_ANCHOR_DIR; VAANAM_ANCHOR_DIR=$(mktemp -d)
+TMPDIR=$(mktemp -d "${TMPDIR:-/tmp}/vaanam-rscheck.XXXXXX"); export TMPDIR
+OWNPIPE=
+trap '[ -n "$OWNPIPE" ] && kill "$OWNPIPE" 2>/dev/null; cd /; rm -rf "$TMPDIR" "$VAANAM_ANCHOR_DIR"' EXIT
 T=$(mktemp -d); printf 'echo vaanam-ghost-ok\n' > "$T/.bash_history"; cd "$T" || exit 2
+# The private test screen has no PipeWire: the desktop portal then waits 75 s for it at some requests.
+# Start one of our own for the whole run, only on that screen and only when no PipeWire socket is there.
+case "${WAYLAND_DISPLAY##*/}" in
+  vaanam-test*)
+    if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ ! -e "$XDG_RUNTIME_DIR/pipewire-0" ] && command -v pipewire >/dev/null 2>&1; then
+      case "$XDG_RUNTIME_DIR" in
+        /run/user/*) ;;
+        *)
+          ( setsid sh -c 'echo $$ >"$1"; exec pipewire' _ "$T/.pipewire.pid" >/dev/null 2>&1 & )
+          i=0; while [ "$i" -lt 15 ]; do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.2; i=$((i+1)); done
+          if [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && [ -s "$T/.pipewire.pid" ]; then
+            OWNPIPE=$(cat "$T/.pipewire.pid")
+          fi
+          ;;
+      esac
+    fi
+    ;;
+esac
 R(){ HOME=$T VAANAM_CONFIG_DIR=$T XDG_DATA_HOME=$T/data SHELL=/bin/bash BASH_SILENCE_DEPRECATION_WARNING=1 timeout -k 5 90 "$@" 2>&1; local rc=$?; if [ $rc -ge 124 ]; then echo "rc=$rc: $*" | cut -c1-400 >> "$T/.crashes"; fi; return 0; }
 p=0; f=0
 chk(){ if echo "$2" | grep -q -- "$3"; then p=$((p+1)); else f=$((f+1)); echo "FAIL $1: wanted '$3'; last lines: $(echo "$2" | tail -2 | cut -c1-220)"; fi; }
 # nochk NAME OUTPUT PATTERN: passes when the pattern is NOT in the output.
 nochk(){ if echo "$2" | grep -q -- "$3"; then f=$((f+1)); echo "FAIL $1: not wanted '$3': $(echo "$2" | grep -m1 -- "$3" | cut -c1-220)"; else p=$((p+1)); fi; }
+# seen FILE PATTERN [SECONDS]: wait until grep finds PATTERN in FILE (default 15 s).
+seen(){ local file=$1 pat=$2 secs=${3:-15} i=0; while [ "$i" -lt $((secs*5)) ]; do grep -q -- "$pat" "$file" 2>/dev/null && return 0; sleep 0.2; i=$((i+1)); done; return 1; }
 o=$(R "$B" --self-test); chk selftest "$o" "SELFTEST \([0-9][0-9]*\)/\1$"; chk keys-table "$o" "KEYS table OK"; chk nl-table "$o" "NL OK"
-o=$(R "$B" --theme aurora --script "wait:1500;ghost;keys:echo vaa;wait:400;ghost;press:Tab;wait:400;ghost;quit")
+o=$(R "$B" --theme aurora --script "ready;ghost;keys:echo vaa;wait:400;ghost;press:Tab;wait:400;ghost;quit")
 chk ghost "$o" "typed=echo vaa suffix=nam-ghost-ok why=ok cap=ok"; chk ghost-tab "$o" "typed=echo vaanam-ghost-ok"
 o=$(R "$B" --theme aurora --exec "sleep 1.5; exec bash" --script "wait:300;keys:ec;wait:2500;ghost;keys:ho vaa;wait:500;ghost;quit")
 chk early-keys "$o" "typed=echo vaa suffix=nam-ghost-ok why=ok cap=ok-typed-ahead"
 o=$(R "$B" --theme aurora --exec "sleep 1.2; exec bash --norc" --script "wait:2500;ghost;keys:echo vaa;wait:500;ghost;quit")
 chk slow-rc "$o" "visible=true typed=echo vaa"
-o=$(R "$B" --theme aurora --script "wait:1500;keys:echo vaa;wait:400;press:CtrlU;wait:300;ghost;quit"); chk ctrl-u "$o" "typed=- "
-o=$(R "$B" --theme aurora --script "wait:1500;keys:who is using port 8080;wait:700;nl?;press:CtrlEnter;wait:500;ghost;quit")
+o=$(R "$B" --theme aurora --script "ready;keys:echo vaa;wait:400;press:CtrlU;wait:300;ghost;quit"); chk ctrl-u "$o" "typed=- "
+o=$(R "$B" --theme aurora --script "ready;keys:who is using port 8080;wait:700;nl?;press:CtrlEnter;wait:500;ghost;quit")
 chk nl-hint "$o" "NL shown=true kind=command cmd=sudo ss -ltnp"; chk nl-take "$o" "typed=sudo ss -ltnp"
 o=$(R "$B" --theme aurora --script "wait:1500;keys:shortcuts;wait:500;press:Enter;wait:500;keys?;quit"); chk shortcuts-enter "$o" "KEYS open=true"
 o=$(R "$B" --theme aurora --script "wait:1200;shortcuts;wait:300;filter:split;wait:200;keys?;press:Down;keys?;press:Enter;wait:500;keys?;panes?;quit")
@@ -42,7 +66,7 @@ o=$(R "$B" --theme aurora --exec "sleep 30" --script "wait:1200;act:close-pane;w
 chk guard "$o" "TOAST shown=true text=\"SLEEP IS RUNNING"; chk guard-kept "$o" "STATE tabs=1"
 o=$(R "$B" --theme aurora --script "wait:1200;newtab;wait:500;act:close-pane;wait:300;toast?;state;quit"); chk no-guard "$o" "TOAST shown=false"; chk no-guard-closed "$o" "STATE tabs=1"
 o=$(R "$B" --theme aurora --script "wait:1200;keys:echo needle-one;press:Enter;wait:300;keys:echo hay;press:Enter;wait:300;find:needle;wait:200;find?;press:Enter;find?;find:zzzz;wait:200;find?;press:Esc;wait:200;find?;quit")
-chk find-open "$o" 'FIND open=true text="needle" status=""'; chk find-none "$o" 'text="zzzz" status="no match"'; chk find-closed "$o" "FIND open=false"
+chk find-open "$o" 'FIND open=true text="needle" status="2 of 2"'; chk find-none "$o" 'text="zzzz" status="no match"'; chk find-closed "$o" "FIND open=false"
 o=$(R env -u VAANAM_AI_URL -u OPENAI_BASE_URL "$B" --theme aurora --script "wait:1200;ask:list files;wait:800;ask?;press:Esc;wait:200;ask?;quit")
 chk ai-off "$o" 'mode=ask.*error="AI is off'; chk ai-closed "$o" "ASK open=false"
 # The real AI answer needs an endpoint: VAANAM_AI_URL=http://host:port/v1 bash tools/rscheck.sh
@@ -119,6 +143,32 @@ chk voice-state "$o" "VOICE enabled=true"; chk voice-split "$o" "PANES n=2"; chk
 o=$(R "$B" --theme aurora --script "wait:1500;say:who is using port 8080;wait:900;ghost;risk?;quit")
 chk voice-nl-typed "$o" "typed=sudo ss -ltnp"; chk voice-no-enter "$o" "RISK held=0"
 o=$(R "$B" --theme aurora --script "wait:1200;say:;wait:300;toast?;say:please sing a song about turnips;wait:600;toast?;quit"); chk voice-nothing "$o" "I HEARD NOTHING"
+# voice with a stand-in AI server: a spoken answer, a spoken yes, and the limits
+python3 "$REPO/tools/fakeai.py" 18097 >/dev/null 2>&1 &
+FAKEAI=$!
+for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  python3 -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:18097/v1/models',timeout=1)" 2>/dev/null && break
+  sleep 0.2
+done
+printf '{"voice": {"speak": false}}\n' > "$T/config.json"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;say:please say hello;wait:1500;voice?;say:run it;wait:900;lines?;quit")
+chk voice-answer "$o" "pending=echo vaanam-voice-ran careful=false"; chk voice-run "$o" "^| vaanam-voice-ran"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;say:remove the build folder;wait:1500;voice?;say:yes, do it;wait:500;toast?;voice?;say:cancel that;wait:300;voice?;quit")
+chk voice-careful "$o" "careful=true"; chk voice-needs-key "$o" "NEEDS THE ENTER KEY"; chk voice-needs-key-intent "$o" "intent=NeedsKey"; chk voice-cancel "$o" "pending=- "
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;say:what is a kolam;wait:1500;ask?;quit")
+chk voice-note "$o" "ASK open=true"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;say:please fail;wait:2500;ask?;quit")
+chk voice-error "$o" "fake failure"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;keys:less /etc/services;press:Enter;wait:900;say:please say hello;wait:1500;toast?;quit")
+chk voice-program "$o" "A PROGRAM IS RUNNING"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;keys:sleep 3;press:Enter;wait:600;say:tell me when this is done;wait:3600;toast?;quit")
+chk voice-tell "$o" "It worked"
+o=$(VAANAM_AI_URL=http://127.0.0.1:18097/v1 R "$B" --theme aurora --script "wait:1200;keys:ls /nope;press:Enter;wait:900;say:did it work;wait:300;toast?;quit")
+chk voice-didit "$o" "failed with code 2"
+o=$(R "$B" --theme aurora --script "wait:1200;say:Blit right.;wait:500;panes?;quit")
+chk voice-misheard "$o" "PANES n=2"
+rm -f "$T/config.json"
+kill "$FAKEAI" 2>/dev/null
 # voice cancel with a fake recorder (`sleep`), so the check never opens the microphone
 printf '{"voice": {"record_command": "sleep 30"}}\n' > "$T/config.json"
 o=$(R "$B" --theme aurora --script "wait:1200;act:voice;wait:900;voice?;press:Esc;wait:500;voice?;quit"); rm -f "$T/config.json"
@@ -250,6 +300,11 @@ HOME=$S16 VAANAM_CONFIG_DIR=$S16 XDG_DATA_HOME=$S16/data VAANAM_ANCHOR_DIR=$S16/
 python3 -c "import time;time.sleep(6)"; w=$(pgrep -f "^$S16/vaanam-live\$" | sort -n | head -1)
 chk restart-live "new=${w:+yes} alive=$(pgrep -ax sleep | grep -c 888.25) sockets=$(ls "$S16/run" | wc -l)" "new=yes alive=1 sockets=0"
 [ -n "$w" ] && kill -TERM "$w"; python3 -c "import time;time.sleep(1.5)"; chk restart-end "left=$(pgrep -ax sleep | grep -c 888.25)" "left=0"; rm -rf -- "$S16"
+# Extra checks: every file of tools/checks.d, in name order (the folder may be absent or empty).
+_rscheck_d=$(cd "$(dirname "$B")/../../../.." && pwd)/tools/checks.d
+for _rscheck_f in "$_rscheck_d"/*; do [ -f "$_rscheck_f" ] && . "$_rscheck_f"; done
+[ -n "$OWNPIPE" ] && kill "$OWNPIPE" 2>/dev/null
 echo "RESULT rscheck: $p passed, $f failed"
-rm -rf "$T" "$VAANAM_ANCHOR_DIR"
+cd /
+rm -rf "$T" "$VAANAM_ANCHOR_DIR" "$TMPDIR"
 [ "$f" -eq 0 ]

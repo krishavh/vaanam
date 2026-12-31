@@ -9,20 +9,35 @@ macro_rules! eprintln { ($($t:tt)*) => {{ use std::io::Write as _; let _ = write
 mod ai;
 mod anchor;
 mod askbar;
+mod handoff;
+mod windowglue;
+mod workspace;
+mod wsglue;
+mod wsview;
 mod coach;
 mod crash;
 mod config;
 mod decide;
 mod disk;
 mod findbar;
+mod copymode;
+mod gridtext;
+mod marklayer;
+mod scan;
+mod textglue;
 mod focus;
 mod focusbar;
+mod gate;
 mod ghost;
 mod hud;
 mod importer;
 mod intents;
 mod os;
 mod keymap;
+mod userkeys;
+mod userkeysglue;
+mod keysview;
+mod importkeys;
 mod keys_overlay;
 mod macwin;
 mod meteorglue;
@@ -31,7 +46,10 @@ mod nl;
 mod omarchy;
 mod omarchyglue;
 mod omarchysetup;
+mod paneglue;
 mod panes;
+mod panetree;
+mod areas;
 mod routermap;
 mod routermodel;
 mod sky;
@@ -55,6 +73,12 @@ mod links;
 mod alertrules;
 mod snippets;
 mod ansi;
+mod progkeys;
+mod proglue;
+mod prognote;
+mod progscan;
+mod relay;
+mod remoteglue;
 mod projscan;
 mod shellint;
 mod cmdlog;
@@ -95,6 +119,7 @@ mod kolamglue;
 mod kolamview;
 mod kolam;
 mod voiceglue;
+mod voiceplan;
 mod sessionglue;
 mod focusglue;
 mod frame;
@@ -102,10 +127,65 @@ mod script;
 mod cli;
 mod reload;
 mod readlight;
+mod optable;
+mod ctllayout;
+mod ctlproto;
+mod ctlsock;
+mod ctlcli;
+mod ctlglue;
+mod optshell;
 #[cfg(test)]
 mod window_tests;
 #[cfg(test)]
 mod fuzz_tests;
+mod schemes;
+mod profiles;
+mod pickview;
+mod schemeimport;
+mod deskmode;
+mod colourcli;
+mod textlook;
+mod colourglue;
+mod picdec;
+mod piclayer;
+mod scrollval;
+mod textout;
+mod rowread;
+mod outglue;
+mod deepfind;
+mod sessionlog;
+mod pagerfile;
+mod copymouse;
+mod logglue;
+mod quick;
+mod quickglue;
+mod quickkey;
+mod startline;
+mod tabtime;
+mod filewatch;
+mod startsize;
+mod a11y;
+mod calm;
+mod profedit;
+mod profview;
+mod profglue;
+mod place;
+mod farhook;
+mod seqcut;
+mod carry;
+mod progtitle;
+mod feedpipe;
+mod keycodes;
+mod progfront;
+mod keyglue;
+mod rowgate;
+mod tmpbox;
+mod bulk;
+mod bulkglue;
+mod feedpace;
+mod picplan;
+mod picmark;
+mod picinflate;
 
 use crate::timers::Stop as _;
 use std::cell::{Cell, RefCell};
@@ -167,6 +247,16 @@ struct Opts {
     title: Option<String>,
     omarchy: Option<String>,
     update: Option<String>,
+    take: Option<String>,
+    workspace: Option<String>,
+    keys: bool,
+    quick: bool,
+    profile: Option<String>,
+    list_colours: bool,
+    import_colours: Option<Vec<String>>,
+    list_profiles: bool,
+    completions: Option<String>,
+    man: bool,
 }
 
 fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
@@ -196,6 +286,16 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
         title: None,
         omarchy: None,
         update: None,
+        take: None,
+        workspace: None,
+        keys: false,
+        quick: false,
+        profile: None,
+        list_colours: false,
+        import_colours: None,
+        list_profiles: false,
+        completions: None,
+        man: false,
     };
     while let Some(a) = it.next() {
         // The options that launch scripts give to a terminal, in the spelling of foot, kitty, Alacritty and Ghostty.
@@ -208,6 +308,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
             }
             "--title" | "-T" => {
                 o.title = value();
+                continue;
+            }
+            "--profile" => {
+                o.profile = value();
                 continue;
             }
             "--working-directory" | "-D" => {
@@ -224,6 +328,22 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
             }
             "--update" => {
                 o.update = Some(it.next().unwrap_or_default());
+                continue;
+            }
+            "--workspace" => {
+                o.workspace = value().filter(|s| !s.is_empty());
+                continue;
+            }
+            "--take" => {
+                o.take = value().filter(|s| !s.is_empty());
+                continue;
+            }
+            "--import-colours" => {
+                o.import_colours = Some(it.collect());
+                break;
+            }
+            "--completions" => {
+                o.completions = Some(it.next().unwrap_or_default());
                 continue;
             }
             _ => {}
@@ -268,7 +388,10 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
                 }
             }
             "--self-test" => o.self_test = true,
+            "--keys" => o.keys = true,
+            "--quick" => o.quick = true,
             "--version" => o.version = true,
+            "--man" => o.man = true,
             "--script" => {
                 if let Some(v) = it.next() {
                     o.script = Some(v);
@@ -280,6 +403,8 @@ fn parse_args(mut it: impl Iterator<Item = String>) -> Opts {
                 }
             }
             "--discover" => o.discover = true,
+            "--colours" => o.list_colours = true,
+            "--profiles" => o.list_profiles = true,
             "--import-terminals" => o.import_terminals = true,
             "--force" => o.force = true,
             "--decide" => {
@@ -332,13 +457,7 @@ fn exec_line(command: &[String]) -> String {
 }
 
 fn usage() {
-    println!("vaanam-rs [--theme NAME] [--exec CMD] [--cwd DIR] [--no-sky] [--no-hud] [--seconds N]");
-    println!("          [--shot PATH] [--shot-at S] [--self-test] [--script STEPS]");
-    println!("          [--nl TEXT] [--discover] [--import-terminals [--force]]");
-    println!("          [--decide JSON|-] [--decide-run LINE] [--fix LINE [--exit N]]");
-    println!("          [--app-id ID] [--title TEXT] [--working-directory DIR] [-e PROGRAM ARGS...]");
-    println!("          [--omarchy on|off|status] [--update [check]]");
-    println!("          [--version] [--help]");
+    println!("{}", optable::help());
     println!("script steps: newtab closetab next prev goto:N sky sky:NAME zoom+ zoom- zoom0");
     println!("              type:TEXT keys:TEXT press:KEY nl? ghost panes? topbar? text? lines?");
     println!("              shot:PATH hud? focus? state keys? toast? shortcuts find:TEXT find? cmds?");
@@ -351,7 +470,11 @@ fn usage() {
     println!("              jump:-1 jump:1 badges? lastout?");
     println!("              menu? drop:PATH[|PATH...] paste:TEXT peek peek:PATH peek?");
     println!("              settings settings:page:NAME settings:find:TEXT settings:set:KEY=JSON settings?");
-    println!("              grab grab:letter:a grab? complete pop:key:Down pop? postcard sticky?");
+    println!("              userkeys? hit:KEY settings:key:ID=KEY");
+    println!("              grab grab:letter:a grab? complete pop:key:Down pop? postcard sticky? ctl?");
+    println!("              colours? pick? pick:key:NAME pick:text:TEXT desk:light|dark");
+    println!("              save-text:PATH save-text-plain:PATH outfiles? log? findinfo?");
+    println!("              quick? quick:ask quick:show quickkey? quickkey:press");
 }
 
 fn shader_dir() -> Option<PathBuf> {
@@ -420,7 +543,7 @@ struct State {
     toast_label: gtk4::Label,
     toast_source: Rc<Cell<Option<glib::SourceId>>>,
     findbar: Rc<FindBar>,
-    find_term: RefCell<Option<Rc<Term>>>,
+    nav: Rc<textglue::TextNav>,
     askbar: Rc<AskBar>,
     ai_client: Rc<ai::AiClient>,
     ai_request: RefCell<Option<ai::AiRequest>>,
@@ -437,6 +560,9 @@ struct State {
     voice_last_intent: String,
     voice_pill: Cell<bool>,
     voice_level_at: Cell<Instant>,
+    voice_pending: Option<voiceplan::Pending>,
+    voice_ask: Cell<bool>,
+    voice_tell: Cell<Option<i32>>,
     session_restored: Cell<bool>,
     session_last_text: RefCell<String>,
     session_last_bytes: Cell<usize>,
@@ -592,6 +718,22 @@ fn find_tab_index(state: &State, id: usize) -> Option<usize> {
     state.tabs.iter().position(|t| t.id == id)
 }
 
+/// How much of the window a person sees.
+fn window_rest(state: &Rc<RefCell<State>>) -> crate::timers::Rest {
+    let s = state.borrow();
+    let hidden = match &s.sky {
+        Some(sky) => sky.is_suspended(),
+        None => s.window.is_suspended(),
+    };
+    if hidden {
+        crate::timers::Rest::Hidden
+    } else if s.window.is_active() {
+        crate::timers::Rest::Front
+    } else {
+        crate::timers::Rest::Back
+    }
+}
+
 fn update_tab_strip(state: &mut State) {
     let wanted = state.cfg.top_row != "tabs" || state.tabs.len() > 1;
     state.strip.set_visible(wanted && !state.zen.get());
@@ -615,7 +757,8 @@ fn switch_to_tab(state: &Rc<RefCell<State>>, id: usize) {
     sync_hud_cwd(state);
 }
 
-fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
+fn remove_tab(state: &Rc<RefCell<State>>, id: usize, end_shells: bool) {
+    logglue::closing(state, id);
     let mut close_window = false;
     {
         let mut st = state.borrow_mut();
@@ -626,8 +769,10 @@ fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
         let tab = st.tabs.remove(idx);
         st.strip_view.remove(id);
         let name = format!("tab-{}", id);
-        for t in tab.panes.terms().iter() {
-            t.close();
+        if end_shells {
+            for t in tab.panes.terms().iter() {
+                t.close();
+            }
         }
         if let Some(child) = st.stack.child_by_name(&name) {
             st.stack.remove(&child);
@@ -652,6 +797,15 @@ fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
     sync_focus_margin(state);
 }
 
+fn close_tab_by_id(state: &Rc<RefCell<State>>, id: usize) {
+    paneglue::remember_closed(state, id);
+    remove_tab(state, id, true);
+}
+
+fn drop_tab(state: &Rc<RefCell<State>>, id: usize) {
+    remove_tab(state, id, false);
+}
+
 fn make_term(
     state: &Rc<RefCell<State>>,
     cwd: Option<&str>,
@@ -674,6 +828,7 @@ fn make_term_restored(
     };
     let term = Term::new(&cfg, theme, engine);
     term.apply_theme(theme);
+    colourglue::dress(state, &term, exec);
     if let Some(text) = pre_text {
         if !text.is_empty() {
             let b = if held.is_some() { "still running" } else { banner.unwrap_or("") };
@@ -690,12 +845,8 @@ fn make_term_restored(
     term
 }
 
-fn wire_term(
-    state: &Rc<RefCell<State>>,
-    term: &Rc<Term>,
-    tab_id: usize,
-    panes: &Rc<PaneTree>,
-) {
+fn wire_term(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
+    logglue::wire(state, term);
     {
         let st = state.clone();
         let weak_term: Weak<Term> = Rc::downgrade(term);
@@ -727,17 +878,21 @@ fn wire_term(
 
     {
         let st = state.clone();
-        let panes_c = panes.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         term.connect_exited(move || {
  crate::crash::guard("exited", || {
+            let Some(term_c) = term_w.upgrade() else { return; };
             // The shell of a pane that is closed already: the other pane of the tab stays.
+            let Some(panes_c) = panes::home_of(&term_c) else {
+                return;
+            };
             if !panes_c.terms().iter().any(|t| Rc::ptr_eq(t, &term_c)) {
                 return;
             }
             if panes_c.len() <= 1 {
-                close_tab_by_id(&st, tab_id);
+                close_tab_by_id(&st, panes_c.tab_id());
             } else {
+                paneglue::remember_pane(&st, &panes_c, &term_c);
                 panes_c.remove(&term_c);
             }
         });
@@ -767,9 +922,10 @@ fn wire_term(
 
     {
         let st = state.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         term.connect_shell(move |ev| {
  crate::crash::guard("shell", || {
+            let Some(term_c) = term_w.upgrade() else { return; };
             flow::on_shell(&st, &term_c, ev);
         });
 });
@@ -777,9 +933,10 @@ fn wire_term(
 
     {
         let st = state.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         term.connect_shell(move |ev| {
  crate::crash::guard("shell", || {
+            let Some(term_c) = term_w.upgrade() else { return; };
             let pid = term_c.pid();
             match ev {
                 ShellEv::Start(rec) => {
@@ -789,21 +946,35 @@ fn wire_term(
                     crate::timers::timeout_add_local_once(Duration::from_millis(700), move || {
                         if let Some(t) = term_w.upgrade() {
                             if t.log().running().map(|r| r.n) == Some(n) {
-                                set_pane_mood(
-                                    &st2,
-                                    tab_id,
-                                    pid,
-                                    tabview::Mood::Running { frac: None },
-                                );
+                                if let Some(panes_c) = panes::home_of(&t) {
+                                    set_pane_mood(
+                                        &st2,
+                                        panes_c.tab_id(),
+                                        pid,
+                                        tabview::Mood::Running { frac: None },
+                                    );
+                                }
                             }
                         }
                     });
                 }
                 ShellEv::End(rec) => {
+                    let Some(panes_c) = panes::home_of(&term_c) else {
+                        return;
+                    };
+                    let tab_id = panes_c.tab_id();
                     let exit = rec.exit.unwrap_or(-1);
-                    let active = {
+                    let (active, window_active, tab_no) = {
                         let s = st.borrow();
-                        active_tab(&s).map(|t| t.id == tab_id).unwrap_or(false)
+                        let active = active_tab(&s).map(|t| t.id == tab_id).unwrap_or(false);
+                        let window_active = s.window.is_active();
+                        let tab_no = s
+                            .tabs
+                            .iter()
+                            .position(|t| t.id == tab_id)
+                            .map(|i| i + 1)
+                            .unwrap_or(0);
+                        (active, window_active, tab_no)
                     };
                     let mood = if exit == 0 {
                         if rec.ms >= 5000 || !active {
@@ -817,6 +988,13 @@ fn wire_term(
                         tabview::Mood::Bad
                     };
                     set_pane_mood(&st, tab_id, pid, mood);
+                    if !(active && window_active) && (rec.ms >= 3000 || exit != 0) && tab_no > 0 {
+                        let name = command_name(&rec.line);
+                        let ok = exit == 0;
+                        let text = end_words(tab_no, &name, ok);
+                        let window = st.borrow().window.clone();
+                        a11y::say(&window, &text, !ok);
+                    }
                 }
                 ShellEv::Prompt => {}
             }
@@ -826,10 +1004,15 @@ fn wire_term(
 
     {
         let st = state.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         term.connect_activity(move |act| {
  crate::crash::guard("activity", || {
             if let Activity::Bell = act {
+                let Some(term_c) = term_w.upgrade() else { return; };
+                let Some(panes_c) = panes::home_of(&term_c) else {
+                    return;
+                };
+                let tab_id = panes_c.tab_id();
                 let active = {
                     let s = st.borrow();
                     active_tab(&s).map(|t| t.id == tab_id).unwrap_or(false)
@@ -865,21 +1048,27 @@ fn wire_term(
     }
 
     {
-        let panes_c = panes.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         let focus = gtk4::EventControllerFocus::new();
         focus.connect_enter(move |_| {
  crate::crash::guard("enter", || {
-            panes_c.set_active(&term_c);
+            if let Some(term_c) = term_w.upgrade() {
+                if let Some(p) = panes::home_of(&term_c) {
+                    p.set_active(&term_c);
+                }
+            }
         });
 });
         term.widget().add_controller(focus);
     }
 
+    copymouse::wire(state, term);
     views::wire_term_pointer(state, term);
     if state.borrow().cfg.sticky {
         extras::wire_sticky(state, term);
     }
+    colourglue::wire(state, term);
+    proglue::wire(state, term);
 }
 
 fn add_tab(
@@ -895,15 +1084,7 @@ fn page_margin() -> i32 {
     if omarchy::here() { 4 } else { 10 }
 }
 
-fn add_tab_restored(
-    state: &Rc<RefCell<State>>,
-    cwd: Option<&str>,
-    exec: Option<&str>,
-    pre_text: Option<&str>,
-    banner: Option<&str>,
-    held: Option<Held>,
-) -> usize {
-    let term = make_term_restored(state, cwd, exec, pre_text, banner, held);
+fn show_as_tab(state: &Rc<RefCell<State>>, term: &Rc<Term>) -> usize {
     let panes = PaneTree::new(term.clone());
 
     let id = {
@@ -912,6 +1093,12 @@ fn add_tab_restored(
         st.next_id += 1;
         id
     };
+    panes.set_tab_id(id);
+    let (dim_panes, pane_titles) = {
+        let s = state.borrow();
+        (s.cfg.dim_panes, s.cfg.pane_titles)
+    };
+    panes.set_look(dim_panes, pane_titles);
 
     let page = panes.widget();
     page.add_css_class("term-page");
@@ -951,8 +1138,20 @@ fn add_tab_restored(
     sync_hud_cwd(state);
     sync_focus_margin(state);
 
-    wire_term(state, &term, id, &panes);
+    id
+}
 
+fn add_tab_restored(
+    state: &Rc<RefCell<State>>,
+    cwd: Option<&str>,
+    exec: Option<&str>,
+    pre_text: Option<&str>,
+    banner: Option<&str>,
+    held: Option<Held>,
+) -> usize {
+    let term = make_term_restored(state, cwd, exec, pre_text, banner, held);
+    let id = show_as_tab(state, &term);
+    wire_term(state, &term);
     id
 }
 
@@ -1024,6 +1223,7 @@ fn retheme(state: &Rc<RefCell<State>>, next: &'static Theme, save: bool) {
         state.borrow_mut().cfg = updated;
         config::save_theme(next.name);
     }
+    colourglue::set_accent(next.accent);
 }
 
 fn next_theme(state: &Rc<RefCell<State>>) {
@@ -1047,11 +1247,34 @@ fn set_theme_by_name(state: &Rc<RefCell<State>>, name: &str) {
 
 fn action_new_tab(state: &Rc<RefCell<State>>) {
     println!("ACTION new_tab");
-    let cwd = {
+    let (cwd, far, keep_profile) = {
         let s = state.borrow();
-        active_tab(&*s).and_then(|t| t.panes.active().cwd())
+        match active_tab(&*s) {
+            Some(t) => {
+                let term = t.panes.active();
+                (
+                    term.base_dir(),
+                    remoteglue::far_line(&term),
+                    s.cfg.tab_keeps_profile,
+                )
+            }
+            None => (None, None, false),
+        }
     };
-    add_tab(state, cwd.as_deref(), None);
+    if keep_profile {
+        if let Some(term) = active_term(state) {
+            colourglue::next_like(&term);
+        }
+    }
+    let id = add_tab(state, cwd.as_deref(), None);
+    let new_term = {
+        let s = state.borrow();
+        s.tabs.iter().find(|t| t.id == id).map(|t| t.panes.active())
+    };
+    if let Some(term) = new_term {
+        remoteglue::carry(far, &term);
+    }
+    colourglue::sync_sky(state);
 }
 
 fn action_close_tab(state: &Rc<RefCell<State>>) {
@@ -1088,6 +1311,7 @@ fn action_close_pane(state: &Rc<RefCell<State>>) {
     if panes.len() <= 1 {
         close_tab_by_id(state, tab_id);
     } else {
+        paneglue::remember_pane(state, &panes, &term);
         panes.remove(&term);
     }
 }
@@ -1261,6 +1485,24 @@ mod tests {
     }
 
     #[test]
+    fn workspace_option_takes_both_spellings() {
+        assert_eq!(args(&["--workspace", "my work"]).workspace.as_deref(), Some("my work"));
+        assert_eq!(args(&["--workspace=my work"]).workspace.as_deref(), Some("my work"));
+        assert_eq!(args(&["--workspace="]).workspace, None);
+        assert_eq!(args(&["--take", "1234:7"]).take.as_deref(), Some("1234:7"));
+        assert_eq!(args(&["--take=1234:7"]).take.as_deref(), Some("1234:7"));
+    }
+
+    #[test]
+    fn profile_and_colour_options() {
+        assert_eq!(args(&["--profile", "Work"]).profile.as_deref(), Some("Work"));
+        assert_eq!(args(&["--profile=Work"]).profile.as_deref(), Some("Work"));
+        let o = args(&["--import-colours", "a", "b"]);
+        assert_eq!(o.import_colours, Some(vec!["a".to_string(), "b".to_string()]));
+        assert_eq!(args(&["--import-colours"]).import_colours, Some(Vec::new()));
+    }
+
+    #[test]
     fn words_of_a_program_reach_it_unchanged() {
         let words = ["printf", "%s|", "two words", "it's", "$HOME", "a\\nb", ""].map(String::from);
         let out = std::process::Command::new("/bin/sh").args(["-c", &exec_line(&words)]).output().expect("sh");
@@ -1275,11 +1517,45 @@ mod tests {
     }
 
     #[test]
+    fn quick_option_parses() {
+        assert!(args(&["--quick"]).quick);
+        assert!(!args(&[]).quick);
+    }
+
+    #[test]
     fn sky_after_kolam_cases() {
         assert_eq!(sky_after_kolam("kolam", Some("sky".to_string())), "sky");
         assert_eq!(sky_after_kolam("kolam", None), "ursid");
         assert_eq!(sky_after_kolam("kolam", Some("kolam".to_string())), "ursid");
         assert_eq!(sky_after_kolam("sky", Some("ember".to_string())), "kolam");
+    }
+
+    #[test]
+    fn start_is_over_cases() {
+        let ms = Duration::from_millis;
+        assert!(!start_is_over(ms(500), None));
+        assert!(!start_is_over(ms(500), Some(3)));
+        assert!(start_is_over(ms(1000), None));
+        assert!(!start_is_over(ms(1000), Some(0)));
+        assert!(start_is_over(ms(1000), Some(1)));
+        assert!(start_is_over(Duration::from_secs(15), Some(0)));
+        assert!(start_is_over(Duration::from_secs(16), Some(0)));
+    }
+
+    #[test]
+    fn end_words_cases() {
+        assert_eq!(end_words(2, "build", false), "Tab 2, build: failed");
+        assert_eq!(end_words(2, "build", true), "Tab 2, build: done");
+        assert_eq!(command_name("cargo build --release"), "cargo");
+        assert_eq!(command_name("  "), "command");
+    }
+
+    #[test]
+    fn asks_again_cases() {
+        assert!(asks_again("RM -RF IS DANGEROUS  \u{00b7}  PRESS AGAIN TO RUN"));
+        assert!(asks_again("paste again to go on"));
+        assert!(!asks_again("ZEN OFF"));
+        assert!(!asks_again("BROADCAST OFF"));
     }
 
     #[test]
@@ -1388,10 +1664,25 @@ fn action_fullscreen(state: &Rc<RefCell<State>>) {
 
 fn action_select_all(state: &Rc<RefCell<State>>) {
     println!("ACTION select_all");
-    let s = state.borrow();
-    if let Some(t) = active_tab(&*s) {
-        t.panes.active().select_all();
+    let term = {
+        let s = state.borrow();
+        active_tab(&*s).map(|t| t.panes.active())
+    };
+    let Some(term) = term else {
+        return;
+    };
+    let (first, last) = crate::term::rows_total(term.widget());
+    if last - first > copymode::LONG_ROWS as f64 {
+        textglue::select_everything(state);
+    } else {
+        term.select_all();
     }
+}
+
+fn row_works(id: &str) -> bool {
+    is_supported(id)
+        || (crate::os::is_mac()
+            && matches!(id, "word-move" | "line-move" | "word-delete" | "line-delete"))
 }
 
 fn is_supported(id: &str) -> bool {
@@ -1436,6 +1727,7 @@ fn is_supported(id: &str) -> bool {
             | "ask-ai"
             | "explain"
             | "ssh"
+            | "teach-shell"
             | "new-window"
             | "open-link"
             | "quit"
@@ -1448,6 +1740,7 @@ fn is_supported(id: &str) -> bool {
             | "peek"
             | "settings"
             | "grab"
+            | "copy-mode"
             | "complete"
             | "postcard"
             | "rename-tab"
@@ -1455,7 +1748,13 @@ fn is_supported(id: &str) -> bool {
             | "lens"
             | "save-snippet"
             | "update"
-    )
+            | "colours"
+            | "profiles"
+    ) || paneglue::is_mine(id)
+        || windowglue::is_mine(id)
+        || outglue::is_mine(id)
+        || logglue::is_mine(id)
+        || areas::is_mine(id)
 }
 
 // Coach tip after an action. If the action itself raised a toast (zen,
@@ -1508,6 +1807,13 @@ fn run_action(
 ) -> bool {
     if let Some(text) = id.strip_prefix("focus-jot:") {
         focus_jot_text(state, text);
+        return true;
+    }
+    if textglue::copy_action(state, id) {
+        return true;
+    }
+    if colourglue::run(state, id) {
+        coach_after(state, id, via);
         return true;
     }
     let ran = run_action_inner(state, id, digit);
@@ -1706,6 +2012,10 @@ fn run_action_inner(
             action_ssh(state);
             true
         }
+        "teach-shell" => {
+            remoteglue::teach(state);
+            true
+        }
         "new-window" => {
             action_new_window(state);
             true
@@ -1758,6 +2068,10 @@ fn run_action_inner(
             extras::grab_start(state);
             true
         }
+        "copy-mode" => {
+            textglue::copy_start(state);
+            true
+        }
         "complete" => {
             extras::complete_open(state);
             true
@@ -1786,7 +2100,11 @@ fn run_action_inner(
             extras2::save_snippet(state);
             true
         }
-        _ => false,
+        _ => paneglue::run(state, id)
+            || windowglue::run(state, id)
+            || outglue::run(state, id)
+            || logglue::run(state, id)
+            || areas::run(state, id),
     }
 }
 
@@ -1808,6 +2126,20 @@ fn action_copy_output(state: &Rc<RefCell<State>>) {
             return;
         }
     };
+    if let Some((first, last)) = term.last_rows() {
+        if last - first + 1 > copymode::LONG_ROWS as i64 {
+            bulkglue::copy_range(
+                state,
+                &term,
+                gridtext::Pos { row: first, col: 0 },
+                gridtext::Pos { row: last, col: 0 },
+                gridtext::Shape::Lines,
+                false,
+                "OUTPUT COPIED",
+            );
+            return;
+        }
+    }
     let text = match term.last_output() {
         Some(t) if !t.trim().is_empty() => t,
         _ => {
@@ -1830,20 +2162,22 @@ fn action_copy_output(state: &Rc<RefCell<State>>) {
 
 fn action_split(state: &Rc<RefCell<State>>, vertical_divider: bool) {
     println!("ACTION split");
-    let (panes, cwd) = {
+    let (panes, cwd, far, old_pane) = {
         let s = state.borrow();
         match active_tab(&s) {
-            Some(t) => (t.panes.clone(), t.panes.active().cwd()),
+            Some(t) => {
+                let term = t.panes.active();
+                (t.panes.clone(), term.base_dir(), remoteglue::far_line(&term), term)
+            }
             None => return,
         }
     };
+    colourglue::next_like(&old_pane);
     let term = make_term(state, cwd.as_deref(), None);
-    let tab_id = {
-        let s = state.borrow();
-        s.active_id
-    };
-    wire_term(state, &term, tab_id, &panes);
+    wire_term(state, &term);
+    let new_term = term.clone();
     panes.split(vertical_divider, term);
+    remoteglue::carry(far, &new_term);
 }
 
 fn action_next_pane(state: &Rc<RefCell<State>>, step: i32) {
@@ -1933,6 +2267,10 @@ fn sync_frame_room(state: &Rc<RefCell<State>>) {
 
 fn action_find(state: &Rc<RefCell<State>>) {
     println!("ACTION find");
+    if textglue::copy_open(state) {
+        textglue::copy_script(state, "/");
+        return;
+    }
     let findbar = state.borrow().findbar.clone();
     if findbar.is_open() {
         let text = findbar.text();
@@ -1977,7 +2315,7 @@ fn new_window_args(cwd: Option<&str>) -> Vec<String> {
 /// A tab that shows the update at work. The windows and programs that are open go on.
 fn action_new_window(state: &Rc<RefCell<State>>) {
     println!("ACTION new_window");
-    let cwd = active_term(state).and_then(|t| t.cwd());
+    let cwd = active_term(state).and_then(|t| t.base_dir());
     let exe = match os::exe() {
         Ok(p) => p,
         Err(e) => {
@@ -2020,13 +2358,23 @@ fn action_new_window(state: &Rc<RefCell<State>>) {
 
 fn action_open_link(state: &Rc<RefCell<State>>) {
     println!("ACTION open_link");
-    let url = match active_term(state).and_then(|t| t.last_link()) {
+    let term = match active_term(state) {
+        Some(t) => t,
+        None => {
+            toast(state, "NO LINK ON SCREEN", 2500);
+            return;
+        }
+    };
+    let url = match term.last_link() {
         Some(u) => u,
         None => {
             toast(state, "NO LINK ON SCREEN", 2500);
             return;
         }
     };
+    if url.starts_with("file:") && remoteglue::refuse_far(state, &term) {
+        return;
+    }
     open_target(state, &url);
 }
 
@@ -2118,6 +2466,7 @@ fn action_explain(state: &Rc<RefCell<State>>) {
 }
 
 fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
+    let by_voice = state.borrow().voice_ask.replace(false);
     let askbar = state.borrow().askbar.clone();
     askbar.set_busy(true);
     let term = match active_term(state) {
@@ -2138,6 +2487,7 @@ fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
     let done = Rc::new(Cell::new(false));
     let done_t = done.clone();
     let ask_c = askbar.clone();
+    let st = state.clone();
     let req = client.suggest_command(
         query,
         &ctx,
@@ -2147,7 +2497,7 @@ fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
     );
     *state.borrow().ai_request.borrow_mut() = Some(req);
     crate::timers::timeout_add_local(Duration::from_millis(50), move || {
-        if !ask_c.is_open() || done_t.get() {
+        if done_t.get() || (!ask_c.is_open() && !by_voice) {
             return glib::ControlFlow::Break;
         }
         while let Ok(msg) = rx.try_recv() {
@@ -2155,9 +2505,13 @@ fn action_ask_query(state: &Rc<RefCell<State>>, query: &str) {
                 AiMsg::Delta(_) => {}
                 AiMsg::Done(res) => {
                     done_t.set(true);
-                    match res {
-                        Ok(cmd) => ask_c.set_command(&cmd),
-                        Err(e) => ask_c.set_error(&e),
+                    if by_voice {
+                        voice_answer(&st, res);
+                    } else {
+                        match res {
+                            Ok(cmd) => ask_c.set_command(&cmd),
+                            Err(e) => ask_c.set_error(&e),
+                        }
                     }
                     return glib::ControlFlow::Break;
                 }
@@ -2213,6 +2567,26 @@ fn script_name(line: &str) -> Option<String> {
         .map(|w| w.to_string())
 }
 
+fn command_name(line: &str) -> String {
+    let line = line.trim();
+    if line.is_empty() {
+        return "command".to_string();
+    }
+    line.split_whitespace()
+        .next()
+        .unwrap_or("command")
+        .to_string()
+}
+
+fn end_words(tab_no: usize, name: &str, ok: bool) -> String {
+    format!(
+        "Tab {}, {}: {}",
+        tab_no,
+        name,
+        if ok { "done" } else { "failed" }
+    )
+}
+
 fn close_guard_text(names: &[String]) -> String {
     if names.is_empty() {
         return String::new();
@@ -2230,6 +2604,31 @@ fn close_guard_text(names: &[String]) -> String {
     }
 }
 
+fn asks_again(text: &str) -> bool {
+    text.contains("AGAIN TO RUN") || text.contains("paste again to go on")
+}
+
+fn drop_again_note(state: &Rc<RefCell<State>>) {
+    let (label, src) = {
+        let s = state.borrow();
+        (s.toast_label.clone(), s.toast_source.clone())
+    };
+    if !label.is_visible() {
+        return;
+    }
+    let text = label.text().to_string();
+    if !asks_again(&text) {
+        return;
+    }
+    if let Some(id) = src.take() {
+        id.stop();
+    }
+    label.set_visible(false);
+    if let Some(t) = active_term(state) {
+        t.forget_paste();
+    }
+}
+
 fn toast(state: &Rc<RefCell<State>>, text: &str, ms: u64) {
     let (label, src) = {
         let s = state.borrow();
@@ -2241,6 +2640,8 @@ fn toast(state: &Rc<RefCell<State>>, text: &str, ms: u64) {
     label.set_text(text);
     label.set_visible(true);
     state.borrow().voice_pill.set(false);
+    let window = state.borrow().window.clone();
+    a11y::say(&window, text, text.contains("AGAIN"));
     let src_c = src.clone();
     let label_c = label.clone();
     let id = crate::timers::timeout_add_local_once(Duration::from_millis(ms), move || {
@@ -2312,11 +2713,22 @@ fn normalize_key(keyval: gdk::Key) -> String {
     if keyval == Key::End {
         return "end".to_string();
     }
-    if keyval == Key::F1 {
-        return "f1".to_string();
-    }
-    if keyval == Key::F11 {
-        return "f11".to_string();
+    if let Some(name) = match keyval {
+        Key::F1 => Some("f1"),
+        Key::F2 => Some("f2"),
+        Key::F3 => Some("f3"),
+        Key::F4 => Some("f4"),
+        Key::F5 => Some("f5"),
+        Key::F6 => Some("f6"),
+        Key::F7 => Some("f7"),
+        Key::F8 => Some("f8"),
+        Key::F9 => Some("f9"),
+        Key::F10 => Some("f10"),
+        Key::F11 => Some("f11"),
+        Key::F12 => Some("f12"),
+        _ => None,
+    } {
+        return name.to_string();
     }
     if keyval == Key::plus || keyval == Key::equal || keyval == Key::KP_Add {
         return "+".to_string();
@@ -2450,6 +2862,21 @@ fn mac_text_key_action(
 /// Logout, `kill` and Ctrl+C end the window in the normal way: the tabs are saved and the shells end.
 /// SIGHUP says that the terminal that started Vaanam closed: that is no reason to end.
 /// A signal that the parent told us to ignore (`nohup`) stays ignored.
+/// The start is over when a second has passed and the sky has drawn a frame (or there is no sky),
+/// and in any case after 15 s: a window that starts hidden draws nothing.
+fn start_is_over(passed: Duration, sky_frames: Option<u64>) -> bool {
+    if passed >= Duration::from_secs(15) {
+        return true;
+    }
+    if passed < Duration::from_millis(1000) {
+        return false;
+    }
+    match sky_frames {
+        None => true,
+        Some(f) => f > 0,
+    }
+}
+
 fn end_well_on_signals(state: &Rc<RefCell<State>>) {
     for sig in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
         // SAFETY: only reads the present action.
@@ -2490,7 +2917,26 @@ unsafe extern "C" fn on_end_signal(data: *mut libc::c_void) -> libc::c_int {
 }
 
 fn main() -> glib::ExitCode {
+    startline::begin();
+    startline::mark("main");
+    os::few_arenas();
     crash::install();
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    if words.first().map(|s| s.as_str()) == Some("ctl") {
+        std::process::exit(ctlcli::run(&words[1..]));
+    }
+    if words.first().map(|s| s.as_str()) == Some("ssh") {
+        let cfg = config::load();
+        let mut base: Vec<String> = cfg
+            .ssh_command
+            .split_whitespace()
+            .map(|s| s.to_string())
+            .collect();
+        if base.is_empty() {
+            base.push("ssh".to_string());
+        }
+        std::process::exit(farhook::run_ssh(&base, &words[1..]));
+    }
     let added = os::fix_gui_path();
     if !added.is_empty() {
         eprintln!("vaanam-rs: PATH + {}", added.join(":"));
@@ -2516,6 +2962,28 @@ fn main() -> glib::ExitCode {
         println!("vaanam-rs {}", env!("CARGO_PKG_VERSION"));
         return glib::ExitCode::SUCCESS;
     }
+    if opts.keys {
+        userkeysglue::load(&config::load());
+        print!("{}", userkeysglue::as_text());
+        let code = if userkeysglue::wrong_count() > 0 { 1 } else { 0 };
+        std::process::exit(code);
+    }
+    if let Some(shell) = opts.completions.clone() {
+        match optshell::completions(&shell) {
+            Some(text) => {
+                optshell::show(&text);
+                return glib::ExitCode::SUCCESS;
+            }
+            None => {
+                eprintln!("vaanam: --completions bash, zsh or fish");
+                std::process::exit(2);
+            }
+        }
+    }
+    if opts.man {
+        optshell::show(&optshell::man(env!("CARGO_PKG_VERSION"), ""));
+        return glib::ExitCode::SUCCESS;
+    }
     if opts.discover {
         let home = match std::env::var("HOME") {
             Ok(v) if !v.is_empty() => PathBuf::from(v),
@@ -2525,6 +2993,24 @@ fn main() -> glib::ExitCode {
             }
         };
         let (out, code) = run_discover(&home, crate::os::is_mac());
+        print!("{}", out);
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return glib::ExitCode::SUCCESS;
+    }
+    if opts.list_colours {
+        let dir = config_dir_path().join("schemes");
+        print!("{}", colourcli::list(&colourglue::load_schemes(&dir)));
+        return glib::ExitCode::SUCCESS;
+    }
+    if opts.list_profiles {
+        print!("{}", colourcli::profiles(&config::load().profiles));
+        return glib::ExitCode::SUCCESS;
+    }
+    if let Some(files) = &opts.import_colours {
+        let dir = config_dir_path().join("schemes");
+        let (out, code) = colourcli::import(files, &dir);
         print!("{}", out);
         if code != 0 {
             std::process::exit(code);
@@ -2629,15 +3115,28 @@ fn main() -> glib::ExitCode {
     }
 
     let mut cfg = config::load();
+    startline::mark("config read");
     if let Some(t) = &opts.theme {
         if !t.is_empty() {
             cfg.theme = t.clone();
         }
     }
     if opts.script.is_some() && std::env::var("VAANAM_CONFIG_DIR").is_err() {
-        let tmp = std::env::temp_dir().join(format!("vaanam-script-{}", std::process::id()));
-        let _ = std::fs::create_dir_all(&tmp);
+        let tmp = match tmpbox::folder("vaanam-script") {
+            Some(p) => p,
+            None => {
+                let p = std::env::temp_dir().join(format!("vaanam-script-{}", std::process::id()));
+                let _ = std::fs::create_dir_all(&p);
+                p
+            }
+        };
         std::env::set_var("VAANAM_CONFIG_DIR", &tmp);
+    }
+    if opts.quick {
+        match quick::call() {
+            quick::Call::Done(code) => std::process::exit(code),
+            quick::Call::Open => anchor::keep_apart(),
+        }
     }
     // Before GTK and before any thread: the anchor is a fork of this process.
     let restore_test = std::env::var("VAANAM_RESTORE").is_ok_and(|v| v == "1");
@@ -2645,8 +3144,11 @@ fn main() -> glib::ExitCode {
     if cfg.keep_shells && (!test || restore_test) {
         anchor::start();
     }
+    anchor::hold_signals();
+    startline::mark("anchor ready");
 
     let cfg = Rc::new(cfg);
+    userkeysglue::load(&cfg);
     let theme = themes::get(&cfg.theme);
 
     // The name that window rules see. A name that GApplication does not take still reaches the window.
@@ -2666,13 +3168,24 @@ fn main() -> glib::ExitCode {
 
     app.connect_activate(move |app| {
  crate::crash::guard("activate", || {
+        startline::mark("gtk ready");
+        calm::set_modes(&cfg_for_activate.reduce_motion, &cfg_for_activate.high_contrast);
         let _ = vteprops::install();
+        let (win_w, win_h, win_max) = quickglue::first_size(&cfg_for_activate);
+        let win_title = match opts_for_activate.title.as_deref() {
+            Some(t) => t,
+            None if quick::is_quick() => "Vaanam Quick",
+            None => APP_TITLE,
+        };
         let win = ApplicationWindow::builder()
             .application(app)
-            .title(opts_for_activate.title.as_deref().unwrap_or(APP_TITLE))
-            .default_width(cfg_for_activate.width)
-            .default_height(cfg_for_activate.height)
+            .title(win_title)
+            .default_width(win_w)
+            .default_height(win_h)
             .build();
+        if win_max {
+            win.maximize();
+        }
 
         let overlay = Overlay::new();
         win.set_child(Some(&overlay));
@@ -2691,6 +3204,7 @@ fn main() -> glib::ExitCode {
             let s = Sky::new(shader_dir(), &cfg_for_activate);
             s.set_theme(theme, false);
             s.set_turn(cfg_for_activate.kolam_turn as f32);
+            a11y::silent(s.widget());
             overlay.set_child(Some(s.widget()));
             Some(s)
         };
@@ -2714,7 +3228,7 @@ fn main() -> glib::ExitCode {
         strip_view.widget().set_halign(gtk4::Align::Start);
         strip_view.widget().set_margin_bottom(6);
         let topbar = topbar::TopBar::new(theme);
-        topbar.set_left(strip_view.widget());
+        topbar.set_tabs(strip_view.widget(), &strip_view.room());
 
         let stack = Stack::new();
         stack.set_hexpand(true);
@@ -2736,6 +3250,7 @@ fn main() -> glib::ExitCode {
 
         let daysky = daysky::DaySky::new();
         daysky.set_enabled(cfg_for_activate.sky_stars);
+        a11y::silent(daysky.widget());
         overlay.add_overlay(daysky.widget());
 
         let main_row = GtkBox::new(Orientation::Horizontal, 0);
@@ -2757,15 +3272,22 @@ fn main() -> glib::ExitCode {
             );
         }
 
+        startline::mark("window and sky built");
         let history = std::env::var("VAANAM_HISTORY_FILE")
             .ok()
             .filter(|s| !s.is_empty())
             .map(PathBuf::from);
-        let mut eng = SuggestEngine::new(history.as_deref(), 4000, std::env::var("PATH").ok().as_deref(), None);
-        eng.load();
+        let eng = SuggestEngine::new(history.as_deref(), 4000, std::env::var("PATH").ok().as_deref(), None);
         let engine = Rc::new(RefCell::new(eng));
+        {
+            let e = engine.clone();
+            crate::timers::timeout_add_local_once(Duration::from_millis(250), move || {
+                e.borrow_mut().load();
+            });
+        }
+        startline::mark("history read");
 
-        let keys_overlay = KeysOverlay::new(is_supported);
+        let keys_overlay = KeysOverlay::new(row_works);
         keys_overlay.set_accent(theme.accent);
         keys_overlay.widget().set_halign(gtk4::Align::Center);
         keys_overlay.widget().set_valign(gtk4::Align::Center);
@@ -2829,6 +3351,7 @@ fn main() -> glib::ExitCode {
 
         let toast_label = gtk4::Label::new(None);
         toast_label.add_css_class("vaanam-toast");
+        a11y::role(&toast_label, gtk4::AccessibleRole::Status);
         toast_label.set_halign(gtk4::Align::Center);
         toast_label.set_valign(gtk4::Align::End);
         toast_label.set_margin_bottom(28);
@@ -2839,6 +3362,7 @@ fn main() -> glib::ExitCode {
         let focus_jot_entry = gtk4::Entry::new();
         focus_jot_entry.add_css_class("vfb-jot");
         focus_jot_entry.set_placeholder_text(Some("Park a thought, then Enter"));
+        a11y::name(&focus_jot_entry, "Park a thought");
         focus_jot_entry.set_size_request(420, -1);
         focus_jot_entry.set_halign(gtk4::Align::Center);
         focus_jot_entry.set_valign(gtk4::Align::Start);
@@ -2850,6 +3374,7 @@ fn main() -> glib::ExitCode {
         overlay.add_overlay(&sshpick.widget());
         overlay.add_overlay(frame.controls());
 
+        startline::mark("panels built");
         let focus_start_instant = Instant::now();
         let focus_clock: Box<dyn Fn() -> f64> =
             Box::new(move || focus_start_instant.elapsed().as_secs_f64());
@@ -2948,7 +3473,7 @@ fn main() -> glib::ExitCode {
             toast_label: toast_label.clone(),
             toast_source: Rc::new(Cell::new(None)),
             findbar: findbar.clone(),
-            find_term: RefCell::new(None),
+            nav: textglue::TextNav::new(),
             askbar: askbar.clone(),
             ai_client: ai_client.clone(),
             ai_request: RefCell::new(None),
@@ -2965,6 +3490,9 @@ fn main() -> glib::ExitCode {
             voice_last_intent: String::new(),
             voice_pill: Cell::new(false),
             voice_level_at: Cell::new(Instant::now()),
+            voice_pending: None,
+            voice_ask: Cell::new(false),
+            voice_tell: Cell::new(None),
             session_restored: Cell::new(false),
             session_last_text: RefCell::new(String::new()),
             session_last_bytes: Cell::new(0),
@@ -3001,9 +3529,19 @@ fn main() -> glib::ExitCode {
         }
         sync_frame_room(&state);
 
+        {
+            let st = state.clone();
+            calm::start(move || {
+                reload::calm_changed(&st);
+            });
+        }
+
         views::wire(&state);
         views::wire_bar(&state);
+        colourglue::start(&state, &overlay);
         extras::wire_settings(&state);
+        userkeysglue::wire_mouse(&state);
+        userkeysglue::greet(&state);
         kolamglue::wire(&state);
         kolamglue::recolor(&state);
         kolamglue::refresh(&state);
@@ -3049,54 +3587,28 @@ fn main() -> glib::ExitCode {
 
         {
             let st = state.clone();
-            findbar.connect_changed(move |text| crate::crash::guard("changed", || {
-                let term = active_term(&st);
-                if let Some(t) = term {
-                    *st.borrow().find_term.borrow_mut() = Some(t.clone());
-                    let ok = t.search_set(text);
-                    if !ok {
-                        return false;
-                    }
-                    if text.is_empty() {
-                        return true;
-                    }
-                    t.search_prev()
-                } else {
-                    false
-                }
+            findbar.connect_changed(move |text, opts| crate::crash::guard("changed", || {
+                textglue::find_changed(&st, text, opts)
             }).unwrap_or_default());
         }
         {
             let st = state.clone();
-            findbar.connect_step(move |forward| crate::crash::guard("step", || {
-                let term = active_term(&st);
-                if let Some(t) = term {
-                    *st.borrow().find_term.borrow_mut() = Some(t.clone());
-                    if forward {
-                        t.search_next()
-                    } else {
-                        t.search_prev()
-                    }
-                } else {
-                    false
-                }
+            findbar.connect_step(move |down| crate::crash::guard("step", || {
+                textglue::find_step(&st, down)
             }).unwrap_or_default());
+        }
+        {
+            let st = state.clone();
+            findbar.connect_enter(move || crate::crash::guard("enter", || {
+                textglue::find_enter(&st)
+            }).unwrap_or(false));
         }
         {
             let st = state.clone();
             findbar.connect_closed(move || {
  crate::crash::guard("closed", || {
-                let term = st.borrow().find_term.borrow_mut().take();
-                if let Some(t) = term {
-                    t.search_clear();
-                }
-                let panes = {
-                    let s = st.borrow();
-                    active_tab(&s).map(|t| t.panes.clone())
-                };
-                if let Some(p) = panes {
-                    p.focus_active();
-                }
+                textglue::find_closed(&st);
+                focus_focus_terminal(&st);
             });
 });
         }
@@ -3141,6 +3653,7 @@ fn main() -> glib::ExitCode {
                 if let Some(p) = panes {
                     p.focus_active();
                 }
+                focus_focus_terminal(&st);
             });
 });
         }
@@ -3190,6 +3703,7 @@ fn main() -> glib::ExitCode {
                 if let Some(p) = panes {
                     p.focus_active();
                 }
+                focus_focus_terminal(&st);
             });
 });
         }
@@ -3222,6 +3736,7 @@ fn main() -> glib::ExitCode {
                 if let Some(p) = panes {
                     p.focus_active();
                 }
+                focus_focus_terminal(&st);
             });
 });
         }
@@ -3299,6 +3814,20 @@ fn main() -> glib::ExitCode {
             });
 });
         }
+        {
+            let st = state.clone();
+            strip_view.connect_torn(move |id| {
+ crate::crash::guard("torn", || {
+                windowglue::torn(&st, id);
+            });
+});
+        }
+        {
+            let st = state.clone();
+            strip_view.connect_foreign(move |text| crate::crash::guard("foreign", || {
+                windowglue::on_drop(&st, text)
+            }).unwrap_or(false));
+        }
 
         {
             let st = state.clone();
@@ -3325,14 +3854,22 @@ fn main() -> glib::ExitCode {
             || opts_for_activate.self_test
             || opts_for_activate.seconds.is_some()
             || opts_for_activate.shot.is_some()
-            || opts_for_activate.cwd.is_some();
-        let want_restore = match restore_forced {
-            Some(v) => v,
-            None => cfg_for_activate.restore_session && !no_restore_opts && !other_window,
+            || opts_for_activate.cwd.is_some()
+            || opts_for_activate.take.is_some()
+            || opts_for_activate.workspace.is_some()
+            || opts_for_activate.profile.is_some();
+        let want_restore = if quick::is_quick() {
+            false
+        } else {
+            match restore_forced {
+                Some(v) => v,
+                None => cfg_for_activate.restore_session && !no_restore_opts && !other_window,
+            }
         };
         let mut restored = false;
         // Shells of a window that died, with their programs. Any normal window may take them.
-        let mut held = if cfg_for_activate.keep_shells && (want_restore || other_window) { anchor::recover() } else { Vec::new() };
+        outglue::start(cfg_for_activate.session_log_days);
+        let mut held = if cfg_for_activate.keep_shells && (want_restore || other_window || quick::is_quick()) { anchor::recover() } else { Vec::new() };
         let alive = held.len();
         let updated = (want_restore || other_window) && update::restarted();
         if want_restore && crash::ended_by_error() && held.is_empty() {
@@ -3393,15 +3930,50 @@ fn main() -> glib::ExitCode {
                 toast(&st, &format!("{}  \u{00b7}  {}", why, what), 8000);
             });
         }
+        if let Some(w) = &opts_for_activate.workspace {
+            restored = windowglue::open_here(&state, w) || restored;
+        }
+        if let Some((from, tab)) = opts_for_activate.take.as_deref().and_then(handoff::parse_take) {
+            restored = windowglue::pull(&state, from, tab) || restored;
+        }
         if !restored {
-            add_tab(
-                &state,
-                opts_for_activate.cwd.as_deref(),
-                opts_for_activate.exec.as_deref(),
-            );
+            let opened = match &opts_for_activate.profile {
+                Some(name) => colourglue::open_profile(&state, name),
+                None => false,
+            };
+            if !opened {
+                add_tab(
+                    &state,
+                    opts_for_activate.cwd.as_deref(),
+                    opts_for_activate.exec.as_deref(),
+                );
+            }
         }
 
-        end_well_on_signals(&state);
+        startline::mark("first tab made");
+        // The socket must be there before the first shell can ask for it.
+        ctlglue::start(&state);
+        anchor::end_early();
+        if opts_for_activate.take.is_none() && opts_for_activate.workspace.is_none() {
+            startsize::start_shell(&state);
+        }
+        {
+            let st = state.clone();
+            let started = Instant::now();
+            crate::timers::timeout_add_local(Duration::from_millis(250), move || {
+                let frames = {
+                    let s = st.borrow();
+                    s.sky.as_ref().map(|sky| sky.stats().frames)
+                };
+                if !start_is_over(started.elapsed(), frames) {
+                    return glib::ControlFlow::Continue;
+                }
+                end_well_on_signals(&st);
+                glib::ControlFlow::Break
+            });
+        }
+        windowglue::start(&state);
+        areas::start(&state);
 
         if opts_for_activate.script.is_some() {
             let s = state.borrow();
@@ -3436,13 +4008,31 @@ fn main() -> glib::ExitCode {
                         card.hide();
                     }
                 }
+                if matches!(keyval, gdk::Key::Return | gdk::Key::KP_Enter | gdk::Key::ISO_Enter)
+                    && ctlglue::holds_enter(&st)
+                {
+                    return glib::Propagation::Stop;
+                }
                 if keyval != gdk::Key::Return && keyval != gdk::Key::KP_Enter {
                     if let Some(t) = active_term(&st) {
                         t.clear_risk();
                     }
                 }
+                if keyval == gdk::Key::Escape
+                    || (keyval == gdk::Key::c
+                        && mods.contains(gdk::ModifierType::CONTROL_MASK)
+                        && !mods.contains(gdk::ModifierType::SHIFT_MASK)
+                        && !mods.contains(gdk::ModifierType::ALT_MASK)
+                        && !mods.contains(gdk::ModifierType::SUPER_MASK)
+                        && !mods.contains(gdk::ModifierType::META_MASK))
+                {
+                    drop_again_note(&st);
+                }
                 let jot_entry = st.borrow().focus_jot_entry.clone();
                 if gtk4::prelude::WidgetExt::is_visible(&jot_entry) {
+                    return glib::Propagation::Proceed;
+                }
+                if windowglue::naming() {
                     return glib::Propagation::Proceed;
                 }
                 focus_note_input(&st);
@@ -3519,10 +4109,17 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                if let Some(p) = areas::card_key(&st, keyval, ctrl, shift, alt, cmd) {
+                    return p;
+                }
+
                 // Settings open: Esc closes, the shortcut closes, everything else goes to it.
                 {
                     let sv = st.borrow().settings.clone();
                     if sv.is_open() {
+                        if !is_modifier_key(keyval) && userkeysglue::settings_press(&st, keyval, ctrl, shift, alt, cmd) {
+                            return glib::Propagation::Stop;
+                        }
                         if keyval == gdk::Key::Escape {
                             sv.key("Esc");
                             return glib::Propagation::Stop;
@@ -3593,6 +4190,10 @@ fn main() -> glib::ExitCode {
                     }
                 }
 
+                if keyval == gdk::Key::Escape && !ctrl && !alt && !shift && !cmd && bulkglue::esc(&st) {
+                    return glib::Propagation::Stop;
+                }
+
                 // Completion list open: keys go to the list.
                 {
                     let ex = st.borrow().extras.clone();
@@ -3620,13 +4221,19 @@ fn main() -> glib::ExitCode {
                     let fb = st.borrow().findbar.clone();
                     if fb.is_open() {
                         let mac = keymap::is_mac();
-                        let is_find = keyval == gdk::Key::f
-                            && ((ctrl && shift && !alt) || (mac && cmd && !alt));
+                        let is_find = keymap::action_for(ctrl, shift, alt, cmd, &normalize_key(keyval), mac, &is_supported) == Some("find");
                         if is_find {
                             action_find(&st);
                             return glib::Propagation::Stop;
                         }
                         return glib::Propagation::Proceed;
+                    }
+                }
+
+                // Copy mode: the program gets no key.
+                if textglue::copy_open(&st) {
+                    if textglue::copy_key(&st, keyval, ctrl, shift, alt, cmd) {
+                        return glib::Propagation::Stop;
                     }
                 }
 
@@ -3652,6 +4259,22 @@ fn main() -> glib::ExitCode {
                     if omni.is_open() {
                         return glib::Propagation::Proceed;
                     }
+                }
+
+                // Colours or profiles picker open: let its entry handle keys.
+                if colourglue::is_open() {
+                    return glib::Propagation::Proceed;
+                }
+
+                if let Some(p) = areas::key(&st, keyval, ctrl, shift, alt, cmd) {
+                    return p;
+                }
+
+                // Keys that the user changed, own entries and the prefix key.
+                match userkeysglue::key(&st, keyval, ctrl, shift, alt, cmd) {
+                    userkeysglue::Use::Done => return glib::Propagation::Stop,
+                    userkeysglue::Use::Shell => return glib::Propagation::Proceed,
+                    userkeysglue::Use::Go => {}
                 }
 
                 // Ctrl+Enter, on a Mac Cmd+Enter: take the answer. Before the plain Enter, which would run the line.
@@ -3837,6 +4460,22 @@ fn main() -> glib::ExitCode {
                 if active {
                     focus_terminal_if_free(&st);
                 }
+                let rest = window_rest(&st);
+                crate::timers::set_rest(rest);
+            });
+});
+        }
+
+        // Window suspended -> rest state.
+        {
+            let st = state.clone();
+            win.connect_suspended_notify(move |_w| {
+ crate::crash::guard("suspended_notify", || {
+                let st2 = st.clone();
+                crate::timers::idle_add_local_once(move || {
+                    let rest = window_rest(&st2);
+                    crate::timers::set_rest(rest);
+                });
             });
 });
         }
@@ -3854,7 +4493,7 @@ fn main() -> glib::ExitCode {
         // Cursor position to the shader, 20 times a second while focused.
         {
             let st = state.clone();
-            crate::timers::timeout_add_local(Duration::from_millis(50), move || {
+            crate::timers::paced(crate::timers::Pace { front: 50, back: 0, hidden: 0 }, move || {
                 let (focused, sky, cursor) = {
                     let s = st.borrow();
                     let focused = s.window.is_active();
@@ -3880,7 +4519,14 @@ fn main() -> glib::ExitCode {
         // Keep the HUD folder in sync while the panel is visible.
         {
             let st = state.clone();
-            crate::timers::timeout_add_local(Duration::from_millis(1000), move || {
+            let hidden_ms = if crate::os::is_mac() { 1000 } else { 0 };
+            crate::timers::paced(crate::timers::Pace { front: 1000, back: 1000, hidden: hidden_ms }, move || {
+                if crate::os::is_mac() {
+                    let st2 = st.clone();
+                    crate::timers::idle_add_local_once(move || {
+                        crate::timers::set_rest(window_rest(&st2));
+                    });
+                }
                 let (hud, term) = {
                     let s = st.borrow();
                     let hidden = match &s.sky {
@@ -3899,17 +4545,17 @@ fn main() -> glib::ExitCode {
             });
         }
 
-        // Reading light: measure the active tab once a second and 80 ms after output.
+        // Reading light: measure the active tab once a second, for changes that no output tells.
         {
             let st = state.clone();
-            crate::timers::timeout_add_local(Duration::from_millis(1000), move || {
+            crate::timers::paced(crate::timers::Pace { front: 1000, back: 1000, hidden: 0 }, move || {
                 readlight::measure_and_apply(&st);
                 glib::ControlFlow::Continue
             });
         }
         {
             let st2 = state.clone();
-            crate::timers::timeout_add_local(Duration::from_millis(200), move || {
+            crate::timers::paced(crate::timers::Pace { front: 200, back: 500, hidden: 0 }, move || {
                 let (sky, hud, zen, shown, overlay) = {
                     let s = st2.borrow();
                     (
@@ -3935,7 +4581,7 @@ fn main() -> glib::ExitCode {
         {
             let st = state.clone();
             let name_window = tiled && opts_for_activate.title.is_none();
-            crate::timers::timeout_add_local(Duration::from_millis(500), move || {
+            crate::timers::paced(crate::timers::Pace { front: 500, back: 1000, hidden: 2000 }, move || {
                 let (sv, updates) = {
                     let mut s = st.borrow_mut();
                     let sv = s.strip_view.clone();
@@ -3952,6 +4598,7 @@ fn main() -> glib::ExitCode {
                 for (id, title) in updates {
                     sv.set_title(id, &title);
                 }
+                paneglue::tick(&st);
                 if name_window {
                     omarchyglue::name_window(&st);
                 }
@@ -4002,6 +4649,7 @@ fn main() -> glib::ExitCode {
             crate::timers::timeout_add_local(Duration::from_millis(5), move || {
                 let stats = s.stats();
                 if stats.frames > 0 {
+                    startline::mark("first frame of the sky seen");
                     println!("FIRST-FRAME {}", proc_start.elapsed().as_millis());
                     return glib::ControlFlow::Break;
                 }
@@ -4127,7 +4775,9 @@ fn main() -> glib::ExitCode {
         } else {
             win.set_size_request(480, 300);
         }
+        startline::mark("wired");
         win.present();
+        startline::mark("window shown");
 
         {
             let st = state.clone();
@@ -4162,26 +4812,31 @@ fn main() -> glib::ExitCode {
 
         // Config file monitor.
         {
-            let watch_off = std::env::var("VAANAM_CONFIG_WATCH")
-                .map(|v| v == "off")
-                .unwrap_or(false);
-            if !watch_off {
+            let watch = std::env::var("VAANAM_CONFIG_WATCH").unwrap_or_default();
+            if watch != "off" {
                 let dir = config_dir_path();
                 let _ = std::fs::create_dir_all(&dir);
-                let path = dir.join("config.json");
-                let file = gio::File::for_path(&path);
-                match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
-                    Ok(mon) => {
-                        let st = state.clone();
-                        mon.connect_changed(move |_m, _f, _o, _e| {
+                if watch != "look" {
+                    let path = dir.join("config.json");
+                    let file = gio::File::for_path(&path);
+                    match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+                        Ok(mon) => {
+                            let st = state.clone();
+                            mon.connect_changed(move |_m, _f, _o, _e| {
  crate::crash::guard("changed", || {
-                            schedule_config_reload(&st);
-                        });
+                                schedule_config_reload(&st);
+                            });
 });
-                        state.borrow_mut().config_monitor = Some(mon);
+                            state.borrow_mut().config_monitor = Some(mon);
+                        }
+                        Err(e) => eprintln!("vaanam-rs: config monitor: {}", e),
                     }
-                    Err(e) => eprintln!("vaanam-rs: config monitor: {}", e),
                 }
+                let st = state.clone();
+                filewatch::watch(
+                    vec![dir.join("config.json"), dir.join("local.json")],
+                    move || schedule_config_reload(&st),
+                );
             }
         }
 

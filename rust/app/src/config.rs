@@ -32,6 +32,14 @@ pub struct Config {
     pub update_check: bool,
     pub confirm_risky: bool,
     pub scrollback: i64,
+    /// Program that shows the scrollback (empty: $PAGER, else less).
+    pub scrollback_command: String,
+    /// Write the text of each new tab into a private file.
+    pub session_log: bool,
+    /// Size of a session log in MB.
+    pub session_log_mb: u32,
+    /// Days until a session log is deleted.
+    pub session_log_days: u32,
     pub shell: Option<String>,
     pub cursor_shape: String,
     pub cursor_blink: bool,
@@ -57,6 +65,22 @@ pub struct Config {
     pub one_bar: bool,
     pub badges: bool,
     pub paste_guard: bool,
+    /// What scripts may do with this window over the private socket (`vaanam ctl`).
+    pub control: String,
+    /// Which panes a script may read.
+    pub control_text: String,
+    /// Let programs copy to the clipboard and send notes (new tabs).
+    pub relay: bool,
+    /// A program may put text on the clipboard (OSC 52).
+    pub program_clipboard: bool,
+    /// A program may show a short note or its progress (OSC 9, 777, 99).
+    pub program_notes: bool,
+    /// A program may ask for exact keys (the kitty keyboard protocol).
+    pub program_keys: bool,
+    /// A program may show pictures inside the text (sixel, kitty, iTerm2 inline).
+    pub program_pictures: bool,
+    /// A program may show its own title in the tab (OSC 0, 2).
+    pub program_titles: bool,
     pub peek: bool,
     pub recap: bool,
     pub sky_stars: bool,
@@ -65,11 +89,34 @@ pub struct Config {
     pub prompt: String,
     pub meteor_every: f64,
     pub sticky: bool,
+    /// Panes without the keyboard are a little darker.
+    pub dim_panes: bool,
+    /// A new tab gets the colours, shell, text size and variables of the tab in front.
+    pub tab_keeps_profile: bool,
+    /// A line with folder and program above each pane, when there is more than one.
+    pub pane_titles: bool,
+    /// Key that shows and hides the quick window; empty is off.
+    pub quick_key: String,
+    /// The quick window hides when another window gets the keyboard.
+    pub quick_hide: bool,
+    /// Size of the quick window: "wide", "max" or "normal".
+    pub quick_size: String,
     pub cursor_trail: bool,
     pub expected_time: bool,
     pub kolam_turn: f64,
     /// "always", or "tabs": the row at the top shows only while there is more than one tab.
     pub top_row: String,
+    /// "auto", "on" or "off": less motion in the sky and cards.
+    pub reduce_motion: String,
+    /// "auto", "on" or "off": high contrast text colours.
+    pub high_contrast: String,
+    /// User key bindings as read from the file; userkeys::resolve names a wrong type.
+    pub keys: Value,
+    pub key_set: String,
+    pub key_prefix: String,
+    pub text: crate::textlook::TextLook,
+    pub profiles: Vec<crate::profiles::Profile>,
+    pub colour_rules: Vec<crate::profiles::Rule>,
 }
 
 #[derive(Clone)]
@@ -138,6 +185,10 @@ impl Config {
             update_check: true,
             confirm_risky: true,
             scrollback: 10000,
+            scrollback_command: String::new(),
+            session_log: false,
+            session_log_mb: 20,
+            session_log_days: 30,
             shell: None,
             cursor_shape: "ibeam".to_string(),
             cursor_blink: true,
@@ -163,6 +214,15 @@ impl Config {
             one_bar: true,
             badges: true,
             paste_guard: true,
+            control: "off".to_string(),
+            control_text: "own".to_string(),
+            // The relay was never tried on a real Mac: off there until it is.
+            relay: !crate::os::is_mac(),
+            program_clipboard: true,
+            program_notes: true,
+            program_keys: true,
+            program_pictures: true,
+            program_titles: true,
             peek: true,
             recap: true,
             sky_stars: true,
@@ -171,10 +231,24 @@ impl Config {
             prompt: "own".to_string(),
             meteor_every: 0.0, // a big flash over the text is for who wants it
             sticky: true,
+            dim_panes: true,
+            tab_keeps_profile: false,
+            pane_titles: true,
+            quick_key: String::new(),
+            quick_hide: true,
+            quick_size: "wide".to_string(),
             cursor_trail: true,
             expected_time: true,
             kolam_turn: 1.0,
             top_row: "always".to_string(),
+            reduce_motion: "auto".to_string(),
+            high_contrast: "auto".to_string(),
+            keys: Value::Null,
+            key_set: "vaanam".to_string(),
+            key_prefix: "Ctrl+B".to_string(),
+            text: crate::textlook::TextLook::default(),
+            profiles: Vec::new(),
+            colour_rules: Vec::new(),
         }
     }
 }
@@ -313,8 +387,34 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "confirm_risky") {
         cfg.confirm_risky = v;
     }
-    if let Some(v) = get_int(m, "scrollback") {
-        cfg.scrollback = v.max(0).min(1_000_000);
+    if let Some(v) = m.get("scrollback") {
+        cfg.scrollback = crate::scrollval::parse(v).unwrap_or(crate::scrollval::DEFAULT);
+    }
+    if let Some(v) = get_str(m, "scrollback_command") {
+        let t = v.trim();
+        let bad = t.chars().count() > 300 || t.chars().any(|c| c.is_control());
+        cfg.scrollback_command = if bad { String::new() } else { t.to_string() };
+    }
+    if let Some(v) = get_bool(m, "session_log") {
+        cfg.session_log = v;
+    }
+    if let Some(v) = m.get("session_log_mb") {
+        let n = v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64));
+        cfg.session_log_mb = match n {
+            Some(n) if (1..=2000).contains(&n) => n as u32,
+            _ => 20,
+        };
+    }
+    if let Some(v) = m.get("session_log_days") {
+        let n = v
+            .as_i64()
+            .or_else(|| v.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64));
+        cfg.session_log_days = match n {
+            Some(n) if (1..=3650).contains(&n) => n as u32,
+            _ => 30,
+        };
     }
     if let Some(v) = m.get("shell") {
         if v.is_null() {
@@ -436,6 +536,38 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "paste_guard") {
         cfg.paste_guard = v;
     }
+    if let Some(v) = get_str(m, "control") {
+        cfg.control = match v.as_str() {
+            "look" => "look".to_string(),
+            "write" => "write".to_string(),
+            "run" => "run".to_string(),
+            _ => "off".to_string(),
+        };
+    }
+    if let Some(v) = get_str(m, "control_text") {
+        cfg.control_text = match v.as_str() {
+            "all" => "all".to_string(),
+            _ => "own".to_string(),
+        };
+    }
+    if let Some(v) = get_bool(m, "relay") {
+        cfg.relay = v;
+    }
+    if let Some(v) = get_bool(m, "program_clipboard") {
+        cfg.program_clipboard = v;
+    }
+    if let Some(v) = get_bool(m, "program_notes") {
+        cfg.program_notes = v;
+    }
+    if let Some(v) = get_bool(m, "program_keys") {
+        cfg.program_keys = v;
+    }
+    if let Some(v) = get_bool(m, "program_pictures") {
+        cfg.program_pictures = v;
+    }
+    if let Some(v) = get_bool(m, "program_titles") {
+        cfg.program_titles = v;
+    }
     if let Some(v) = get_bool(m, "peek") {
         cfg.peek = v;
     }
@@ -454,6 +586,22 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_str(m, "top_row") {
         cfg.top_row = if v == "tabs" { v } else { "always".to_string() };
     }
+    if let Some(v) = get_str(m, "reduce_motion") {
+        cfg.reduce_motion = match v.as_str() {
+            "auto" => "auto".to_string(),
+            "on" => "on".to_string(),
+            "off" => "off".to_string(),
+            _ => "auto".to_string(),
+        };
+    }
+    if let Some(v) = get_str(m, "high_contrast") {
+        cfg.high_contrast = match v.as_str() {
+            "auto" => "auto".to_string(),
+            "on" => "on".to_string(),
+            "off" => "off".to_string(),
+            _ => "auto".to_string(),
+        };
+    }
     if let Some(v) = get_bool(m, "reading_light") {
         cfg.reading_light = v;
     }
@@ -469,6 +617,36 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     if let Some(v) = get_bool(m, "sticky") {
         cfg.sticky = v;
     }
+    if let Some(v) = get_bool(m, "dim_panes") {
+        cfg.dim_panes = v;
+    }
+    if let Some(v) = get_bool(m, "tab_keeps_profile") {
+        cfg.tab_keeps_profile = v;
+    }
+    if let Some(v) = get_bool(m, "pane_titles") {
+        cfg.pane_titles = v;
+    }
+    if let Some(v) = get_str(m, "quick_key") {
+        let t = v.trim();
+        cfg.quick_key = if t.is_empty() {
+            String::new()
+        } else if crate::quick::trigger(t).is_some() {
+            t.to_string()
+        } else {
+            String::new()
+        };
+    }
+    if let Some(v) = get_bool(m, "quick_hide") {
+        cfg.quick_hide = v;
+    }
+    if let Some(v) = get_str(m, "quick_size") {
+        let t = v.trim().to_ascii_lowercase();
+        cfg.quick_size = match t.as_str() {
+            "max" => "max".to_string(),
+            "normal" => "normal".to_string(),
+            _ => "wide".to_string(),
+        };
+    }
     if let Some(v) = get_bool(m, "cursor_trail") {
         cfg.cursor_trail = v;
     }
@@ -477,6 +655,42 @@ fn apply_layer(cfg: &mut Config, m: &Map<String, Value>) {
     }
     if let Some(v) = get_f64(m, "kolam_turn") {
         cfg.kolam_turn = v.max(0.0).min(5.0);
+    }
+    if let Some(v) = m.get("keys") {
+        if !v.is_null() {
+            if let Some(obj) = v.as_object() {
+                if let Some(cur) = cfg.keys.as_object_mut() {
+                    for (k, val) in obj {
+                        cur.insert(k.clone(), val.clone());
+                    }
+                } else {
+                    cfg.keys = v.clone();
+                }
+            } else {
+                cfg.keys = v.clone();
+            }
+        }
+    }
+    if let Some(v) = get_str(m, "key_set") {
+        let t = v.trim();
+        cfg.key_set = if t.is_empty() {
+            "vaanam".to_string()
+        } else {
+            t.to_string()
+        };
+    }
+    if let Some(v) = get_str(m, "key_prefix") {
+        let t = v.trim();
+        if !t.is_empty() {
+            cfg.key_prefix = t.to_string();
+        }
+    }
+    cfg.text.read(m);
+    if m.contains_key("profiles") {
+        cfg.profiles = crate::profiles::parse_profiles(m.get("profiles"));
+    }
+    if m.contains_key("colour_rules") {
+        cfg.colour_rules = crate::profiles::parse_rules(m.get("colour_rules"));
     }
 }
 
@@ -549,7 +763,10 @@ pub(crate) fn read_json_or_empty(path: &Path) -> Result<Map<String, Value>, Stri
 }
 
 pub fn save_theme(name: &str) {
-    let dir = config_dir();
+    save_theme_in(&config_dir(), name);
+}
+
+pub fn save_theme_in(dir: &Path, name: &str) {
     let path = dir.join("config.json");
     let mut map = match read_json_or_empty(&path) {
         Ok(m) => m,
@@ -575,8 +792,6 @@ pub fn save_theme(name: &str) {
 mod tests {
     use super::*;
 
-    /// Tests that change the environment run one after the other.
-    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn tmp_dir(tag: &str) -> PathBuf {
@@ -752,10 +967,7 @@ mod tests {
             d.join("config.json"),
             r#"{"theme":"sky","fps":60,"custom":{"a":1}}"#,
         );
-        // save_theme uses config_dir(); point it at our temp dir via env.
-        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("VAANAM_CONFIG_DIR", &d);
-        save_theme("nebula");
+        save_theme_in(&d, "nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         assert_eq!(v.get("theme").and_then(|x| x.as_str()), Some("nebula"));
@@ -764,7 +976,6 @@ mod tests {
             v.get("custom").and_then(|x| x.get("a")).and_then(|x| x.as_i64()),
             Some(1)
         );
-        std::env::remove_var("VAANAM_CONFIG_DIR");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -965,12 +1176,9 @@ mod tests {
         let d = tmp_dir("savebad");
         let original = "{not json";
         let _ = fs::write(d.join("config.json"), original);
-        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("VAANAM_CONFIG_DIR", &d);
-        save_theme("nebula");
+        save_theme_in(&d, "nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
         assert_eq!(text, original);
-        std::env::remove_var("VAANAM_CONFIG_DIR");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -979,12 +1187,9 @@ mod tests {
         let d = tmp_dir("savearr");
         let original = "[1,2,3]";
         let _ = fs::write(d.join("config.json"), original);
-        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("VAANAM_CONFIG_DIR", &d);
-        save_theme("nebula");
+        save_theme_in(&d, "nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
         assert_eq!(text, original);
-        std::env::remove_var("VAANAM_CONFIG_DIR");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -992,13 +1197,10 @@ mod tests {
     fn save_theme_empty_file_counts_as_missing() {
         let d = tmp_dir("saveempty");
         let _ = fs::write(d.join("config.json"), "   \n");
-        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("VAANAM_CONFIG_DIR", &d);
-        save_theme("nebula");
+        save_theme_in(&d, "nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
         let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
         assert_eq!(v.get("theme").and_then(|x| x.as_str()), Some("nebula"));
-        std::env::remove_var("VAANAM_CONFIG_DIR");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1008,12 +1210,9 @@ mod tests {
         let d = tmp_dir("savetrail");
         let original = r#"{"theme":"sky","fps":60,"ai":{"api_key":"secret"},}"#;
         let _ = fs::write(d.join("config.json"), original);
-        let _one = ENV.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("VAANAM_CONFIG_DIR", &d);
-        save_theme("nebula");
+        save_theme_in(&d, "nebula");
         let text = fs::read_to_string(d.join("config.json")).unwrap_or_default();
         assert_eq!(text, original);
-        std::env::remove_var("VAANAM_CONFIG_DIR");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1028,6 +1227,71 @@ mod tests {
         let _ = fs::write(d.join("config.json"), r#"{"meteor_every":999}"#);
         let c = load_from(&d);
         assert!((c.meteor_every - 120.0).abs() < 1e-6);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn dim_panes_and_pane_titles_parse() {
+        let d = tmp_dir("panes");
+        let c = load_from(&d);
+        assert!(c.dim_panes);
+        assert!(c.pane_titles);
+        let _ = fs::write(d.join("config.json"), r#"{"dim_panes":false,"pane_titles":false}"#);
+        let c = load_from(&d);
+        assert!(!c.dim_panes);
+        assert!(!c.pane_titles);
+        let _ = fs::write(d.join("config.json"), r#"{"dim_panes":"no","pane_titles":"no"}"#);
+        let c = load_from(&d);
+        assert!(c.dim_panes);
+        assert!(c.pane_titles);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tab_keeps_profile_parse() {
+        let d = tmp_dir("tabprofile");
+        let c = load_from(&d);
+        assert!(!c.tab_keeps_profile);
+        let _ = fs::write(d.join("config.json"), r#"{"tab_keeps_profile":true}"#);
+        let c = load_from(&d);
+        assert!(c.tab_keeps_profile);
+        let _ = fs::write(d.join("config.json"), r#"{"tab_keeps_profile":"yes"}"#);
+        let c = load_from(&d);
+        assert!(!c.tab_keeps_profile);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn quick_settings_parse() {
+        let d = tmp_dir("quick");
+        let c = load_from(&d);
+        assert_eq!(c.quick_key, "");
+        assert!(c.quick_hide);
+        assert_eq!(c.quick_size, "wide");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"quick_key":"  Ctrl+Alt+Space  ","quick_hide":false,"quick_size":"MAX"}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.quick_key, "Ctrl+Alt+Space");
+        assert!(!c.quick_hide);
+        assert_eq!(c.quick_size, "max");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"quick_key":"Ctrl+Alt+","quick_hide":"no","quick_size":"huge"}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.quick_key, "");
+        assert!(c.quick_hide);
+        assert_eq!(c.quick_size, "wide");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"quick_key":5,"quick_hide":1,"quick_size":true}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.quick_key, "");
+        assert!(c.quick_hide);
+        assert_eq!(c.quick_size, "wide");
         let _ = fs::remove_dir_all(&d);
     }
 
@@ -1085,6 +1349,80 @@ mod tests {
     }
 
     #[test]
+    fn text_look_and_profiles_parse() {
+        let d = tmp_dir("textlook");
+        let _ = fs::write(
+            d.join("config.json"),
+            r##"{"colours":"nord","colours_light":"solarized","text_ground":"half","min_contrast":4.5,"font_fallback":"Noto, DejaVu","font_weight":"bold","line_height":1.2,"cell_width":1.1,"bold_bright":true,"text_blink":false,"cursor_colour":"#ff0000","profiles":[{"name":"work","shell":"/bin/zsh"}],"colour_rules":[{"host":"*.example.com","colours":"nord"}]}"##,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.text.colours, "nord");
+        assert_eq!(c.text.colours_light, "solarized");
+        assert!((c.text.min_contrast - 4.5).abs() < 1e-6);
+        assert!((c.text.line_height - 1.2).abs() < 1e-6);
+        assert!((c.text.cell_width - 1.1).abs() < 1e-6);
+        assert!(c.text.bold_bright);
+        assert!(!c.text.text_blink);
+        assert_eq!(c.text.cursor_colour, "#ff0000");
+        assert_eq!(c.profiles.len(), 1);
+        assert_eq!(c.profiles[0].name, "work");
+        assert_eq!(c.colour_rules.len(), 1);
+        assert_eq!(c.colour_rules[0].colours, "nord");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn text_look_and_profiles_wrong_types() {
+        let d = tmp_dir("textlookbad");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"colours":123,"colours_light":false,"text_ground":5,"min_contrast":"high","font_fallback":[],"font_weight":7,"line_height":"tall","cell_width":true,"bold_bright":"yes","text_blink":1,"cursor_colour":42,"profiles":"nope","colour_rules":5}"#,
+        );
+        let c = load_from(&d);
+        assert!(c.text.colours.is_empty());
+        assert!(c.text.colours_light.is_empty());
+        assert!(c.text.cursor_colour.is_empty());
+        assert!(c.profiles.is_empty());
+        assert!(c.colour_rules.is_empty());
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn program_keys_default_and_parse() {
+        let d = tmp_dir("programs");
+        let c = load_from(&d);
+        assert_eq!(c.relay, !crate::os::is_mac());
+        assert!(c.program_clipboard);
+        assert!(c.program_notes);
+        assert!(c.program_keys);
+        assert!(c.program_pictures);
+        assert!(c.program_titles);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"relay":false,"program_clipboard":false,"program_notes":false,"program_keys":false,"program_pictures":false,"program_titles":false}"#,
+        );
+        let c = load_from(&d);
+        assert!(!c.relay);
+        assert!(!c.program_clipboard);
+        assert!(!c.program_notes);
+        assert!(!c.program_keys);
+        assert!(!c.program_pictures);
+        assert!(!c.program_titles);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"relay":"yes","program_clipboard":1,"program_notes":"no","program_keys":"no","program_pictures":"no","program_titles":"no"}"#,
+        );
+        let c = load_from(&d);
+        assert!(c.relay);
+        assert!(c.program_clipboard);
+        assert!(c.program_notes);
+        assert!(c.program_keys);
+        assert!(c.program_pictures);
+        assert!(c.program_titles);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
     fn a_linked_settings_file_stays_a_link() {
         let d = std::env::temp_dir().join(format!("vaanam-link-{}", std::process::id()));
         std::fs::create_dir_all(d.join("dotfiles")).unwrap();
@@ -1095,5 +1433,255 @@ mod tests {
         assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(std::fs::read_to_string(&real).unwrap(), "{\"theme\": \"ember\"}");
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keys_defaults() {
+        let d = tmp_dir("keysdef");
+        let c = load_from(&d);
+        assert!(c.keys.is_null());
+        assert_eq!(c.key_set, "vaanam");
+        assert_eq!(c.key_prefix, "Ctrl+B");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keys_two_layers_merge() {
+        let d = tmp_dir("keysmerge");
+        let _ = fs::write(d.join("config.json"), r#"{"keys":{"a":"x","b":"y"}}"#);
+        let _ = fs::write(d.join("local.json"), r#"{"keys":{"b":"z","c":"w"}}"#);
+        let c = load_from(&d);
+        let obj = c.keys.as_object().expect("keys is an object");
+        assert_eq!(obj.get("a").and_then(|v| v.as_str()), Some("x"));
+        assert_eq!(obj.get("b").and_then(|v| v.as_str()), Some("z"));
+        assert_eq!(obj.get("c").and_then(|v| v.as_str()), Some("w"));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn key_set_and_prefix_wrong_types_fall_back() {
+        let d = tmp_dir("keysbad");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"key_set":5,"key_prefix":["Ctrl+B"]}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.key_set, "vaanam");
+        assert_eq!(c.key_prefix, "Ctrl+B");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"key_set":"tmux","key_prefix":"  Alt+X  "}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.key_set, "tmux");
+        assert_eq!(c.key_prefix, "Alt+X");
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"key_set":"other","key_prefix":"   "}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.key_set, "other");
+        assert_eq!(c.key_prefix, "Ctrl+B");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn keys_number_is_kept() {
+        let d = tmp_dir("keysnum");
+        let _ = fs::write(d.join("config.json"), r#"{"keys":5}"#);
+        let c = load_from(&d);
+        assert_eq!(c.keys, serde_json::json!(5));
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scrollback_parse_and_unlimited() {
+        let d = tmp_dir("scrollback");
+        let cases: &[(&str, i64)] = &[
+            (r#"{"scrollback":-1}"#, -1),
+            (r#"{"scrollback":"unlimited"}"#, -1),
+            (r#"{"scrollback":-5}"#, 10000),
+            (r#"{"scrollback":"x"}"#, 10000),
+            (r#"{"scrollback":5000000}"#, 5000000),
+            (r#"{"scrollback":0}"#, 0),
+        ];
+        for (raw, want) in cases {
+            let _ = fs::write(d.join("config.json"), raw);
+            assert_eq!(load_from(&d).scrollback, *want, "scrollback={}", raw);
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn scrollback_command_parse() {
+        let d = tmp_dir("sbcmd");
+        assert_eq!(load_from(&d).scrollback_command, "");
+        let _ = fs::write(d.join("config.json"), r#"{"scrollback_command":"  nvim -R  "}"#);
+        assert_eq!(load_from(&d).scrollback_command, "nvim -R");
+        let _ = fs::write(d.join("config.json"), r#"{"scrollback_command":123}"#);
+        assert_eq!(load_from(&d).scrollback_command, "");
+        let long = "a".repeat(301);
+        let _ = fs::write(
+            d.join("config.json"),
+            serde_json::json!({"scrollback_command": long}).to_string(),
+        );
+        assert_eq!(load_from(&d).scrollback_command, "");
+        let _ = fs::write(d.join("config.json"), r#"{"scrollback_command":"less\nmore"}"#);
+        assert_eq!(load_from(&d).scrollback_command, "");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn session_log_parse() {
+        let d = tmp_dir("sessionlog");
+        let c = load_from(&d);
+        assert!(!c.session_log);
+        assert_eq!(c.session_log_mb, 20);
+        assert_eq!(c.session_log_days, 30);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"session_log":true,"session_log_mb":50,"session_log_days":7}"#,
+        );
+        let c = load_from(&d);
+        assert!(c.session_log);
+        assert_eq!(c.session_log_mb, 50);
+        assert_eq!(c.session_log_days, 7);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"session_log":"yes","session_log_mb":0,"session_log_days":0}"#,
+        );
+        let c = load_from(&d);
+        assert!(!c.session_log);
+        assert_eq!(c.session_log_mb, 20);
+        assert_eq!(c.session_log_days, 30);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"session_log_mb":9999,"session_log_days":99999}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.session_log_mb, 20);
+        assert_eq!(c.session_log_days, 30);
+        let _ = fs::write(
+            d.join("config.json"),
+            r#"{"session_log_mb":2000,"session_log_days":3650}"#,
+        );
+        let c = load_from(&d);
+        assert_eq!(c.session_log_mb, 2000);
+        assert_eq!(c.session_log_days, 3650);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn control_default_and_parse() {
+        let d = tmp_dir("control");
+        let c = load_from(&d);
+        assert_eq!(c.control, "off");
+        assert_eq!(c.control_text, "own");
+        for (raw, want) in [
+            ("off", "off"),
+            ("look", "look"),
+            ("write", "write"),
+            ("run", "run"),
+            ("Run", "off"),
+            ("RUN", "off"),
+            ("", "off"),
+        ] {
+            let _ = fs::write(
+                d.join("config.json"),
+                serde_json::json!({"control": raw}).to_string(),
+            );
+            assert_eq!(load_from(&d).control, want, "control={:?}", raw);
+        }
+        for raw in [serde_json::json!(true), serde_json::json!(1), Value::Null] {
+            let _ = fs::write(
+                d.join("config.json"),
+                serde_json::json!({"control": raw}).to_string(),
+            );
+            assert_eq!(load_from(&d).control, "off");
+        }
+        for (raw, want) in [
+            ("own", "own"),
+            ("all", "all"),
+            ("All", "own"),
+            ("ALL", "own"),
+            ("", "own"),
+        ] {
+            let _ = fs::write(
+                d.join("config.json"),
+                serde_json::json!({"control_text": raw}).to_string(),
+            );
+            assert_eq!(load_from(&d).control_text, want, "control_text={:?}", raw);
+        }
+        for raw in [serde_json::json!(true), serde_json::json!(1), Value::Null] {
+            let _ = fs::write(
+                d.join("config.json"),
+                serde_json::json!({"control_text": raw}).to_string(),
+            );
+            assert_eq!(load_from(&d).control_text, "own");
+        }
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn no_test_changes_the_environment() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let set_var = concat!("set_", "var(");
+        let remove_var = concat!("remove_", "var(");
+        let mut hits: Vec<String> = Vec::new();
+        let entries = fs::read_dir(&dir).expect("cannot read src folder");
+        let mut modules_searched = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("rs") {
+                continue;
+            }
+            let name = path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let text = match fs::read_to_string(&path) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            let whole = name == "window_tests.rs" || name == "fuzz_tests.rs";
+            if whole {
+                modules_searched += 1;
+                for (i, line) in lines.iter().enumerate() {
+                    if line.contains(set_var) || line.contains(remove_var) {
+                        hits.push(format!("{}:{}", name, i + 1));
+                    }
+                }
+                continue;
+            }
+            let mut i = 0;
+            while i < lines.len() {
+                if lines[i].trim() == "#[cfg(test)]" {
+                    if i + 1 < lines.len() {
+                        let next = lines[i + 1].trim_start();
+                        if next.starts_with("mod ") && next.ends_with('{') {
+                            modules_searched += 1;
+                            let mut j = i + 2;
+                            while j < lines.len() && lines[j] != "}" {
+                                if lines[j].contains(set_var) || lines[j].contains(remove_var) {
+                                    hits.push(format!("{}:{}", name, j + 1));
+                                }
+                                j += 1;
+                            }
+                            i = j + 1;
+                            continue;
+                        }
+                    }
+                }
+                i += 1;
+            }
+        }
+        assert!(
+            modules_searched >= 50,
+            "only {} test modules searched",
+            modules_searched
+        );
+        assert!(hits.is_empty(), "tests change the environment: {:?}", hits);
     }
 }

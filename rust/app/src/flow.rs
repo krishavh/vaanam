@@ -50,6 +50,27 @@ fn fix_end_row(rec_end_row: Option<i64>, cursor_row: i64) -> i64 {
     rec_end_row.unwrap_or(cursor_row)
 }
 
+/// True when a folder text names a folder on another computer: not empty and
+/// not starting with `/` or `~`.
+pub fn is_far_folder(cwd: &str) -> bool {
+    match cwd.chars().next() {
+        Some(c) => c != '/' && c != '~',
+        None => false,
+    }
+}
+
+/// The folder text stored with a star: local folder, or `HOST:/folder` /
+/// `HOST:` for a far shell.
+fn star_folder(rec: &cmdlog::Rec) -> String {
+    match &rec.far {
+        Some(host) => match &rec.cwd {
+            Some(folder) if !folder.is_empty() => format!("{}:{}", host, folder),
+            _ => format!("{}:", host),
+        },
+        None => rec.cwd.clone().unwrap_or_default(),
+    }
+}
+
 pub fn utc_offset_now() -> i64 {
     match glib::DateTime::now_local() {
         Ok(dt) => dt.utc_offset().as_seconds(),
@@ -348,6 +369,7 @@ pub struct Flow {
     last_fix: Cell<bool>,
     moon: Cell<Option<f32>>,
     moon_driver: Cell<Option<i32>>,
+    last_far_star: Cell<Option<std::time::Instant>>,
     gen: Cell<u64>,
     gens: RefCell<HashMap<i32, u64>>,
     eta_labels: RefCell<HashMap<i32, gtk4::Label>>,
@@ -378,6 +400,9 @@ impl Flow {
         }
         let mut oracle = oracle::Oracle::new();
         for s in store.all() {
+            if is_far_folder(&s.cwd) {
+                continue;
+            }
             let seen = oracle::Seen {
                 line: s.line.clone(),
                 cwd: s.cwd.clone(),
@@ -398,6 +423,7 @@ impl Flow {
             last_fix: Cell::new(false),
             moon: Cell::new(None),
             moon_driver: Cell::new(None),
+            last_far_star: Cell::new(None),
             gen: Cell::new(0),
             gens: RefCell::new(HashMap::new()),
             eta_labels: RefCell::new(HashMap::new()),
@@ -428,6 +454,14 @@ impl Flow {
         *self.last_hint.borrow_mut() = hint;
         self.last_fix.set(fix);
         term.ghost().set_offer(o);
+    }
+}
+
+/// True when a far star may be stored: the first one, or 100 ms after the last.
+fn far_star_ok(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    match last {
+        None => true,
+        Some(t) => now.saturating_duration_since(t) >= std::time::Duration::from_millis(100),
     }
 }
 
@@ -616,7 +650,8 @@ fn start_eta(
             let elapsed_ms = (now_secs() - start_secs).max(0) * 1000;
             let lines = recent_lines(&term, 6);
             let refs: Vec<&str> = lines.iter().map(|s| s.as_str()).collect();
-            let real = tracker.borrow_mut().feed(&refs);
+            let fed = tracker.borrow_mut().feed(&refs);
+            let real = term.wire().progress().or(fed);
             let p = match real {
                 Some(v) => Some(v),
                 None => match guess.as_ref().as_ref() {
@@ -742,7 +777,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                         })
                         .collect();
                     let now = now_secs();
-                    let cwd = rec.cwd.clone().unwrap_or_default();
+                    let cwd = star_folder(rec);
                     eta::guess(&rec.line, &cwd, &past, now)
                 } else {
                     None
@@ -751,6 +786,9 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
             }
         }
         ShellEv::Prompt => {
+            if term.place().far().is_some() {
+                return;
+            }
             let cfg = state.borrow().cfg.clone();
             let scripted = state.borrow().input_locked.get();
             let test_flow = std::env::var("VAANAM_TEST_FLOW")
@@ -774,6 +812,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                         store
                             .all()
                             .iter()
+                            .filter(|s| !is_far_folder(&s.cwd))
                             .map(|s| (s.t, s.ms, s.exit, s.line.clone(), s.cwd.clone()))
                             .collect()
                     };
@@ -894,24 +933,31 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
             let test_flow = std::env::var("VAANAM_TEST_FLOW")
                 .map(|v| v == "1")
                 .unwrap_or(false);
-            if cfg.day_stars && !remote && (!scripted || test_flow) {
-                let star = Star {
-                    t: now_secs(),
-                    ms: rec.ms,
-                    exit,
-                    line: rec.line.clone(),
-                    cwd: rec.cwd.clone().unwrap_or_default(),
-                };
-                flow.store.borrow_mut().add(star);
-                refresh_daysky(state, rec.ms, cfg.sky_moments);
-                crate::kolamglue::refresh(state);
+            if cfg.day_stars && (rec.far.is_some() || !remote) && (!scripted || test_flow) {
+                let now_i = std::time::Instant::now();
+                let far_ok = rec.far.is_none() || far_star_ok(flow.last_far_star.get(), now_i);
+                if far_ok {
+                    if rec.far.is_some() {
+                        flow.last_far_star.set(Some(now_i));
+                    }
+                    let star = Star {
+                        t: now_secs(),
+                        ms: rec.ms,
+                        exit,
+                        line: rec.line.clone(),
+                        cwd: star_folder(rec),
+                    };
+                    flow.store.borrow_mut().add(star);
+                    refresh_daysky(state, rec.ms, cfg.sky_moments);
+                    crate::kolamglue::refresh(state);
+                }
             } else if !scripted {
                 crate::kolamglue::command_not_kept(state);
             }
 
-            let pane = term.pid();
-            {
-                let cwd = rec.cwd.clone().unwrap_or_default();
+            if rec.far.is_none() {
+                let pane = term.pid();
+                let cwd = star_folder(rec);
                 let seen = oracle::Seen {
                     line: rec.line.clone(),
                     cwd,
@@ -925,7 +971,11 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                 if cfg.fix_it {
                     let rec_n = rec.n;
                     let line_c = rec.line.clone();
-                    let cwd_c = rec.cwd.clone().unwrap_or_default();
+                    let cwd_c = if rec.far.is_some() {
+                        String::new()
+                    } else {
+                        rec.cwd.clone().unwrap_or_default()
+                    };
                     let end_row = fix_end_row(rec.end_row, term.widget().cursor_position().1);
                     let state_w = Rc::downgrade(state);
                     let term_w = Rc::downgrade(term);
@@ -972,7 +1022,7 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                                     Err(_) => None,
                                 };
                                 let Some(term) = term_w.upgrade() else { return glib::ControlFlow::Break };
-                                if term.log().last().map(|r| r.n) != Some(rec_n) || term.log().running().is_some() {
+                                if term.log().last().map(|r| r.n) != Some(rec_n) || !term.log().at_prompt() {
                                     return glib::ControlFlow::Break; // another command by now
                                 }
                                 flow.set_offer(
@@ -991,12 +1041,12 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                     flow.set_offer(term, None);
                 }
             } else {
-                if cfg.next_step {
+                if cfg.next_step && rec.far.is_none() {
                     let cwd = rec.cwd.clone();
                     let now = now_secs();
                     let seen = oracle::Seen {
                         line: rec.line.clone(),
-                        cwd: cwd.clone().unwrap_or_default(),
+                        cwd: star_folder(rec),
                         t: now,
                         ok: exit == 0,
                     };
@@ -1038,6 +1088,13 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
             };
             let acfg = AlertCfg::defaults();
             let alert = alertrules::decide(&ended, &acfg);
+            crate::voiceglue::voice_command_ended(
+                state,
+                term.pid(),
+                &rec.line,
+                rec.exit,
+                (rec.ms.max(0) / 1000) as u64,
+            );
             let alert_name = match alert {
                 Alert::None => "none",
                 Alert::Toast => "toast",
@@ -1054,35 +1111,48 @@ pub fn on_shell(state: &Rc<RefCell<State>>, term: &Rc<Term>, ev: &ShellEv) {
                     Alert::Desktop => {
                         let title = alertrules::title(&ended);
                         let body = rec.line.clone();
-                        if crate::os::is_mac() {
-                            let mut cmd = std::process::Command::new("/usr/bin/osascript");
-                            cmd.arg("-e")
-                                .arg("on run argv")
-                                .arg("-e")
-                                .arg("display notification (item 2 of argv) with title (item 1 of argv)")
-                                .arg("-e")
-                                .arg("end run")
-                                .arg(&title)
-                                .arg(&body);
-                            match cmd.spawn() {
-                                Ok(mut child) => {
-                                    std::thread::spawn(move || {
-                                        let _ = child.wait();
-                                    });
-                                }
-                                Err(e) => eprintln!("vaanam-rs: osascript: {}", e),
-                            }
-                        } else {
-                            let app = state.borrow().window.application();
-                            if let Some(app) = app {
-                                let n = gio::Notification::new(&title);
-                                n.set_body(Some(&body));
-                                app.send_notification(Some("vaanam"), &n);
-                            }
-                        }
+                        desktop_note(state, &title, &body);
                     }
                 }
             }
+        }
+    }
+}
+
+fn note_args(title: &str, body: &str) -> Vec<String> {
+    vec![
+        "-e".to_string(),
+        "on run argv".to_string(),
+        "-e".to_string(),
+        "display notification (item 2 of argv) with title (item 1 of argv)".to_string(),
+        "-e".to_string(),
+        "end run".to_string(),
+        "--".to_string(),
+        title.to_string(),
+        body.to_string(),
+    ]
+}
+
+pub(crate) fn desktop_note(state: &Rc<RefCell<State>>, title: &str, body: &str) {
+    if crate::os::is_mac() {
+        let mut cmd = std::process::Command::new("/usr/bin/osascript");
+        for a in note_args(title, body) {
+            cmd.arg(a);
+        }
+        match cmd.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(e) => eprintln!("vaanam-rs: osascript: {}", e),
+        }
+    } else {
+        let app = state.borrow().window.application();
+        if let Some(app) = app {
+            let n = gio::Notification::new(title);
+            n.set_body(Some(body));
+            app.send_notification(Some("vaanam"), &n);
         }
     }
 }
@@ -1287,5 +1357,36 @@ mod tests {
     fn fix_end_row_is_captured_at_end() {
         assert_eq!(fix_end_row(Some(42), 99), 42);
         assert_eq!(fix_end_row(None, 99), 99);
+    }
+
+    #[test]
+    fn far_star_throttle() {
+        let t0 = std::time::Instant::now();
+        assert!(far_star_ok(None, t0));
+        assert!(!far_star_ok(Some(t0), t0));
+        assert!(!far_star_ok(Some(t0), t0 + std::time::Duration::from_millis(99)));
+        assert!(far_star_ok(Some(t0), t0 + std::time::Duration::from_millis(100)));
+        assert!(far_star_ok(Some(t0), t0 + std::time::Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn far_folder_detection() {
+        assert!(!is_far_folder(""));
+        assert!(!is_far_folder("/home/u/proj"));
+        assert!(!is_far_folder("~/proj"));
+        assert!(is_far_folder("host:/srv/app"));
+        assert!(is_far_folder("host:"));
+        assert!(is_far_folder("box"));
+    }
+
+    #[test]
+    fn note_args_puts_dashdash_before_title() {
+        let args = note_args("Tests", "all green");
+        let pos = args.iter().position(|a| a == "--").expect("-- present");
+        assert_eq!(args.get(pos + 1).map(|s| s.as_str()), Some("Tests"));
+        assert_eq!(args.get(pos + 2).map(|s| s.as_str()), Some("all green"));
+        let args2 = note_args("-e", "x");
+        let pos2 = args2.iter().position(|a| a == "--").expect("-- present");
+        assert_eq!(args2.get(pos2 + 1).map(|s| s.as_str()), Some("-e"));
     }
 }

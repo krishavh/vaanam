@@ -23,6 +23,10 @@ pub struct Found {
     pub shell: Option<String>,
     pub opacity: Option<f64>,
     pub installed_only: bool,
+    pub keys: Option<Value>,
+    pub key_prefix: Option<String>,
+    pub keys_note: String,
+    pub keys_skipped: Vec<String>,
 }
 
 fn strip_quotes(s: &str) -> &str {
@@ -256,7 +260,7 @@ pub fn parse_ptyxis(text: &str) -> Found {
     if let Some((_, m)) = profile {
         if let Some(v) = m.get("limit-scrollback") {
             if v.eq_ignore_ascii_case("false") {
-                f.scrollback = Some(1_000_000);
+                f.scrollback = Some(-1);
             }
         }
         if f.scrollback.is_none() {
@@ -318,7 +322,7 @@ pub(crate) fn parse_gnome(text: &str) -> Found {
         }
         if let Some(v) = m.get("scrollback-unlimited") {
             if v.eq_ignore_ascii_case("true") {
-                f.scrollback = Some(1_000_000);
+                f.scrollback = Some(-1);
             }
         }
         if f.scrollback.is_none() {
@@ -488,6 +492,11 @@ pub(crate) fn parse_kitty(text: &str) -> Found {
             _ => {}
         }
     }
+    let imp = crate::importkeys::kitty(text);
+    f.keys = imp.to_value();
+    f.key_prefix = imp.prefix();
+    f.keys_note = imp.describe();
+    f.keys_skipped = imp.skipped.clone();
     f
 }
 
@@ -612,6 +621,11 @@ pub(crate) fn parse_ghostty(text: &str) -> Found {
             }
         }
     }
+    let imp = crate::importkeys::ghostty(text);
+    f.keys = imp.to_value();
+    f.key_prefix = imp.prefix();
+    f.keys_note = imp.describe();
+    f.keys_skipped = imp.skipped.clone();
     f
 }
 
@@ -644,6 +658,11 @@ pub(crate) fn parse_wezterm(text: &str) -> Found {
     ) {
         f.opacity = parse_f64_opt(&v).map(|x| x.clamp(0.0, 1.0));
     }
+    let imp = crate::importkeys::wezterm(text);
+    f.keys = imp.to_value();
+    f.key_prefix = imp.prefix();
+    f.keys_note = imp.describe();
+    f.keys_skipped = imp.skipped.clone();
     f
 }
 
@@ -685,7 +704,7 @@ pub(crate) fn parse_konsole_profile(text: &str) -> Found {
         } else if name.eq_ignore_ascii_case("Scrolling") {
             if let Some(mode) = m.get("HistoryMode") {
                 if mode.trim() == "2" {
-                    f.scrollback = Some(1_000_000);
+                    f.scrollback = Some(-1);
                 }
             }
             if f.scrollback.is_none() {
@@ -773,7 +792,7 @@ pub(crate) fn parse_iterm2(text: &str) -> Found {
     }
     if let Some(v) = json_bool(profile, "Unlimited Scrollback") {
         if v {
-            f.scrollback = Some(1_000_000);
+            f.scrollback = Some(-1);
         }
     }
     if f.scrollback.is_none() {
@@ -862,6 +881,7 @@ fn has_any_value(f: &Found) -> bool {
         || f.cursor_blink.is_some()
         || f.shell.is_some()
         || f.opacity.is_some()
+        || f.keys.is_some()
 }
 
 fn push_if_any(out: &mut Vec<Found>, mut f: Found, path: String) {
@@ -1170,6 +1190,12 @@ pub fn merge(found: &[Found]) -> Found {
         if m.opacity.is_none() {
             m.opacity = f.opacity;
         }
+        if m.keys.is_none() && f.keys.is_some() {
+            m.keys = f.keys.clone();
+            m.key_prefix = f.key_prefix.clone();
+            m.keys_note = f.keys_note.clone();
+            m.keys_skipped = f.keys_skipped.clone();
+        }
     }
     m
 }
@@ -1185,7 +1211,7 @@ pub fn to_config_patch(f: &Found) -> Value {
         map.insert("font_scale".to_string(), serde_json::json!(scale));
     }
     if let Some(sb) = f.scrollback {
-        let sb = sb.clamp(500, 1_000_000);
+        let sb = crate::scrollval::from_other(sb);
         map.insert("scrollback".to_string(), serde_json::json!(sb));
     }
     if let Some(shape) = &f.cursor_shape {
@@ -1201,6 +1227,12 @@ pub fn to_config_patch(f: &Found) -> Value {
     if let Some(op) = f.opacity {
         let op = op.clamp(0.3, 1.0);
         map.insert("opacity".to_string(), serde_json::json!(op));
+    }
+    if let Some(keys) = &f.keys {
+        map.insert("keys".to_string(), keys.clone());
+        if let Some(prefix) = &f.key_prefix {
+            map.insert("key_prefix".to_string(), Value::String(prefix.clone()));
+        }
     }
     Value::Object(map)
 }
@@ -1240,7 +1272,11 @@ fn describe_found(f: &Found) -> String {
         (None, None) => {}
     }
     if let Some(sb) = f.scrollback {
-        parts.push(format!("scrollback={}", sb));
+        if sb == -1 {
+            parts.push("scrollback=no limit".to_string());
+        } else {
+            parts.push(format!("scrollback={}", sb));
+        }
     }
     if let Some(c) = &f.cursor_shape {
         parts.push(format!("cursor={}", c));
@@ -1253,6 +1289,9 @@ fn describe_found(f: &Found) -> String {
     }
     if let Some(o) = f.opacity {
         parts.push(format!("opacity={:.2}", o));
+    }
+    if !f.keys_note.is_empty() {
+        parts.push(format!("keys: {}", f.keys_note));
     }
     if parts.is_empty() {
         "(no readable values)".to_string()
@@ -1267,7 +1306,11 @@ fn describe_merged_system(f: &Found, font: &str) -> String {
         font
     )];
     if let Some(sb) = f.scrollback {
-        parts.push(format!("scrollback={}", sb));
+        if sb == -1 {
+            parts.push("scrollback=no limit".to_string());
+        } else {
+            parts.push(format!("scrollback={}", sb));
+        }
     }
     if let Some(c) = &f.cursor_shape {
         parts.push(format!("cursor={}", c));
@@ -1280,6 +1323,9 @@ fn describe_merged_system(f: &Found, font: &str) -> String {
     }
     if let Some(o) = f.opacity {
         parts.push(format!("opacity={:.2}", o));
+    }
+    if !f.keys_note.is_empty() {
+        parts.push(format!("keys: {}", f.keys_note));
     }
     parts.join(", ")
 }
@@ -1443,7 +1489,7 @@ mod tests {
         let f = parse_konsole_profile(text);
         assert_eq!(f.font.as_deref(), Some("JetBrains Mono"));
         assert_eq!(f.font_size, Some(11.0));
-        assert_eq!(f.scrollback, Some(1_000_000));
+        assert_eq!(f.scrollback, Some(-1));
         assert_eq!(f.cursor_shape.as_deref(), Some("ibeam"));
         assert_eq!(f.shell.as_deref(), Some("/bin/zsh"));
     }
@@ -1465,6 +1511,46 @@ mod tests {
         assert_eq!(f.cursor_blink, Some(false));
         assert_eq!(f.opacity, Some(0.8));
         assert_eq!(f.shell, None);
+    }
+
+    #[test]
+    fn kitty_keys_in_patch_and_merge_first_only() {
+        let text = "font_family JetBrains Mono\nfont_size 13.0\nmap ctrl+alt+t new_tab\nmap ctrl+alt+w close_tab\n";
+        let f = parse_kitty(text);
+        assert!(f.keys.is_some());
+        assert_eq!(f.keys_note, "2 keys, 0 own entries, 0 skipped");
+        let patch = to_config_patch(&f);
+        assert!(patch.get("keys").is_some());
+        assert_eq!(
+            patch
+                .get("keys")
+                .and_then(|v| v.get("new-tab"))
+                .and_then(|v| v.as_str()),
+            Some("Ctrl+Alt+T")
+        );
+        let g = parse_ghostty("keybind = ctrl+alt+q=quit\n");
+        let m = merge(&[f, g]);
+        assert_eq!(
+            m.keys
+                .as_ref()
+                .and_then(|v| v.get("new-tab"))
+                .and_then(|v| v.as_str()),
+            Some("Ctrl+Alt+T")
+        );
+        assert!(m.keys.as_ref().and_then(|v| v.get("quit")).is_none());
+        assert_eq!(m.keys_note, "2 keys, 0 own entries, 0 skipped");
+    }
+
+    #[test]
+    fn unlimited_scrollback_is_minus_one() {
+        let f = Found {
+            scrollback: Some(-1),
+            ..Default::default()
+        };
+        let p = to_config_patch(&f);
+        assert_eq!(p.get("scrollback").and_then(|v| v.as_i64()), Some(-1));
+        let k = parse_kitty("scrollback_lines -1\n");
+        assert_eq!(k.scrollback, Some(-1));
     }
 
     #[test]
@@ -1614,7 +1700,7 @@ mod tests {
     fn ptyxis_limit_scrollback_false() {
         let text = "[/]\nuse-system-font=false\nfont-name='Mono 10'\n[Profiles/a]\nscrollback-lines=1000\nlimit-scrollback=false\n";
         let f = parse_ptyxis(text);
-        assert_eq!(f.scrollback, Some(1_000_000));
+        assert_eq!(f.scrollback, Some(-1));
     }
 
     #[test]

@@ -229,6 +229,82 @@ struct GlState {
     fbo_w: i32,
     fbo_h: i32,
     fbo_fmt: &'static str,
+    /// The post program while the driver compiles it beside the main thread.
+    post_due: Option<Cooking>,
+    /// The scene program of the first sky while the driver compiles it beside the main thread.
+    scene_due: Option<(String, Cooking)>,
+    /// The driver can compile beside the main thread and this is no software renderer.
+    beside: bool,
+}
+
+/// A program whose shaders the driver is still compiling.
+struct Cooking {
+    prog: glow::Program,
+    vs: glow::Shader,
+    fs: glow::Shader,
+}
+
+/// Hand both shaders and the program to the driver and ask for no status: a question waits for the compiler.
+fn begin_program(gl: &glow::Context, vert_src: &str, frag_src: &str) -> Option<Cooking> {
+    unsafe {
+        let vs = match gl.create_shader(glow::VERTEX_SHADER) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("vaanam-rs: create vertex shader: {:?}", e);
+                return None;
+            }
+        };
+        gl.shader_source(vs, vert_src);
+        gl.compile_shader(vs);
+        let fs = match gl.create_shader(glow::FRAGMENT_SHADER) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("vaanam-rs: create fragment shader: {:?}", e);
+                gl.delete_shader(vs);
+                return None;
+            }
+        };
+        gl.shader_source(fs, frag_src);
+        gl.compile_shader(fs);
+        let prog = match gl.create_program() {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("vaanam-rs: create program: {:?}", e);
+                gl.delete_shader(vs);
+                gl.delete_shader(fs);
+                return None;
+            }
+        };
+        gl.attach_shader(prog, vs);
+        gl.attach_shader(prog, fs);
+        gl.link_program(prog);
+        Some(Cooking { prog, vs, fs })
+    }
+}
+
+/// None while the driver is still working. Else the program, or the error text (the program is deleted then).
+fn end_program(gl: &glow::Context, c: &Cooking) -> Option<Result<glow::Program, String>> {
+    unsafe {
+        if !gl.get_program_completion_status(c.prog) {
+            return None;
+        }
+        let ok = gl.get_program_link_status(c.prog);
+        let res = if ok {
+            Ok(c.prog)
+        } else {
+            let lv = gl.get_shader_info_log(c.vs);
+            let lf = gl.get_shader_info_log(c.fs);
+            let lp = gl.get_program_info_log(c.prog);
+            gl.delete_program(c.prog);
+            Err(format!(
+                "vertex shader error:\n{}\nfragment shader error:\n{}\nlink error:\n{}",
+                lv, lf, lp
+            ))
+        };
+        gl.delete_shader(c.vs);
+        gl.delete_shader(c.fs);
+        Some(res)
+    }
 }
 
 #[derive(Copy, Clone, PartialEq)]
@@ -324,11 +400,14 @@ pub struct Sky {
     corner: Cell<f32>,
     glass_rects: RefCell<Vec<(f32, f32, f32, f32, f32, f32, f32)>>,
     paused: Cell<bool>,
+    /// Less motion is wanted: the sky stands still, but changes that are not motion still show.
+    quiet: Cell<bool>,
     /// OpenGL runs on the processor (a virtual machine, a missing driver): a still picture, drawn rarely and small.
     software: Cell<bool>,
     focused: Cell<bool>,
     susp_gtk: Cell<bool>,
     susp_mac: Cell<bool>,
+    away: Cell<bool>,
     suspended_connected: Cell<bool>,
     ignore_hidden: bool,
     last_activity: Cell<Option<Instant>>,
@@ -362,6 +441,12 @@ pub struct Sky {
     printed_info: Cell<bool>,
     no_gl_state_printed: Cell<bool>,
     shader_errors: RefCell<HashSet<String>>,
+    /// The two shaders of the first sky are being compiled beside the main thread.
+    cooking: Cell<bool>,
+    /// Which step of the first sky's compiling comes next (0..3, then polling).
+    cook_step: Cell<u32>,
+    /// When the compiling began, so that a driver that never answers cannot stop the sky.
+    cooking_since: Cell<Option<Instant>>,
 
     #[allow(dead_code)]
     compile_all_result: RefCell<Option<Vec<(String, Result<(), String>)>>>,
@@ -460,10 +545,12 @@ impl Sky {
             corner: Cell::new(0.0),
             glass_rects: RefCell::new(Vec::new()),
             paused: Cell::new(false),
+            quiet: Cell::new(crate::calm::still()),
             software: Cell::new(false),
             focused: Cell::new(true),
             susp_gtk: Cell::new(false),
             susp_mac: Cell::new(false),
+            away: Cell::new(false),
             suspended_connected: Cell::new(false),
             ignore_hidden: std::env::var("VAANAM_SKY_IGNORE_HIDDEN")
                 .map(|v| v == "1")
@@ -495,6 +582,9 @@ impl Sky {
             printed_info: Cell::new(false),
             no_gl_state_printed: Cell::new(false),
             shader_errors: RefCell::new(HashSet::new()),
+            cooking: Cell::new(false),
+            cook_step: Cell::new(0),
+            cooking_since: Cell::new(None),
             compile_all_result: RefCell::new(None),
             compile_all_requested: Cell::new(false),
         });
@@ -598,6 +688,9 @@ impl Sky {
     }
 
     pub fn add_energy(&self, amount: f32) {
+        if self.quiet.get() {
+            return;
+        }
         let a = amount * 0.5;
         if a <= 0.0 {
             return;
@@ -608,6 +701,9 @@ impl Sky {
     }
 
     pub fn ripple(&self, x: f32, y: f32, strength: f32) {
+        if self.quiet.get() {
+            return;
+        }
         self.note_activity();
         let mut ripples = match self.ripples.try_borrow_mut() {
             Ok(r) => r,
@@ -631,7 +727,7 @@ impl Sky {
     }
 
     pub fn meteor(&self, strength: f32) {
-        if !self.reactive.get() {
+        if !self.reactive.get() || self.quiet.get() {
             return;
         }
         self.note_activity();
@@ -647,7 +743,7 @@ impl Sky {
     }
 
     pub fn ember(&self, strength: f32) {
-        if !self.reactive.get() {
+        if !self.reactive.get() || self.quiet.get() {
             return;
         }
         self.note_activity();
@@ -660,6 +756,9 @@ impl Sky {
 
     /// Start a big fireball. `strength` 0..1; flight time 1.2 s; lives 7 s.
     pub fn fireball(&self, strength: f32) {
+        if self.quiet.get() {
+            return;
+        }
         self.note_activity();
         let s = strength.clamp(0.3, 1.0);
         self.fireball_age.set(0.0);
@@ -670,6 +769,9 @@ impl Sky {
 
     /// Start a fireball already at `age` seconds (for pictures and tests).
     pub fn fireball_at(&self, age: f32, strength: f32) {
+        if self.quiet.get() {
+            return;
+        }
         self.note_activity();
         let s = strength.clamp(0.3, 1.0);
         self.fireball_age.set(age.max(0.0));
@@ -782,7 +884,7 @@ impl Sky {
             self.note_activity();
         }
         let skip = self.trail_skip.replace(false);
-        if !skip && self.trail_enabled.get() && prev_vis > 0.5 && vis > 0.5 {
+        if !self.quiet.get() && !skip && self.trail_enabled.get() && prev_vis > 0.5 && vis > 0.5 {
             let aspect = {
                 let w = self.area.width();
                 let h = self.area.height();
@@ -815,6 +917,9 @@ impl Sky {
     }
 
     pub fn set_pointer(&self, x: f32, y: f32) {
+        if self.quiet.get() {
+            return;
+        }
         let px = x.clamp(0.0, 1.0) - 0.5;
         let py = 0.5 - y.clamp(0.0, 1.0);
         let next = [-px * 0.024, -py * 0.024];
@@ -943,7 +1048,49 @@ impl Sky {
 
     pub fn play_intro(&self) {
         self.note_activity();
-        self.intro.set(if self.software.get() { 1.0 } else { 0.0 });
+        self.intro
+            .set(if self.software.get() || self.quiet.get() { 1.0 } else { 0.0 });
+    }
+
+    /// Less motion is wanted: the sky stands still. Changes that are not motion
+    /// (theme, dim, veil, panel glass, own colours, corner, progress) still show at once.
+    pub fn set_quiet(&self, on: bool) {
+        if self.quiet.get() == on {
+            return;
+        }
+        self.quiet.set(on);
+        if on {
+            if let Ok(mut ripples) = self.ripples.try_borrow_mut() {
+                for r in ripples.iter_mut() {
+                    if r[2] >= 0.0 {
+                        r[2] = -1.0;
+                    }
+                }
+            }
+            if let Ok(mut meteors) = self.meteors.try_borrow_mut() {
+                for m in meteors.iter_mut() {
+                    if m[2] >= 0.0 {
+                        m[2] = -1.0;
+                    }
+                }
+            }
+            let e = self.ember.get();
+            if e[0] >= 0.0 {
+                self.ember.set([-1.0, 0.0]);
+            }
+            let fa = self.fireball_age.get();
+            if fa >= 0.0 {
+                self.fireball_age.set(-1.0);
+                self.fireball_strength.set(0.0);
+            }
+            self.trail_age.set(-1.0);
+            self.trail_strength.set(0.0);
+            self.par_set.set([0.0, 0.0]);
+            self.energy_target.set(0.0);
+            self.energy_shown.set(0.0);
+        }
+        self.note_activity();
+        self.kick_pacing();
     }
 
     pub fn stats(&self) -> SkyStats {
@@ -1070,7 +1217,20 @@ impl Sky {
     }
 
     pub(crate) fn is_suspended(&self) -> bool {
-        (self.susp_gtk.get() || self.susp_mac.get()) && !self.ignore_hidden
+        ((self.susp_gtk.get() || self.susp_mac.get()) && !self.ignore_hidden) || self.away.get()
+    }
+
+    /// The quick window is hidden or shown: the sky stops or goes on.
+    pub fn set_away(self: &Rc<Self>, away: bool) {
+        if self.away.get() == away {
+            return;
+        }
+        self.away.set(away);
+        self.trace_suspended();
+        self.apply_pacing();
+        if !away {
+            self.area.queue_render();
+        }
     }
 
     fn trace_suspended(&self) {
@@ -1163,22 +1323,29 @@ impl Sky {
     }
 
     fn init_gl(&self) -> anyhow::Result<()> {
+        crate::startline::mark("gl context ready");
         let loader = loader().map_err(|e| anyhow::anyhow!("{}", e))?;
         let gl = unsafe { glow::Context::from_loader_function_cstr(|s| loader.get(s)) };
         let vao = unsafe { gl.create_vertex_array().ok() };
-        let es = self.area.context().map(|c| c.uses_es()).unwrap_or(false);
-        let header = shader_header(es);
         let renderer = unsafe { gl.get_parameter_string(glow::RENDERER) };
         if is_software(&renderer) {
             self.software.set(true);
             self.seed.set(0.0);
             self.time.set(still_time());
         }
-        let post_prog = compile_post(&gl, header, self.shader_dir.as_deref());
+        let beside = !self.software.get() && {
+            let ext = gl.supported_extensions();
+            ext.iter().any(|e| {
+                e == "GL_KHR_parallel_shader_compile" || e == "GL_ARB_parallel_shader_compile"
+            })
+        };
+        self.cooking.set(true);
+        self.cook_step.set(0);
+        self.cooking_since.set(None);
         let st = GlState {
             gl,
             vao,
-            post_prog,
+            post_prog: None,
             scene_progs: HashMap::new(),
             plates: HashMap::new(),
             plates_due: HashMap::new(),
@@ -1188,6 +1355,9 @@ impl Sky {
             fbo_w: 0,
             fbo_h: 0,
             fbo_fmt: "none",
+            post_due: None,
+            scene_due: None,
+            beside,
         };
         {
             let mut guard = self
@@ -1255,11 +1425,24 @@ impl Sky {
                         gl.delete_texture(t);
                     }
                 }
+                if let Some(c) = st.post_due.take() {
+                    gl.delete_program(c.prog);
+                    gl.delete_shader(c.vs);
+                    gl.delete_shader(c.fs);
+                }
+                if let Some((_, c)) = st.scene_due.take() {
+                    gl.delete_program(c.prog);
+                    gl.delete_shader(c.vs);
+                    gl.delete_shader(c.fs);
+                }
                 if let Some(vao) = st.vao.take() {
                     gl.delete_vertex_array(vao);
                 }
             }
         }
+        self.cooking.set(false);
+        self.cook_step.set(0);
+        self.cooking_since.set(None);
         self.last_time.set(None);
         self.last_render_us.set(None);
         self.frame_time_us.set(None);
@@ -1320,6 +1503,9 @@ impl Sky {
     }
 
     fn current_target_fps(&self) -> f64 {
+        if self.cooking.get() && !self.paused.get() {
+            return self.fps.get().max(1) as f64;
+        }
         let fa = self.fireball_age.get();
         if fa >= 0.0 && fa < 3.0 {
             return self.fps.get().max(1) as f64;
@@ -1342,7 +1528,7 @@ impl Sky {
             self.calm_after.get(),
             self.still_after.get(),
         );
-        if self.software.get() {
+        if self.software.get() || self.quiet.get() {
             return if base > 0.0 && secs_since < 1.5 { 2.0 } else { 0.0 };
         }
         if fa >= 3.0 && fa < 7.0 {
@@ -1490,29 +1676,27 @@ impl Sky {
     // ------------------------------------------------------------------ state
 
     fn advance(&self, dt: f32) {
-        let dt_time = if self.software.get() {
-            0.0
-        } else {
-            let (mut even, mut owed) = self.beat.get();
-            let step = even_step(dt, &mut even, &mut owed);
-            self.beat.set((even, owed));
-            step * self.speed.get() * (1.0 + 0.08 * self.energy_shown.get())
-        };
+        let dt_time = step_time(self.quiet.get(), self.software.get(), dt, &self.beat, self.speed.get(), self.energy_shown.get());
         self.time.set(self.time.get() + dt_time);
 
-        let mut et = self.energy_target.get();
-        et *= 0.5f32.powf(dt / 2.0);
-        if et < 1e-4 {
-            et = 0.0;
-        }
-        self.energy_target.set(et);
-        if dt > 0.0 {
-            let tau = if et > self.energy_shown.get() { 0.9 } else { 1.6 };
-            let k = 1.0 - (-dt / tau).exp();
-            let es = self.energy_shown.get();
-            self.energy_shown.set(es + (et - es) * k);
+        if self.quiet.get() {
+            self.energy_target.set(0.0);
+            self.energy_shown.set(0.0);
         } else {
-            self.energy_shown.set(et);
+            let mut et = self.energy_target.get();
+            et *= 0.5f32.powf(dt / 2.0);
+            if et < 1e-4 {
+                et = 0.0;
+            }
+            self.energy_target.set(et);
+            if dt > 0.0 {
+                let tau = if et > self.energy_shown.get() { 0.9 } else { 1.6 };
+                let k = 1.0 - (-dt / tau).exp();
+                let es = self.energy_shown.get();
+                self.energy_shown.set(es + (et - es) * k);
+            } else {
+                self.energy_shown.set(et);
+            }
         }
 
         let spin_energy = if self.reactive.get() {
@@ -1680,7 +1864,7 @@ impl Sky {
         let rs = self.veil_rect.get();
         let rt = self.veil_rect_set.get();
         if dt > 0.0 {
-            let tau = if vt > vs { 0.9 } else { 1.6 };
+            let tau = if vt > vs { 0.30 } else { 1.6 };
             let k = 1.0 - (-dt / tau).exp();
             let mut nv = vs + (vt - vs) * k;
             if (nv - vt).abs() < 1e-4 {
@@ -1714,6 +1898,7 @@ impl Sky {
         if let Err(e) = self.render_impl(area) {
             eprintln!("vaanam-rs: render error: {}", e);
         }
+        crate::startline::once("first frame drawn");
         let _ = t0;
     }
 
@@ -1731,8 +1916,12 @@ impl Sky {
             self.last_render_us.set(now_us);
         }
         self.last_time.set(Some(now));
-        // In software every movement is over at once: one drawing for each change.
-        self.advance(if self.software.get() { 10.0 } else { dt.clamp(0.0, 0.1) });
+        // In software or quiet every movement is over at once: one drawing for each change.
+        self.advance(if self.software.get() || self.quiet.get() {
+            10.0
+        } else {
+            dt.clamp(0.0, 0.1)
+        });
 
         let scale = area.scale_factor();
         let w = (area.width() * scale).max(1);
@@ -1849,6 +2038,117 @@ impl Sky {
                 return Ok(());
             }
         };
+
+        if self.cooking.get() {
+            let step = self.cook_step.get();
+            let mut wait = false;
+            if step < 2 {
+                self.cook_step.set(step + 1);
+                wait = true;
+            } else {
+                if step == 2 {
+                    self.cooking_since.set(Some(Instant::now()));
+                    if st.beside {
+                        let vert = format!("{}{}", header, VERT_SRC);
+                        if let Some(body) = read_shader(self.shader_dir.as_deref(), "post") {
+                            let frag = format!("{}{}\n{}", header, POST_UNIFORMS, body);
+                            st.post_due = begin_program(&st.gl, &vert, &frag);
+                        }
+                        if let Some(body) = read_shader(self.shader_dir.as_deref(), scene_name) {
+                            let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
+                            if let Some(c) = begin_program(&st.gl, &vert, &frag) {
+                                st.scene_due = Some((scene_name.to_string(), c));
+                            }
+                        }
+                    }
+                    if st.post_due.is_none() {
+                        st.post_prog = compile_post(&st.gl, header, self.shader_dir.as_deref());
+                    }
+                    if st.scene_due.is_none() {
+                        let mut errs = self.shader_errors.try_borrow_mut().ok();
+                        let mut empty = HashSet::new();
+                        let errs_ref = errs.as_deref_mut().unwrap_or(&mut empty);
+                        let p = compile_scene(&st.gl, header, self.shader_dir.as_deref(), scene_name, errs_ref);
+                        st.scene_progs.insert(scene_name.to_string(), p);
+                    }
+                    self.cook_step.set(3);
+                }
+                let timed_out = self
+                    .cooking_since
+                    .get()
+                    .is_some_and(|t| t.elapsed().as_secs_f64() >= 10.0);
+                if let Some(c) = st.post_due.take() {
+                    match end_program(&st.gl, &c) {
+                        Some(Ok(p)) => {
+                            st.post_prog = Some(p);
+                        }
+                        Some(Err(e)) => {
+                            eprintln!("vaanam-rs: post shader failed: {}", e);
+                            st.post_prog = compile_post(&st.gl, header, self.shader_dir.as_deref());
+                        }
+                        None => {
+                            if timed_out {
+                                unsafe {
+                                    st.gl.delete_program(c.prog);
+                                    st.gl.delete_shader(c.vs);
+                                    st.gl.delete_shader(c.fs);
+                                }
+                                st.post_prog = compile_post(&st.gl, header, self.shader_dir.as_deref());
+                            } else {
+                                st.post_due = Some(c);
+                            }
+                        }
+                    }
+                }
+                if let Some((name, c)) = st.scene_due.take() {
+                    match end_program(&st.gl, &c) {
+                        Some(Ok(p)) => {
+                            st.scene_progs.insert(name, Some(p));
+                        }
+                        Some(Err(e)) => {
+                            eprintln!("vaanam-rs: scene shader {:?} failed: {}", name, e);
+                            let mut errs = self.shader_errors.try_borrow_mut().ok();
+                            let mut empty = HashSet::new();
+                            let errs_ref = errs.as_deref_mut().unwrap_or(&mut empty);
+                            let p = compile_scene(&st.gl, header, self.shader_dir.as_deref(), &name, errs_ref);
+                            st.scene_progs.insert(name, p);
+                        }
+                        None => {
+                            if timed_out {
+                                unsafe {
+                                    st.gl.delete_program(c.prog);
+                                    st.gl.delete_shader(c.vs);
+                                    st.gl.delete_shader(c.fs);
+                                }
+                                let mut errs = self.shader_errors.try_borrow_mut().ok();
+                                let mut empty = HashSet::new();
+                                let errs_ref = errs.as_deref_mut().unwrap_or(&mut empty);
+                                let p = compile_scene(&st.gl, header, self.shader_dir.as_deref(), &name, errs_ref);
+                                st.scene_progs.insert(name, p);
+                            } else {
+                                st.scene_due = Some((name, c));
+                            }
+                        }
+                    }
+                }
+                if st.post_due.is_none() && st.scene_due.is_none() {
+                    self.cooking.set(false);
+                    self.cooking_since.set(None);
+                    crate::startline::mark("shaders ready");
+                } else {
+                    wait = true;
+                }
+            }
+            if wait {
+                if self.intro.get() < 1.0 {
+                    self.intro.set(0.0);
+                }
+                let look = theme_opt.and_then(crate::omarchy::look);
+                let ground = look.map_or([0.0; 3], |l| l.ground);
+                waiting_picture(&st.gl, area, w, h, corner, ground, opacity);
+                return Ok(());
+            }
+        }
 
         let size_changed = st.fbo_w != ow || st.fbo_h != oh;
         if st.fbo.is_none() || size_changed {
@@ -2155,6 +2455,60 @@ impl Sky {
     // ------------------------------------------------------------------ uniform helpers
 }
 
+/// The inset of a rounded corner at `row` pixels from the top, for a corner radius `r`.
+fn corner_inset(row: i32, r: f32) -> i32 {
+    if r <= 0.0 || row < 0 || row as f32 >= r {
+        return 0;
+    }
+    let d = r - row as f32 - 0.5;
+    let v = r - (r * r - d * d).max(0.0).sqrt();
+    v.round() as i32
+}
+
+/// The ground alone, with the rounded corners of the window: the first picture while the sky compiles.
+fn waiting_picture(
+    gl: &glow::Context,
+    area: &GLArea,
+    w: i32,
+    h: i32,
+    corner_px: f32,
+    rgb: [f32; 3],
+    opacity: f32,
+) {
+    area.attach_buffers();
+    unsafe {
+        gl.viewport(0, 0, w, h);
+        gl.disable(glow::BLEND);
+        gl.disable(glow::DEPTH_TEST);
+        gl.disable(glow::SCISSOR_TEST);
+        gl.clear_color(0.0, 0.0, 0.0, 0.0);
+        gl.clear(glow::COLOR_BUFFER_BIT);
+        gl.enable(glow::SCISSOR_TEST);
+        gl.clear_color(rgb[0] * opacity, rgb[1] * opacity, rgb[2] * opacity, opacity);
+        let r = corner_px.max(0.0);
+        let ri = r.ceil() as i32;
+        let top = ri.min(h / 2);
+        let bottom = ri.min(h / 2);
+        if top + bottom < h {
+            gl.scissor(0, bottom, w, h - top - bottom);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        for row in 0..top {
+            let inset = corner_inset(row, r);
+            let y = h - 1 - row;
+            gl.scissor(inset, y, (w - 2 * inset).max(0), 1);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        for row in 0..bottom {
+            let inset = corner_inset(row, r);
+            gl.scissor(inset, row, (w - 2 * inset).max(0), 1);
+            gl.clear(glow::COLOR_BUFFER_BIT);
+        }
+        gl.disable(glow::SCISSOR_TEST);
+    }
+    crate::startline::once("first picture, still without the sky");
+}
+
 /// Scene shader names derived from themes::ORDER (deduplicated, in ORDER order).
 fn scene_names() -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -2308,6 +2662,24 @@ fn go_to(now: f32, target: f32, step: f32) -> f32 {
         return target;
     }
     now + (target - now).clamp(-step, step)
+}
+
+/// The time step of the sky for one picture. Quiet and software stand still (0).
+fn step_time(
+    quiet: bool,
+    software: bool,
+    dt: f32,
+    beat: &Cell<(f32, f32)>,
+    speed: f32,
+    energy_shown: f32,
+) -> f32 {
+    if quiet || software {
+        return 0.0;
+    }
+    let (mut even, mut owed) = beat.get();
+    let step = even_step(dt, &mut even, &mut owed);
+    beat.set((even, owed));
+    step * speed * (1.0 + 0.08 * energy_shown)
 }
 
 /// The time that a picture moves on. Late or early pictures come all the time; the movement should not show it.
@@ -2515,7 +2887,10 @@ fn compile_scene(
     if let Some(body) = body {
         let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, body);
         match compile_program(gl, &vert, &frag) {
-            Ok(p) => return Some(p),
+            Ok(p) => {
+                crate::startline::mark(&format!("scene shader {} ready", name));
+                return Some(p);
+            }
             Err(e) => {
                 if errors.insert(name.to_string()) {
                     eprintln!("vaanam-rs: scene shader {:?} failed: {}", name, e);
@@ -2525,7 +2900,10 @@ fn compile_scene(
     }
     let frag = format!("{}{}\n{}", header, SCENE_UNIFORMS, FALLBACK_SCENE);
     match compile_program(gl, &vert, &frag) {
-        Ok(p) => Some(p),
+        Ok(p) => {
+            crate::startline::mark(&format!("scene shader {} ready", name));
+            Some(p)
+        }
         Err(e) => {
             eprintln!("vaanam-rs: fallback scene shader failed: {}", e);
             None
@@ -3229,6 +3607,30 @@ mod tests {
             let a = moon_age(t);
             assert!(a >= 0.0 && a < 1.0, "t={} a={}", t, a);
         }
+    }
+
+    #[test]
+    fn corner_inset_rules() {
+        assert_eq!(corner_inset(0, 0.0), 0);
+        assert_eq!(corner_inset(5, 0.0), 0);
+        let r = 12.0f32;
+        let a = corner_inset(0, r);
+        let b = corner_inset(6, r);
+        assert!(a > b, "a={} b={}", a, b);
+        assert!(a > 0);
+        assert_eq!(corner_inset(12, r), 0);
+        assert_eq!(corner_inset(20, r), 0);
+        assert_eq!(corner_inset(-1, r), 0);
+    }
+
+    #[test]
+    fn quiet_stands_still() {
+        let beat = Cell::new((0.0f32, 0.0f32));
+        assert_eq!(step_time(true, false, 0.033, &beat, 1.0, 0.5), 0.0);
+        assert_eq!(step_time(false, true, 0.033, &beat, 1.0, 0.5), 0.0);
+        let beat2 = Cell::new((0.0f32, 0.0f32));
+        let s = step_time(false, false, 0.033, &beat2, 1.0, 0.0);
+        assert!((s - 0.033).abs() < 1e-6, "s={}", s);
     }
 
     #[test]

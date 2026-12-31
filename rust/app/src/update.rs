@@ -121,9 +121,11 @@ pub fn on_disk() -> Option<String> {
 pub fn start_after_us(exe: &Path) -> std::io::Result<()> {
     use std::os::unix::process::CommandExt;
     let app = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app")).filter(|_| crate::os::is_mac());
+    let quick_arg = if crate::quick::is_quick() { "--quick" } else { "" };
     let mut sh = Command::new("/bin/sh");
-    sh.arg("-c").arg("sleep 0.8; if [ -n \"$2\" ] && open -n \"$2\"; then exit 0; fi; exec \"$1\"").arg("vaanam-restart").arg(exe);
+    sh.arg("-c").arg("sleep 0.8; if [ -n \"$2\" ] && [ -n \"$3\" ] && open -n \"$2\" --args $3; then exit 0; fi; if [ -n \"$2\" ] && [ -z \"$3\" ] && open -n \"$2\"; then exit 0; fi; exec \"$1\" $3").arg("vaanam-restart").arg(exe);
     sh.arg(app.map(|p| p.as_os_str()).unwrap_or_default());
+    sh.arg(quick_arg);
     for name in ["VAANAM_RESTORE", "VAANAM_TEST_NEWEST"] {
         sh.env_remove(name);
     }

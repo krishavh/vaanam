@@ -112,12 +112,31 @@ if [ "$LEAKS" != 0 ]; then
     exit 1
 fi
 
+write_completions() {
+    local dir="$1"
+    mkdir -p "$dir/completions"
+    "$BIN" --completions bash > "$dir/completions/vaanam.bash"
+    "$BIN" --completions zsh > "$dir/completions/_vaanam"
+    "$BIN" --completions fish > "$dir/completions/vaanam.fish"
+    "$BIN" --man > "$dir/vaanam.1"
+    local f
+    for f in "$dir/completions/vaanam.bash" "$dir/completions/_vaanam" "$dir/completions/vaanam.fish" "$dir/vaanam.1"; do
+        if [ ! -s "$f" ]; then
+            echo "error: $f is empty" >&2
+            exit 1
+        fi
+    done
+}
+
 mkdir -p "$OUT_DIR"
 OUT_DIR="$(cd -- "$OUT_DIR" && pwd -P)"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/vaanam-pkg.XXXXXX")"
 cleanup() { rm -rf -- "$TMP"; }
 trap cleanup EXIT
+
+MADE="$TMP/made"
+write_completions "$MADE"
 
 # --- .deb ---
 DEB_ROOT="$TMP/deb"
@@ -130,6 +149,15 @@ mkdir -p "$DEB_ROOT/usr/share/doc/vaanam"
 
 install -m 755 "$BIN" "$DEB_ROOT/usr/bin/vaanam"
 strip --strip-all "$DEB_ROOT/usr/bin/vaanam" 2>/dev/null || true
+mkdir -p "$DEB_ROOT/usr/share/bash-completion/completions" \
+         "$DEB_ROOT/usr/share/zsh/vendor-completions" \
+         "$DEB_ROOT/usr/share/fish/vendor_completions.d" \
+         "$DEB_ROOT/usr/share/man/man1"
+install -m 644 "$MADE/completions/vaanam.bash" "$DEB_ROOT/usr/share/bash-completion/completions/vaanam"
+install -m 644 "$MADE/completions/_vaanam" "$DEB_ROOT/usr/share/zsh/vendor-completions/_vaanam"
+install -m 644 "$MADE/completions/vaanam.fish" "$DEB_ROOT/usr/share/fish/vendor_completions.d/vaanam.fish"
+gzip -9 -n -c "$MADE/vaanam.1" > "$DEB_ROOT/usr/share/man/man1/vaanam.1.gz"
+chmod 644 "$DEB_ROOT/usr/share/man/man1/vaanam.1.gz"
 install -m 644 "$PROJECT_DIR/data/net.hd.Vaanam.desktop" "$DEB_ROOT/usr/share/applications/net.hd.Vaanam.desktop"
 install -m 644 "$PROJECT_DIR/data/vaanam.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/vaanam.svg"
 install -m 644 "$PROJECT_DIR/data/net.hd.Vaanam.metainfo.xml" "$DEB_ROOT/usr/share/metainfo/net.hd.Vaanam.metainfo.xml"
@@ -178,6 +206,11 @@ TAR_ROOT="$TMP/tar/$TAR_NAME"
 mkdir -p "$TAR_ROOT"
 install -m 755 "$BIN" "$TAR_ROOT/vaanam"
 strip --strip-all "$TAR_ROOT/vaanam" 2>/dev/null || true
+mkdir -p "$TAR_ROOT/completions"
+install -m 644 "$MADE/completions/vaanam.bash" "$TAR_ROOT/completions/vaanam.bash"
+install -m 644 "$MADE/completions/_vaanam" "$TAR_ROOT/completions/_vaanam"
+install -m 644 "$MADE/completions/vaanam.fish" "$TAR_ROOT/completions/vaanam.fish"
+install -m 644 "$MADE/vaanam.1" "$TAR_ROOT/vaanam.1"
 install -m 644 "$PROJECT_DIR/data/vaanam.svg" "$TAR_ROOT/vaanam.svg"
 install -m 644 "$PROJECT_DIR/data/net.hd.Vaanam.desktop" "$TAR_ROOT/net.hd.Vaanam.desktop"
 install -m 755 "$PROJECT_DIR/tools/portable-install.sh" "$TAR_ROOT/install.sh"

@@ -317,7 +317,15 @@ pub fn search(entries: &[Entry], query: &str, now: i64, limit: usize) -> Vec<Hit
     let (kind_filter, text) = parse_prefix(q);
     let text = text.trim();
     if text.is_empty() {
-        return start_page(entries, kind_filter, limit);
+        let filter = if kind_filter.is_none()
+            && !entries.is_empty()
+            && entries.iter().all(|e| e.what == What::Tab)
+        {
+            Some(What::Tab)
+        } else {
+            kind_filter
+        };
+        return start_page(entries, filter, limit);
     }
     let text_lower = text.to_lowercase();
     let words: Vec<&str> = text.split_whitespace().collect();
@@ -712,6 +720,20 @@ mod tests {
         ];
         let hits = search(&entries, "", 1000, 3);
         assert_eq!(hits.len(), 3);
+    }
+
+    #[test]
+    fn test_empty_query_all_tabs() {
+        let entries = vec![
+            e(What::Tab, "1", "one", "", 1, 0),
+            e(What::Tab, "2", "two", "", 998, 0),
+            e(What::Tab, "3", "three", "", 999, 0),
+        ];
+        let hits = search(&entries, "", 1000, 10);
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].entry, 2);
+        assert_eq!(hits[1].entry, 1);
+        assert_eq!(hits[2].entry, 0);
     }
 
     #[test]

@@ -38,6 +38,7 @@ const MENUS: &[(&str, &[&str])] = &[
             "",
             "postcard",
             "grab",
+            "copy-mode",
         ],
     ),
     (
@@ -156,7 +157,7 @@ pub fn accel(combo: &str) -> Option<String> {
     if rest.is_empty() {
         return None;
     }
-    if rest.contains("..") {
+    if rest.contains("..") || rest.contains(' ') {
         return None;
     }
     let key = map_key(rest)?;
@@ -290,6 +291,13 @@ pub fn install(
     win.add_action(&action);
 }
 
+/// Build the menu again from the key table and set it on the application.
+pub fn refresh(app: &gtk4::Application, supported: &dyn Fn(&str) -> bool) {
+    let specs = specs(supported);
+    let menu = build(&specs, true);
+    app.set_menubar(Some(&menu));
+}
+
 /// One line per menu, "Shell: new-tab,new-window,-,split-right,..."
 pub fn dump(specs: &[MenuSpec]) -> String {
     specs
@@ -353,6 +361,8 @@ mod tests {
             ("Cmd+Unknown", None),
             ("", None),
             ("Cmd+", None),
+            ("Ctrl+B C", None),
+            ("Ctrl+B  C", None),
         ];
         for (input, expected) in cases {
             assert_eq!(
@@ -444,7 +454,7 @@ mod tests {
         let shell = menu.item_link(0, "submenu").unwrap();
         assert_eq!(shell.n_items(), 9);
         let edit = menu.item_link(1, "submenu").unwrap();
-        assert_eq!(edit.n_items(), 8);
+        assert_eq!(edit.n_items(), 9);
         let go = menu.item_link(3, "submenu").unwrap();
         assert_eq!(go.n_items(), 11);
     }

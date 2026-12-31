@@ -19,6 +19,7 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -31,8 +32,35 @@ const END: u8 = b'E';
 const TAKEN: u8 = b'T';
 
 static LINK: OnceLock<Mutex<UnixStream>> = OnceLock::new();
+static APART: AtomicBool = AtomicBool::new(false);
 
-fn run_dir() -> PathBuf {
+/// Keep the shells of a quick window apart from those of a normal window.
+pub fn keep_apart() {
+    APART.store(true, Ordering::SeqCst);
+}
+
+/// The folder beside `run` for the shells of a quick window: "/x/vaanam" -> "/x/vaanam-quick".
+fn apart(run: &Path) -> PathBuf {
+    match run.file_name() {
+        Some(name) => run.with_file_name(format!("{}-quick", name.to_string_lossy())),
+        None => run.join("quick"),
+    }
+}
+
+fn shells_dir() -> PathBuf {
+    let run = run_dir();
+    if APART.load(Ordering::SeqCst) {
+        apart(&run)
+    } else {
+        run
+    }
+}
+static LINK_FD: AtomicI32 = AtomicI32::new(-1);
+
+/// The 8 byte message that the signal handler writes: BYE, zeros.
+const BYE_MSG: [u8; 8] = [BYE, 0, 0, 0, 0, 0, 0, 0];
+
+pub(crate) fn run_dir() -> PathBuf {
     match std::env::var("XDG_RUNTIME_DIR") {
         Ok(d) if !d.is_empty() && std::env::var("VAANAM_ANCHOR_DIR").is_err() => PathBuf::from(d).join("vaanam"),
         _ => std::env::var("VAANAM_ANCHOR_DIR").map(PathBuf::from).unwrap_or_else(|_| crate::focus_data_dir().join("run")),
@@ -40,7 +68,7 @@ fn run_dir() -> PathBuf {
 }
 
 /// One message: what, the pid of a shell, and for HOLD the handle beside it.
-fn send(sock: &UnixStream, what: u8, pid: i32, fd: Option<RawFd>) -> std::io::Result<()> {
+pub(crate) fn send(sock: &UnixStream, what: u8, pid: i32, fd: Option<RawFd>) -> std::io::Result<()> {
     let mut msg = [0u8; 8];
     msg[0] = what;
     msg[4..8].copy_from_slice(&pid.to_ne_bytes());
@@ -72,7 +100,7 @@ fn send(sock: &UnixStream, what: u8, pid: i32, fd: Option<RawFd>) -> std::io::Re
 }
 
 /// The next message, or None when the other side is gone.
-fn receive(sock: &UnixStream) -> Option<(u8, i32, Option<OwnedFd>)> {
+pub(crate) fn receive(sock: &UnixStream) -> Option<(u8, i32, Option<OwnedFd>)> {
     let mut msg = [0u8; 8];
     let mut got = 0usize;
     let mut handle: Option<OwnedFd> = None;
@@ -189,7 +217,7 @@ pub fn start() -> bool {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut held = Vec::new();
                 if keep(&theirs, &mut held) {
-                    wait_for_window(&run_dir(), &mut held, WAIT);
+                    wait_for_window(&shells_dir(), &mut held, WAIT);
                 }
             }));
             unsafe { libc::_exit(0) }
@@ -197,6 +225,7 @@ pub fn start() -> bool {
         _ => {
             drop(theirs);
             let _ = ours.set_write_timeout(Some(Duration::from_millis(200)));
+            LINK_FD.store(ours.as_raw_fd(), Ordering::SeqCst);
             // Every orderly end says BYE, also `Quit` in the Mac dock, which calls exit() without GTK.
             // SAFETY: a plain function without arguments; `bye` works at any time and does no harm twice.
             unsafe {
@@ -204,6 +233,77 @@ pub fn start() -> bool {
             }
             LINK.set(Mutex::new(ours)).is_ok()
         }
+    }
+}
+
+// ------------------------------------------------------------------ signals during the start
+
+/// SIGTERM, SIGINT and SIGHUP wait until `end_early`: call it right after `start`, before GTK.
+/// A blocked signal is inherited by every program and thread that starts before `end_early`:
+/// nothing may start a program between the two calls.
+pub fn hold_signals() {
+    // SAFETY: a plain sigset_t on the stack, filled and used by libc only.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGHUP);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
+    }
+}
+
+extern "C" fn on_early_signal(_: libc::c_int) {
+    // SAFETY: only async-signal-safe calls: write of a constant buffer, close, then _exit.
+    // The handles are closed here because after _exit the driver's low-priority shader threads
+    // can keep the process alive for seconds, and the shells would get their hang-up only then.
+    unsafe {
+        let fd = LINK_FD.load(Ordering::SeqCst);
+        if fd >= 0 {
+            libc::write(fd, BYE_MSG.as_ptr().cast(), BYE_MSG.len());
+        }
+        for fd in 3..1024 {
+            libc::close(fd);
+        }
+        libc::_exit(0);
+    }
+}
+
+extern "C" fn on_early_hang_up(_: libc::c_int) {}
+
+/// From now on SIGTERM and SIGINT end the process at once: BYE to the anchor, then _exit(0).
+/// SIGHUP does nothing. A signal that came since `hold_signals` acts now.
+pub fn end_early() {
+    for sig in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        // SAFETY: only reads the present action.
+        let ignored = unsafe {
+            let mut old: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut old) == 0 && old.sa_sigaction == libc::SIG_IGN
+        };
+        if ignored {
+            continue;
+        }
+        // SAFETY: a plain function with one int argument; the struct is filled by libc.
+        unsafe {
+            let mut act: libc::sigaction = std::mem::zeroed();
+            if sig == libc::SIGHUP {
+                act.sa_sigaction = on_early_hang_up as *const () as usize;
+                act.sa_flags = libc::SA_RESTART;
+            } else {
+                act.sa_sigaction = on_early_signal as *const () as usize;
+            }
+            libc::sigemptyset(&mut act.sa_mask);
+            libc::sigaction(sig, &act, std::ptr::null_mut());
+        }
+    }
+    // SAFETY: as in `hold_signals`.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, libc::SIGTERM);
+        libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGHUP);
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
     }
 }
 
@@ -244,12 +344,15 @@ pub fn release(pid: i32) {
 
 /// The window closes in the normal way: let all shells go.
 pub fn bye() {
+    crate::logglue::bye();
+    crate::pagerfile::clear_own(&crate::pagerfile::dir());
+    crate::handoff::remove_own();
     tell(BYE, 0, None);
 }
 
 /// The shells that a dead window left behind.
 pub fn recover() -> Vec<(i32, OwnedFd)> {
-    recover_from(&run_dir())
+    recover_from(&shells_dir())
 }
 
 fn recover_from(dir: &Path) -> Vec<(i32, OwnedFd)> {
@@ -294,6 +397,12 @@ mod tests {
     }
 
     #[test]
+    fn apart_names() {
+        assert_eq!(apart(Path::new("/x/vaanam")), PathBuf::from("/x/vaanam-quick"));
+        assert_eq!(apart(Path::new("/tmp/r")), PathBuf::from("/tmp/r-quick"));
+    }
+
+    #[test]
     fn a_message_carries_a_handle() {
         let (a, b) = UnixStream::pair().unwrap();
         let (mut r, w) = std::io::pipe().unwrap();
@@ -309,6 +418,13 @@ mod tests {
         assert!(matches!(receive(&b), Some((DROP, 43, None))));
         drop(a);
         assert!(receive(&b).is_none());
+    }
+
+    #[test]
+    fn the_signal_message_is_a_bye() {
+        let (a, b) = UnixStream::pair().unwrap();
+        (&a).write_all(&BYE_MSG).unwrap();
+        assert!(matches!(receive(&b), Some((BYE, 0, None))));
     }
 
     #[test]

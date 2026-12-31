@@ -83,6 +83,7 @@ impl RecapCard {
         let card = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
         card.add_css_class("vaanam-peek");
         card.set_can_target(false);
+        crate::a11y::part(&card, gtk4::AccessibleRole::Status, "While you were away");
 
         let title = gtk4::Label::new(None);
         title.add_css_class("vaanam-recap-title");
@@ -156,6 +157,12 @@ impl RecapCard {
         *self.last_title.borrow_mut() = title.to_string();
         self.last_lines.set(lines.len());
         *self.last_command.borrow_mut() = command.map(|s| s.to_string());
+        let mut spoken = title.to_string();
+        for line in lines {
+            spoken.push_str(". ");
+            spoken.push_str(line);
+        }
+        crate::a11y::say(&self.root, &spoken, false);
         self.shown.set(true);
         self.root.set_reveal_child(true);
         let g = self.gen.clone();
@@ -424,6 +431,7 @@ const EMPTY_FIRST: &[&str] = &[
     "split-right",
     "new-tab",
     "ssh",
+    "teach-shell",
     "ask-ai",
     "find",
     "focus-start-15",
@@ -479,9 +487,13 @@ fn on_pick(state: &Rc<RefCell<State>>, line: &str, cwd: &str, how: u8) {
             crate::focus_focus_terminal(state);
         }
         2 => {
-            let cmd = format!("cd {}", quote(cwd));
-            if let Some(term) = active_term(state) {
-                term.set_prompt_text(&cmd);
+            if crate::flow::is_far_folder(cwd) {
+                toast(state, "THIS FOLDER IS ON ANOTHER COMPUTER", 2500);
+            } else {
+                let cmd = format!("cd {}", quote(cwd));
+                if let Some(term) = active_term(state) {
+                    term.set_prompt_text(&cmd);
+                }
             }
             crate::focus_focus_terminal(state);
         }
@@ -659,6 +671,9 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
         let mut stats: std::collections::HashMap<String, (u32, Option<i32>)> =
             std::collections::HashMap::new();
         for s in &stars {
+            if crate::flow::is_far_folder(&s.cwd) {
+                continue;
+            }
             let e = stats.entry(s.line.clone()).or_insert((0, None));
             e.0 += 1;
             if e.1.is_none() {
@@ -670,6 +685,9 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
         let mut row_meta: std::collections::HashMap<String, (String, i64)> =
             std::collections::HashMap::new();
         for s in &stars {
+            if crate::flow::is_far_folder(&s.cwd) {
+                continue;
+            }
             if crate::history::is_secret_line(&s.line) {
                 continue;
             }
@@ -731,6 +749,9 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
             if s.cwd.is_empty() {
                 continue;
             }
+            if crate::flow::is_far_folder(&s.cwd) {
+                continue;
+            }
             if seen.insert(s.cwd.clone()) {
                 folders.push((s.cwd.clone(), s.t));
                 if folders.len() >= 200 {
@@ -761,6 +782,8 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
             uses: 0,
         });
     }
+
+    entries.extend(crate::colourglue::bar_entries(state));
 
     {
         let tasks = crate::extras2::project_tasks(state);
@@ -798,19 +821,8 @@ fn build_bar_entries(state: &Rc<RefCell<State>>) -> Vec<crate::omni::Entry> {
         entries = merged;
     }
 
-    {
-        let s = state.borrow();
-        for t in s.tabs.iter() {
-            entries.push(crate::omni::Entry {
-                what: crate::omni::What::Tab,
-                id: t.id.to_string(),
-                title: t.title.clone(),
-                detail: String::new(),
-                t: 0,
-                uses: 0,
-            });
-        }
-    }
+    entries.extend(crate::paneglue::tab_entries(state));
+    entries.extend(crate::windowglue::bar_entries());
 
     // An action id may appear only once; keep the first.
     let mut seen_actions: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -835,7 +847,7 @@ fn run_bar_entry(state: &Rc<RefCell<State>>, entry: &crate::omni::Entry, alt: bo
         }
         crate::omni::What::Command | crate::omni::What::Task => {
             if alt {
-                let cwd = active_term(state).and_then(|t| t.cwd());
+                let cwd = active_term(state).and_then(|t| t.base_dir());
                 crate::add_tab(state, cwd.as_deref(), None);
                 if let Some(t) = active_term(state) {
                     t.set_prompt_text(&entry.id);
@@ -873,16 +885,15 @@ fn run_bar_entry(state: &Rc<RefCell<State>>, entry: &crate::omni::Entry, alt: bo
             crate::set_theme_by_name(state, &entry.id);
         }
         crate::omni::What::Tab => {
-            if let Ok(id) = entry.id.parse::<usize>() {
-                crate::switch_to_tab(state, id);
-            }
+            crate::paneglue::go(state, &entry.id);
+            return;
         }
         crate::omni::What::Answer => {
             copy_clipboard(&entry.id);
             toast(state, &format!("COPIED {}", entry.id), 2000);
         }
     }
-    crate::focus_focus_terminal(state);
+    crate::focusglue::focus_terminal_if_free(state);
 }
 
 pub fn open_bar(state: &Rc<RefCell<State>>) {
@@ -1035,17 +1046,9 @@ pub fn byte_col(line: &str, char_col: usize) -> usize {
 }
 
 fn is_remote_term(term: &Term) -> bool {
-    let pid = term.pid();
-    if pid <= 0 {
-        return false;
-    }
-    match crate::os::foreground_name(pid) {
-        Some(name) => matches!(
-            name.trim_start_matches('-'),
-            "ssh" | "mosh" | "telnet" | "sshpass"
-        ),
-        None => false,
-    }
+    term.place().far().is_some()
+        || crate::os::foreground_name(term.pid())
+            .is_some_and(|n| n.trim_start_matches('-') == "telnet")
 }
 
 fn cell_at(term: &Term, x: f64, y: f64) -> (i64, i64) {
@@ -1403,7 +1406,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
         let st = state.clone();
         let pending_c = pending.clone();
         let last_cell_c = last_cell.clone();
-        let term_c = term.clone();
+        let term_w = Rc::downgrade(term);
         let adj = term.widget().vadjustment();
         if let Some(a) = adj {
             let opened_at: Rc<Cell<Option<f64>>> = Rc::new(Cell::new(None));
@@ -1411,6 +1414,7 @@ pub fn wire_term_pointer(state: &Rc<RefCell<State>>, term: &Rc<Term>) {
             let hover_open_c2 = hover_open.clone();
             a.connect_value_changed(move |_adj| {
  crate::crash::guard("value_changed", || {
+                let Some(term_c) = term_w.upgrade() else { return; };
                 let cur = crate::term::top_row(term_c.widget());
                 if !hover_open_c2.get() {
                     opened_at_c.set(Some(cur));
@@ -1499,6 +1503,9 @@ pub fn peek_action(state: &Rc<RefCell<State>>) {
         Some(t) => t,
         None => return,
     };
+    if crate::remoteglue::refuse_far(state, &term) {
+        return;
+    }
     let prompt = term.ghost().prompt_text().unwrap_or_default();
     let text = term.recent_text(30);
     let cwd = term.cwd().unwrap_or_default();

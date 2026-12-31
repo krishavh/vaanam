@@ -12,6 +12,12 @@ pub const PROP_PRE: &str = "vte.ext.vaanam.pre";
 pub const PROP_POST: &str = "vte.ext.vaanam.post";
 #[allow(dead_code)] // read by the window once shell integration is wired in
 pub const PROP_PROMPT: &str = "vte.ext.vaanam.prompt";
+/// Termprop that tells the window that VTE worked through the bytes before a picture.
+pub const PROP_WAIT: &str = "vte.ext.vaanam.wait";
+/// Termprop that marks the end of a large piece of output: VTE worked through
+/// everything before it. A property of its own, so that a waiting picture is
+/// not forgotten when two markers fall in one piece.
+pub const PROP_FED: &str = "vte.ext.vaanam.fed";
 
 #[allow(dead_code)] // built by parse_pre, consumed by the window
 #[derive(Debug, Clone, PartialEq)]
@@ -34,6 +40,15 @@ pub struct Post {
 pub enum Kind {
     Bash,
     Zsh,
+    Fish,
+}
+
+#[allow(dead_code)] // returned by parse_far, consumed by the window
+#[derive(Debug, Clone, PartialEq)]
+pub enum FarEv {
+    Pre { tag: u32, n: u64, line: String },
+    Post { tag: u32, n: u64, exit: i32, ms: i64, line: String },
+    Prompt { tag: u32, host: String, folder: String },
 }
 
 #[allow(dead_code)] // returned by prepare, consumed by the window
@@ -86,9 +101,119 @@ pub fn kind_of(shell_path: &str) -> Option<Kind> {
         Some(Kind::Bash)
     } else if base == "zsh" || base.starts_with("zsh-") {
         Some(Kind::Zsh)
+    } else if base == "fish" || base.starts_with("fish-") {
+        Some(Kind::Fish)
     } else {
         None
     }
+}
+
+fn is_invisible(c: char) -> bool {
+    let u = c as u32;
+    (0x200B..=0x200F).contains(&u)
+        || (0x2028..=0x202E).contains(&u)
+        || (0x2060..=0x2069).contains(&u)
+        || u == 0xFEFF
+}
+
+/// Clean untrusted text from a far shell: control characters become one space,
+/// invisible characters are dropped, then cut at `max` chars.
+#[allow(dead_code)] // called by parse_far
+pub fn far_text(s: &str, max: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for c in s.chars() {
+        if count >= max {
+            break;
+        }
+        if c.is_control() {
+            out.push(' ');
+            count += 1;
+        } else if is_invisible(c) {
+            continue;
+        } else {
+            out.push(c);
+            count += 1;
+        }
+    }
+    out
+}
+
+fn parse_far_n(s: &str) -> Option<u64> {
+    let n = s.parse::<u64>().ok()?;
+    if n == 0 || n > 4_000_000_000 {
+        return None;
+    }
+    Some(n)
+}
+
+/// Parse a far event value: `~TAG:...`. `name` is one of PROP_PRE, PROP_POST, PROP_PROMPT.
+#[allow(dead_code)] // called by the window when a far termprop arrives
+pub fn parse_far(name: &str, value: &str) -> Option<FarEv> {
+    let rest = value.strip_prefix('~')?;
+    let (tag_str, body) = rest.split_once(':')?;
+    if tag_str.is_empty() || tag_str.len() > 9 || !tag_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    let tag: u32 = tag_str.parse().ok()?;
+    match name {
+        PROP_PRE => {
+            let (n_str, line) = body.split_once('|')?;
+            let n = parse_far_n(n_str)?;
+            Some(FarEv::Pre {
+                tag,
+                n,
+                line: far_text(line, 700),
+            })
+        }
+        PROP_POST => {
+            let mut parts = body.splitn(4, '|');
+            let n_str = parts.next()?;
+            let exit_str = parts.next()?;
+            let ms_str = parts.next()?;
+            let line = parts.next()?;
+            let n = parse_far_n(n_str)?;
+            let exit_raw = exit_str.parse::<i32>().ok()?;
+            let exit = exit_raw.clamp(0, 255);
+            let ms_raw = ms_str.parse::<i64>().ok()?;
+            let ms = if ms_raw < -1 || ms_raw > 31 * 86_400_000 {
+                -1
+            } else {
+                ms_raw
+            };
+            Some(FarEv::Post {
+                tag,
+                n,
+                exit,
+                ms,
+                line: far_text(line, 700),
+            })
+        }
+        PROP_PROMPT => {
+            let mut parts = body.splitn(3, '|');
+            let k_str = parts.next()?;
+            let host = parts.next()?;
+            let folder = parts.next()?;
+            let _k = parse_far_n(k_str)?;
+            Some(FarEv::Prompt {
+                tag,
+                host: far_text(host, 1100),
+                folder: far_text(folder, 1100),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn escape_fish_single(s: &str) -> String {
+    let mut out = String::new();
+    for c in s.chars() {
+        if c == '\'' || c == '\\' {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Build a plan for shell integration.
@@ -127,6 +252,22 @@ pub fn prepare(argv: &[String], dir: &str, zdotdir: Option<&str>, prompt: &str) 
             Some(Plan {
                 argv: new_argv,
                 env,
+                files,
+            })
+        }
+        Kind::Fish => {
+            let mut new_argv = vec![shell_name];
+            if login {
+                new_argv.push("-l".to_string());
+            }
+            let script_path = format!("{}/vaanam.fish", dir);
+            let escaped = escape_fish_single(&script_path);
+            new_argv.push("--init-command".to_string());
+            new_argv.push(format!("source '{}'", escaped));
+            let files = vec![(script_path, FISH_SCRIPT.to_string())];
+            Some(Plan {
+                argv: new_argv,
+                env: Vec::new(),
                 files,
             })
         }
@@ -682,6 +823,77 @@ fi
 "#;
 
 // ---------------------------------------------------------------------------
+// Fish script
+// ---------------------------------------------------------------------------
+
+#[allow(dead_code)] // written to disk by install
+const FISH_SCRIPT: &str = r#"# vaanam fish integration
+if test "$VAANAM_SHELL_INTEGRATION" = "0"
+    return
+end
+if not status is-interactive
+    return
+end
+if set -q _vaanam_loaded
+    return
+end
+set -g _vaanam_loaded 1
+
+set -g _vaanam_n 0
+set -g _vaanam_k 0
+set -g _vaanam_e ""
+
+function _vaanam_esc
+    set -l s $argv[1]
+    set s (string sub -l 700 -- "$s")
+    set s (string replace -a -- '\\' '\\\\' "$s")
+    set s (string replace -a -- ';' '\\s' "$s")
+    set s (string replace -a -- \n '\\n' "$s")
+    set s (string replace -ra -- '[[:cntrl:]]' ' ' "$s")
+    set -g _vaanam_e $s
+end
+
+function _vaanam_pre --on-event fish_preexec
+    set -l line $argv[1]
+    set -g _vaanam_n (math $_vaanam_n + 1)
+    if string match -q ' *' -- "$line"
+        set line ""
+    end
+    if set -q fish_private_mode
+        set line ""
+    end
+    _vaanam_esc "$line"
+    printf '\033]666;%s=%s\033\134' "vte.ext.vaanam.pre" "$_vaanam_n|$_vaanam_e"
+end
+
+function _vaanam_post --on-event fish_postexec
+    set -l e $status
+    set -l line $argv[1]
+    if string match -q ' *' -- "$line"
+        set line ""
+    end
+    if set -q fish_private_mode
+        set line ""
+    end
+    set -l ms $CMD_DURATION
+    if test -z "$ms"
+        set ms -1
+    end
+    _vaanam_esc "$line"
+    printf '\033]666;%s=%s\033\134' "vte.ext.vaanam.post" "$_vaanam_n|$e|$ms|$_vaanam_e"
+end
+
+function _vaanam_prompt --on-event fish_prompt
+    set -g _vaanam_k (math $_vaanam_k + 1)
+    set -l vi ""
+    if test "$fish_key_bindings" = "fish_vi_key_bindings"
+        set vi "|vi"
+    end
+    printf '\033]666;%s=%s\033\134' "vte.ext.vaanam.prompt" "$_vaanam_k$vi"
+end
+"#;
+
+// ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
 
@@ -751,6 +963,104 @@ mod tests {
         assert_eq!(kind_of("-zsh"), Some(Kind::Zsh));
         assert_eq!(kind_of("bash-5.2"), Some(Kind::Bash));
         assert_eq!(kind_of("/bin/sh"), None);
+    }
+
+    #[test]
+    fn kind_of_fish() {
+        assert_eq!(kind_of("/usr/bin/fish"), Some(Kind::Fish));
+        assert_eq!(kind_of("fish-3.6"), Some(Kind::Fish));
+        assert_eq!(kind_of("/usr/bin/nu"), None);
+    }
+
+    #[test]
+    fn prepare_fish() {
+        let argv = vec!["/usr/bin/fish".to_string()];
+        let plan = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
+        assert_eq!(plan.argv[0], "/usr/bin/fish");
+        assert_eq!(plan.argv[1], "--init-command");
+        assert!(plan.argv[2].contains("vaanam.fish"));
+        assert!(plan.env.is_empty());
+        assert_eq!(plan.files.len(), 1);
+        assert_eq!(plan.files[0].0, "/tmp/vaanam/vaanam.fish");
+    }
+
+    #[test]
+    fn prepare_fish_login() {
+        let argv = vec!["fish".to_string(), "-l".to_string()];
+        let plan = prepare(&argv, "/tmp/vaanam", None, "own").unwrap();
+        assert_eq!(plan.argv[0], "fish");
+        assert_eq!(plan.argv[1], "-l");
+        assert_eq!(plan.argv[2], "--init-command");
+    }
+
+    #[test]
+    fn prepare_fish_quote_in_dir() {
+        let argv = vec!["/usr/bin/fish".to_string()];
+        let plan = prepare(&argv, "/tmp/it's", None, "own").unwrap();
+        assert!(plan.argv[2].contains("it\\'s"));
+    }
+
+    #[test]
+    fn fish_script_props_and_no_tab() {
+        assert!(FISH_SCRIPT.contains("vte.ext.vaanam.pre"));
+        assert!(FISH_SCRIPT.contains("vte.ext.vaanam.post"));
+        assert!(FISH_SCRIPT.contains("vte.ext.vaanam.prompt"));
+        assert!(!FISH_SCRIPT.contains('\t'));
+    }
+
+    #[test]
+    fn parse_far_good() {
+        let e = parse_far(PROP_PRE, "~7:1|echo hi").unwrap();
+        assert_eq!(e, FarEv::Pre { tag: 7, n: 1, line: "echo hi".to_string() });
+        let e = parse_far(PROP_POST, "~7:2|0|123|ls -l").unwrap();
+        assert_eq!(e, FarEv::Post { tag: 7, n: 2, exit: 0, ms: 123, line: "ls -l".to_string() });
+        let e = parse_far(PROP_PROMPT, "~7:3|host|/tmp").unwrap();
+        assert_eq!(e, FarEv::Prompt { tag: 7, host: "host".to_string(), folder: "/tmp".to_string() });
+    }
+
+    #[test]
+    fn parse_far_pipe_in_line() {
+        let e = parse_far(PROP_PRE, "~7:1|echo a|b").unwrap();
+        assert_eq!(e, FarEv::Pre { tag: 7, n: 1, line: "echo a|b".to_string() });
+        let e = parse_far(PROP_POST, "~7:2|0|5|echo a|b").unwrap();
+        assert_eq!(e, FarEv::Post { tag: 7, n: 2, exit: 0, ms: 5, line: "echo a|b".to_string() });
+    }
+
+    #[test]
+    fn parse_far_control_chars() {
+        let e = parse_far(PROP_PRE, "~7:1|a\u{1b}b\u{202e}c").unwrap();
+        assert_eq!(e, FarEv::Pre { tag: 7, n: 1, line: "a bc".to_string() });
+    }
+
+    #[test]
+    fn parse_far_long_line() {
+        let line = "x".repeat(10000);
+        let v = format!("~7:1|{}", line);
+        let e = parse_far(PROP_PRE, &v).unwrap();
+        if let FarEv::Pre { line, .. } = e {
+            assert_eq!(line.chars().count(), 700);
+        } else {
+            panic!("wrong variant");
+        }
+    }
+
+    #[test]
+    fn parse_far_bad() {
+        assert!(parse_far(PROP_PRE, "~:1|a").is_none());
+        assert!(parse_far(PROP_PRE, "~x:1|a").is_none());
+        assert!(parse_far(PROP_PRE, "~1234567890:1|a").is_none());
+        assert!(parse_far(PROP_PRE, "7:1|a").is_none());
+        assert!(parse_far(PROP_PRE, "~7:0|a").is_none());
+        let e = parse_far(PROP_POST, "~7:1|999|5|a").unwrap();
+        assert_eq!(e, FarEv::Post { tag: 7, n: 1, exit: 255, ms: 5, line: "a".to_string() });
+        let e = parse_far(PROP_POST, "~7:1|0|-5|a").unwrap();
+        assert_eq!(e, FarEv::Post { tag: 7, n: 1, exit: 0, ms: -1, line: "a".to_string() });
+    }
+
+    #[test]
+    fn local_parsers_reject_far() {
+        assert!(parse_pre("~7:1|a").is_none());
+        assert!(parse_post("~7:1|0|5|a").is_none());
     }
 
     #[test]

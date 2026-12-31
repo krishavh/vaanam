@@ -1,7 +1,17 @@
 // Port of vaanam/keymap.py: one table of every keyboard shortcut.
 // Pure: no GTK, no file access. The table is compiled into the binary.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::OnceLock;
+
+thread_local! {
+    static USER: RefCell<HashMap<String, String>> = RefCell::new(HashMap::new());
+}
+
+pub fn set_user(map: HashMap<String, String>) {
+    USER.with(|u| *u.borrow_mut() = map);
+}
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Shortcut {
@@ -47,17 +57,43 @@ pub fn get(id: &str) -> Option<&'static Shortcut> {
     all().iter().find(|s| s.id == id)
 }
 
-fn raw_keys(sc: &Shortcut, mac: bool) -> &str {
-    if mac && !sc.mac_keys.is_empty() {
-        &sc.mac_keys
-    } else {
-        &sc.keys
+fn raw_keys(sc: &Shortcut, mac: bool) -> String {
+    if let Some(v) = USER.with(|u| u.borrow().get(&sc.id).cloned()) {
+        return v;
     }
+    if mac && !sc.mac_keys.is_empty() {
+        sc.mac_keys.clone()
+    } else {
+        sc.keys.clone()
+    }
+}
+
+pub fn default_keys(id: &str, mac: bool) -> String {
+    match get(id) {
+        Some(sc) => {
+            if mac && !sc.mac_keys.is_empty() {
+                sc.mac_keys.clone()
+            } else {
+                sc.keys.clone()
+            }
+        }
+        None => String::new(),
+    }
+}
+
+pub fn rows(mac: bool) -> Vec<crate::userkeys::Row> {
+    all().iter()
+        .map(|sc| crate::userkeys::Row {
+            id: sc.id.clone(),
+            label: sc.label.clone(),
+            keys: default_keys(&sc.id, mac),
+        })
+        .collect()
 }
 
 pub fn keys_for(id: &str, mac: bool) -> String {
     match get(id) {
-        Some(sc) => raw_keys(sc, mac).to_string(),
+        Some(sc) => raw_keys(sc, mac),
         None => String::new(),
     }
 }
@@ -86,6 +122,10 @@ const MAC_KEY: &[(&str, &str)] = &[
     ("Left", "\u{2190}"),
     ("Up", "\u{2191}"),
     ("Down", "\u{2193}"),
+    ("PageUp", "\u{21de}"),
+    ("PageDown", "\u{21df}"),
+    ("Home", "\u{2196}"),
+    ("End", "\u{2198}"),
     ("Space", "Space"),
     ("Enter", "\u{21a9}"),
     ("Click", "Click"),
@@ -139,10 +179,7 @@ fn has_mac_mod(mods: &[String], m: &str) -> bool {
     m == "Cmd" && mods.iter().any(|x| x == "Super" || x == "Meta")
 }
 
-fn pretty_alt(alt: &str, mac: bool) -> String {
-    if !mac {
-        return alt.to_string();
-    }
+fn pretty_single(alt: &str) -> String {
     let tokens = split_alt(alt);
     if tokens.is_empty() {
         return String::new();
@@ -157,6 +194,16 @@ fn pretty_alt(alt: &str, mac: bool) -> String {
     }
     out.push_str(mac_key(&key));
     out
+}
+
+fn pretty_alt(alt: &str, mac: bool) -> String {
+    if !mac {
+        return alt.to_string();
+    }
+    alt.split_whitespace()
+        .map(pretty_single)
+        .collect::<Vec<String>>()
+        .join(" ")
 }
 
 pub fn pretty(keys: &str, mac: bool) -> String {
@@ -175,24 +222,26 @@ pub fn caps(keys: &str, mac: bool) -> Vec<Vec<String>> {
     }
     let mut result = Vec::new();
     for alt in keys.split(" or ") {
-        let tokens = split_alt(alt);
-        if mac {
-            if tokens.is_empty() {
-                continue;
-            }
-            let key = tokens[tokens.len() - 1].clone();
-            let mods = &tokens[..tokens.len() - 1];
-            let mut row: Vec<String> = Vec::new();
-            for m in MAC_ORDER {
-                if has_mac_mod(mods, m) {
-                    row.push(mac_mod(m).to_string());
+        let mut row: Vec<String> = Vec::new();
+        for part in alt.split_whitespace() {
+            let tokens = split_alt(part);
+            if mac {
+                if tokens.is_empty() {
+                    continue;
                 }
+                let key = tokens[tokens.len() - 1].clone();
+                let mods = &tokens[..tokens.len() - 1];
+                for m in MAC_ORDER {
+                    if has_mac_mod(mods, m) {
+                        row.push(mac_mod(m).to_string());
+                    }
+                }
+                row.push(mac_key(&key).to_string());
+            } else {
+                row.extend(tokens);
             }
-            row.push(mac_key(&key).to_string());
-            result.push(row);
-        } else {
-            result.push(tokens);
         }
+        result.push(row);
     }
     result
 }
@@ -209,7 +258,10 @@ pub fn search(
         if !supported(&sc.id) {
             continue;
         }
-        if sc.id != "plain-english" && raw_keys(sc, mac).is_empty() {
+        if sc.id != "plain-english"
+            && raw_keys(sc, mac).is_empty()
+            && default_keys(&sc.id, mac).is_empty()
+        {
             continue;
         }
         if words.is_empty() {
@@ -261,6 +313,9 @@ pub struct Combo {
 pub fn parse_combo(text: &str) -> Option<Combo> {
     let text = text.trim();
     if text.is_empty() {
+        return None;
+    }
+    if text.split_whitespace().count() > 1 {
         return None;
     }
     let mut ctrl = false;
@@ -317,8 +372,8 @@ fn key_matches(combo_key: &str, shift: bool, key: &str) -> bool {
         return true;
     }
     match combo_key {
-        "]" => key == "bracketright" || (shift && key == "braceright"),
-        "[" => key == "bracketleft" || (shift && key == "braceleft"),
+        "]" => key == "bracketright" || (shift && key == "braceright") || (shift && key == "}"),
+        "[" => key == "bracketleft" || (shift && key == "braceleft") || (shift && key == "{"),
         _ => false,
     }
 }
@@ -618,6 +673,74 @@ mod tests {
         assert_eq!(
             caps("Super+Shift+T", true),
             vec![vec!["\u{21e7}".to_string(), "\u{2318}".to_string(), "T".to_string()]]
+        );
+    }
+
+    #[test]
+    fn user_keys_override() {
+        let mut m = HashMap::new();
+        m.insert("new-tab".to_string(), "Ctrl+Alt+N".to_string());
+        set_user(m);
+        assert_eq!(keys_for("new-tab", false), "Ctrl+Alt+N");
+        assert_eq!(first_key("new-tab", false), "Ctrl+Alt+N");
+        assert_eq!(
+            action_for(true, false, true, false, "n", false, &|_| true),
+            Some("new-tab")
+        );
+        assert_eq!(
+            action_for(true, true, false, false, "t", false, &|_| true),
+            None
+        );
+        set_user(HashMap::new());
+        assert_eq!(keys_for("new-tab", false), "Ctrl+Shift+T");
+        assert_eq!(first_key("new-tab", false), "Ctrl+Shift+T");
+    }
+
+    #[test]
+    fn search_keeps_switched_off() {
+        let mut m = HashMap::new();
+        m.insert("new-tab".to_string(), String::new());
+        set_user(m);
+        let ids: Vec<String> = search("new tab", false, &|_| true)
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect();
+        assert!(ids.contains(&"new-tab".to_string()));
+        set_user(HashMap::new());
+    }
+
+    #[test]
+    fn pretty_prefix() {
+        assert_eq!(pretty("Ctrl+B C", false), "Ctrl+B C");
+        assert_eq!(pretty("Ctrl+B Shift+D", true), "\u{2303}B \u{21e7}D");
+    }
+
+    #[test]
+    fn caps_prefix() {
+        assert_eq!(
+            caps("Ctrl+B C", false),
+            vec![vec!["Ctrl".to_string(), "B".to_string(), "C".to_string()]]
+        );
+        assert_eq!(
+            caps("Ctrl+B C", true),
+            vec![vec!["\u{2303}".to_string(), "B".to_string(), "C".to_string()]]
+        );
+    }
+
+    #[test]
+    fn parse_combo_space_none() {
+        assert_eq!(parse_combo("Ctrl+B C"), None);
+    }
+
+    #[test]
+    fn action_shift_brace() {
+        assert_eq!(
+            action_for(false, true, false, true, "}", true, &|_| true),
+            Some("next-tab")
+        );
+        assert_eq!(
+            action_for(false, true, false, true, "{", true, &|_| true),
+            Some("prev-tab")
         );
     }
 }

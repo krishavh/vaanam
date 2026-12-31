@@ -21,11 +21,18 @@ pub enum Layout {
     },
 }
 
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct PaneLook {
+    pub profile: Option<String>,
+    pub colours: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TabState {
     pub layout: Layout,
     pub active_pane: usize,
     pub name: Option<String>,
+    pub looks: Vec<PaneLook>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -160,6 +167,26 @@ fn layout_to_json(l: &Layout) -> Value {
     }
 }
 
+fn looks_to_json(looks: &[PaneLook]) -> Option<Value> {
+    if looks.iter().all(|l| l.profile.is_none() && l.colours.is_none()) {
+        return None;
+    }
+    let arr: Vec<Value> = looks
+        .iter()
+        .map(|l| {
+            let mut m = serde_json::Map::new();
+            if let Some(p) = &l.profile {
+                m.insert("profile".into(), Value::String(p.clone()));
+            }
+            if let Some(c) = &l.colours {
+                m.insert("colours".into(), Value::String(c.clone()));
+            }
+            Value::Object(m)
+        })
+        .collect();
+    Some(Value::Array(arr))
+}
+
 fn tab_to_json(t: &TabState) -> Value {
     let mut m = serde_json::Map::new();
     m.insert("layout".into(), layout_to_json(&t.layout));
@@ -168,6 +195,9 @@ fn tab_to_json(t: &TabState) -> Value {
         if !n.is_empty() {
             m.insert("name".into(), Value::String(n.clone()));
         }
+    }
+    if let Some(looks) = looks_to_json(&t.looks) {
+        m.insert("looks".into(), looks);
     }
     Value::Object(m)
 }
@@ -268,6 +298,28 @@ fn parse_layout(v: &Value, depth: usize) -> Option<Layout> {
     }
 }
 
+fn clean_look_name(v: Option<&Value>) -> Option<String> {
+    let s = v?.as_str()?;
+    if s.is_empty() || s.chars().count() > 80 || s.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(s.to_string())
+}
+
+fn parse_looks(v: Option<&Value>, panes: usize) -> Vec<PaneLook> {
+    let Some(arr) = v.and_then(|x| x.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr.iter().take(panes) {
+        let obj = item.as_object();
+        let profile = obj.and_then(|o| clean_look_name(o.get("profile")));
+        let colours = obj.and_then(|o| clean_look_name(o.get("colours")));
+        out.push(PaneLook { profile, colours });
+    }
+    out
+}
+
 fn parse_tab(v: &Value) -> Option<TabState> {
     match v {
         Value::String(s) => {
@@ -280,6 +332,7 @@ fn parse_tab(v: &Value) -> Option<TabState> {
                 },
                 active_pane: 0,
                 name: None,
+                looks: Vec::new(),
             })
         }
         Value::Null => Some(TabState {
@@ -290,6 +343,7 @@ fn parse_tab(v: &Value) -> Option<TabState> {
             },
             active_pane: 0,
             name: None,
+            looks: Vec::new(),
         }),
         Value::Object(obj) => {
             let layout_val = obj.get("layout").unwrap_or(v);
@@ -305,10 +359,12 @@ fn parse_tab(v: &Value) -> Option<TabState> {
                 .and_then(|x| x.as_str())
                 .filter(|s| !s.is_empty())
                 .map(String::from);
+            let looks = parse_looks(obj.get("looks"), count);
             Some(TabState {
                 layout,
                 active_pane,
                 name,
+                looks,
             })
         }
         _ => None,
@@ -395,6 +451,35 @@ pub fn trim_scrollback(text: &str, max_lines: usize, max_bytes: usize) -> String
     if lines.is_empty() {
         return String::new();
     }
+    let mut first = 0usize;
+    while first < lines.len() && lines[first].trim().is_empty() {
+        first += 1;
+    }
+    if first > 0 {
+        lines.drain(0..first);
+    }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut squeezed: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut i = 0usize;
+    while i < lines.len() {
+        if lines[i].trim().is_empty() {
+            let start = i;
+            while i < lines.len() && lines[i].trim().is_empty() {
+                i += 1;
+            }
+            if i - start > 3 {
+                squeezed.push(lines[start]);
+            } else {
+                squeezed.extend_from_slice(&lines[start..i]);
+            }
+        } else {
+            squeezed.push(lines[i]);
+            i += 1;
+        }
+    }
+    let mut lines = squeezed;
     let mut total: usize = lines.iter().map(|l| l.len()).sum::<usize>() + lines.len() - 1;
     while total > max_bytes && lines.len() > 1 {
         let removed = lines.remove(0);
@@ -645,11 +730,13 @@ mod tests {
             ),
             active_pane: 2,
             name: None,
+            looks: Vec::new(),
         };
         let t2 = TabState {
             layout: pane(Some("/var"), None),
             active_pane: 0,
             name: Some("build".into()),
+            looks: Vec::new(),
         };
         let t3 = TabState {
             layout: split(
@@ -660,6 +747,7 @@ mod tests {
             ),
             active_pane: 1,
             name: None,
+            looks: Vec::new(),
         };
         Session {
             version: 2,
@@ -975,6 +1063,7 @@ mod tests {
                 layout: pane(None, None),
                 active_pane: 0,
                 name: None,
+                looks: Vec::new(),
             }],
             active_tab: 0,
             width: None,
@@ -991,6 +1080,7 @@ mod tests {
                 layout: pane(Some("/home"), None),
                 active_pane: 0,
                 name: None,
+                looks: Vec::new(),
             }],
             ..one_empty.clone()
         };
@@ -1000,6 +1090,7 @@ mod tests {
                 layout: pane(None, Some("text")),
                 active_pane: 0,
                 name: None,
+                looks: Vec::new(),
             }],
             ..one_empty.clone()
         };
@@ -1010,16 +1101,51 @@ mod tests {
                     layout: pane(None, None),
                     active_pane: 0,
                     name: None,
+                    looks: Vec::new(),
                 },
                 TabState {
                     layout: pane(None, None),
                     active_pane: 0,
                     name: None,
+                    looks: Vec::new(),
                 },
             ],
             ..one_empty.clone()
         };
         assert!(worth_restoring(&two));
+    }
+
+    #[test]
+    fn looks_round_trip() {
+        let mut s = sample_session();
+        s.tabs[0].looks = vec![
+            PaneLook {
+                profile: Some("Work".into()),
+                colours: Some("nord".into()),
+            },
+            PaneLook::default(),
+            PaneLook {
+                profile: None,
+                colours: Some("sky".into()),
+            },
+        ];
+        let j = to_json(&s);
+        let back = from_json(&j).expect("parse");
+        assert_eq!(back.tabs[0].looks, s.tabs[0].looks);
+        let old = r#"{"tabs":[{"layout":{"type":"pane","cwd":"/a"}}]}"#;
+        let s2 = from_json(old).expect("parse");
+        assert!(s2.tabs[0].looks.is_empty());
+        let bad = r#"{"tabs":[{"layout":{"type":"split","first":{"type":"pane"},"second":{"type":"pane"}},"looks":[{"profile":"","colours":42},{"profile":"a\nb","colours":"ok"},{"profile":"x"}]}]}"#;
+        let s3 = from_json(bad).expect("parse");
+        assert_eq!(s3.tabs[0].looks.len(), 2);
+        assert_eq!(s3.tabs[0].looks[0], PaneLook::default());
+        assert_eq!(
+            s3.tabs[0].looks[1],
+            PaneLook {
+                profile: None,
+                colours: Some("ok".into())
+            }
+        );
     }
 
     #[test]
@@ -1036,5 +1162,12 @@ mod tests {
         let back = load(&path).expect("load");
         assert_eq!(s, back);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trim_blank_lines() {
+        assert_eq!(trim_scrollback("\n\n\na\nb", 10, 1000), "a\nb");
+        assert_eq!(trim_scrollback("a\n\n\n\n\n\nb", 10, 1000), "a\n\nb");
+        assert_eq!(trim_scrollback("a\n\n\nb", 10, 1000), "a\n\n\nb");
     }
 }

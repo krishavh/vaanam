@@ -10,7 +10,9 @@ use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{pango, Align, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType, ScrolledWindow};
+use gtk4::{pango, AccessibleRole, Align, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType, ScrolledWindow};
+
+use crate::a11y;
 
 const MAX_INCLUDE_DEPTH: usize = 5;
 const MAX_RECENT: usize = 20;
@@ -556,6 +558,22 @@ pub fn remember(data_dir: &Path, alias: &str) {
     }
 }
 
+fn host_detail(h: &Host) -> String {
+    let mut detail = String::new();
+    if !h.user.is_empty() {
+        detail.push_str(&h.user);
+        detail.push('@');
+    }
+    if !h.hostname.is_empty() {
+        detail.push_str(&h.hostname);
+    }
+    if !h.port.is_empty() && h.port != DEFAULT_PORT {
+        detail.push(':');
+        detail.push_str(&h.port);
+    }
+    detail
+}
+
 fn valid_alias(alias: &str) -> bool {
     if alias.is_empty() || alias.len() > 120 || alias.starts_with('-') {
         return false;
@@ -615,6 +633,7 @@ pub struct SshPick {
     pick_cb: PickCb,
     closed_cb: ClosedCb,
     self_weak: Weak<SshPick>,
+    last_said: RefCell<String>,
 }
 
 fn css_text(accent: &str) -> String {
@@ -642,6 +661,7 @@ impl SshPick {
         root.set_valign(Align::Start);
         root.set_margin_top(72);
         root.set_visible(false);
+        a11y::part(&root, AccessibleRole::Dialog, "Connect with SSH");
 
         let title = Label::new(Some("SSH"));
         title.add_css_class("vssh-title");
@@ -653,6 +673,7 @@ impl SshPick {
         entry.set_hexpand(true);
         entry.set_has_frame(false);
         entry.add_css_class("vssh-entry");
+        a11y::name(&entry, "Search hosts");
         root.append(&entry);
 
         let scroll = ScrolledWindow::new();
@@ -663,6 +684,8 @@ impl SshPick {
 
         let list = GtkBox::new(Orientation::Vertical, 2);
         list.add_css_class("vssh-list");
+        a11y::role(&list, AccessibleRole::List);
+        a11y::name(&list, "Hosts");
         scroll.set_child(Some(&list));
         root.append(&scroll);
 
@@ -701,6 +724,7 @@ impl SshPick {
                 pick_cb: Rc::new(RefCell::new(None)),
                 closed_cb: Rc::new(RefCell::new(None)),
                 self_weak: weak.clone(),
+                last_said: RefCell::new(String::new()),
             };
 
             {
@@ -791,6 +815,7 @@ impl SshPick {
         *self.hosts.borrow_mut() = hosts;
         *self.open.borrow_mut() = true;
         self.root.set_visible(true);
+        self.last_said.borrow_mut().clear();
         if !self.entry.text().is_empty() {
             self.entry.set_text("");
         }
@@ -849,6 +874,7 @@ impl SshPick {
         };
         *self.selected.borrow_mut() = Some(next);
         self.apply_selection();
+        self.announce_selection();
     }
 
     pub fn selected_alias(&self) -> Option<String> {
@@ -933,14 +959,16 @@ impl SshPick {
             return;
         }
 
-        for host in vis.iter() {
-            let (row, widget) = self.make_row(host);
+        let total = vis.len();
+        for (i, host) in vis.iter().enumerate() {
+            let (row, widget) = self.make_row(host, i + 1, total);
             self.row_widgets.borrow_mut().push(widget);
             self.list.append(&row);
         }
 
         *self.selected.borrow_mut() = Some(0);
         self.apply_selection();
+        self.announce_selection();
     }
 
     fn apply_selection(&self) {
@@ -949,8 +977,10 @@ impl SshPick {
         for (i, w) in widgets.iter().enumerate() {
             if Some(i) == selected {
                 w.add_css_class("vssh-row-sel");
+                a11y::chosen(w, true);
             } else {
                 w.remove_css_class("vssh-row-sel");
+                a11y::chosen(w, false);
             }
         }
         if let Some(i) = selected {
@@ -958,6 +988,40 @@ impl SshPick {
                 self.scroll_to_row(w);
             }
         }
+    }
+
+    fn announce_selection(&self) {
+        if !*self.open.borrow() {
+            return;
+        }
+        let sel = *self.selected.borrow();
+        let vis = self.visible.borrow();
+        let total = vis.len();
+        let host = match sel.and_then(|i| vis.get(i)) {
+            Some(h) => h.clone(),
+            None => {
+                drop(vis);
+                let mut last = self.last_said.borrow_mut();
+                if last.as_str() != "Nothing found" {
+                    *last = "Nothing found".to_string();
+                    drop(last);
+                    a11y::say(&self.entry, "Nothing found", false);
+                }
+                return;
+            }
+        };
+        drop(vis);
+        let detail = host_detail(&host);
+        let pos = sel.unwrap_or(0) + 1;
+        let words = a11y::row_words(&host.alias, &detail, pos, total);
+        {
+            let mut last = self.last_said.borrow_mut();
+            if last.as_str() == words.as_str() {
+                return;
+            }
+            *last = words.clone();
+        }
+        a11y::say(&self.entry, &words, false);
     }
 
     fn scroll_to_row(&self, row: &gtk4::Widget) {
@@ -977,7 +1041,7 @@ impl SshPick {
         }
     }
 
-    fn make_row(&self, host: &Host) -> (Button, gtk4::Widget) {
+    fn make_row(&self, host: &Host, pos: usize, total: usize) -> (Button, gtk4::Widget) {
         let btn = Button::new();
         btn.add_css_class("flat");
         btn.add_css_class("vssh-row");
@@ -992,20 +1056,9 @@ impl SshPick {
         alias_lbl.set_xalign(0.0);
         content.append(&alias_lbl);
 
-        let mut sub = String::new();
-        if !host.user.is_empty() {
-            sub.push_str(&host.user);
-            sub.push('@');
-        }
-        if !host.hostname.is_empty() {
-            sub.push_str(&host.hostname);
-        }
-        if !host.port.is_empty() && host.port != DEFAULT_PORT {
-            sub.push(':');
-            sub.push_str(&host.port);
-        }
-        if !sub.is_empty() {
-            let sub_lbl = Label::new(Some(&sub));
+        let detail = host_detail(host);
+        if !detail.is_empty() {
+            let sub_lbl = Label::new(Some(&detail));
             sub_lbl.add_css_class("vssh-sub");
             sub_lbl.set_xalign(0.0);
             sub_lbl.set_ellipsize(pango::EllipsizeMode::End);
@@ -1013,6 +1066,11 @@ impl SshPick {
         }
 
         btn.set_child(Some(&content));
+
+        a11y::role(&btn, AccessibleRole::ListItem);
+        let words = a11y::row_words(&host.alias, &detail, pos, total);
+        a11y::name(&btn, &words);
+        a11y::place(&btn, pos, total);
 
         let alias = host.alias.clone();
         let weak = self.self_weak.clone();

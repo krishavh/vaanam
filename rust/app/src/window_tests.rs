@@ -157,6 +157,42 @@ mod cli_tests {
     }
 
     #[test]
+    fn import_keys_into_empty_config() {
+        let home = tmp_dir("homek");
+        let cfg = tmp_dir("cfgk");
+        let kitty_dir = home.join(".config/kitty");
+        let _ = fs::create_dir_all(&kitty_dir);
+        let _ = fs::write(
+            kitty_dir.join("kitty.conf"),
+            "font_family JetBrains Mono\nfont_size 13.0\nmap ctrl+alt+t new_tab\nmap f9 launch vim\n",
+        );
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("set keys = "), "{}", out);
+        assert!(out.contains("left out: f9 launch"), "{}", out);
+        let text = fs::read_to_string(cfg.join("config.json")).unwrap_or_default();
+        assert!(text.contains("\"new-tab\": \"Ctrl+Alt+T\""), "{}", text);
+        let c = crate::config::load_from(&cfg);
+        let keys = crate::userkeys::resolve(
+            &crate::keymap::rows(false),
+            &c.keys,
+            &c.key_set,
+            &c.key_prefix,
+            false,
+        );
+        assert!(
+            keys.problems.iter().all(|p| !p.wrong),
+            "{:?}",
+            keys.problems
+        );
+        let (out, code) = run_import(&home, &cfg, false, false);
+        assert_eq!(code, 0);
+        assert!(out.contains("kept keys"), "{}", out);
+        let _ = fs::remove_dir_all(&home);
+        let _ = fs::remove_dir_all(&cfg);
+    }
+
+    #[test]
     fn import_kept_only_makes_files_private() {
         use std::os::unix::fs::PermissionsExt;
         let home = tmp_dir("home5");
@@ -247,6 +283,32 @@ mod session_tests {
         let mut got = crate::config_diff(&a, &b);
         got.sort();
         assert_eq!(got, vec!["font", "fps", "theme"]);
+    }
+
+    #[test]
+    fn config_diff_reports_each_new_field() {
+        let a = crate::config::Config::default();
+        let mut b = a.clone();
+        b.tab_keeps_profile = !b.tab_keeps_profile;
+        assert_eq!(crate::config_diff(&a, &b), vec!["tab_keeps_profile"]);
+        let mut b = a.clone();
+        b.session_log = !b.session_log;
+        assert_eq!(crate::config_diff(&a, &b), vec!["session_log"]);
+        let mut b = a.clone();
+        b.session_log_mb = b.session_log_mb.wrapping_add(1);
+        assert_eq!(crate::config_diff(&a, &b), vec!["session_log_mb"]);
+        let mut b = a.clone();
+        b.session_log_days = b.session_log_days.wrapping_add(1);
+        assert_eq!(crate::config_diff(&a, &b), vec!["session_log_days"]);
+        let mut b = a.clone();
+        b.scrollback_command = format!("{}x", b.scrollback_command);
+        assert_eq!(crate::config_diff(&a, &b), vec!["scrollback_command"]);
+        let mut b = a.clone();
+        b.keep_shells = !b.keep_shells;
+        assert_eq!(crate::config_diff(&a, &b), vec!["keep_shells"]);
+        let mut b = a.clone();
+        b.voice.speak = !b.voice.speak;
+        assert_eq!(crate::config_diff(&a, &b), vec!["voice"]);
     }
 
     #[test]

@@ -416,7 +416,17 @@ pub fn style(provider: &gtk4::CssProvider, css: &str) {
         sheets.retain(|(p, _)| p.upgrade().is_some_and(|p| p != *provider));
         sheets.push((provider.downgrade(), css.to_string()));
     });
-    provider.load_from_string(&toned(css));
+    provider.load_from_string(&crate::calm::tune(&toned(css)));
+}
+
+/// Load every kept sheet once more, in the colours of the theme and the calm settings.
+pub fn again() {
+    let sheets = SHEETS.with_borrow(|s| s.clone());
+    for (provider, css) in sheets {
+        if let Some(p) = provider.upgrade() {
+            p.load_from_string(&crate::calm::tune(&toned(&css)));
+        }
+    }
 }
 
 fn toned(css: &str) -> String {
@@ -436,7 +446,7 @@ pub fn show(theme: &Theme) {
     let sheets = SHEETS.with_borrow(|s| s.clone());
     for (provider, css) in sheets {
         if let Some(p) = provider.upgrade() {
-            p.load_from_string(&toned(&css));
+            p.load_from_string(&crate::calm::tune(&toned(&css)));
         }
     }
 }

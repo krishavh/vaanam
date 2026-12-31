@@ -91,7 +91,7 @@ fn load_css() {
         }
         let css = gtk4::CssProvider::new();
         // The map is a night sky on every theme, so its texts stay light.
-        css.load_from_string(CSS);
+        css.load_from_string(&crate::calm::tune(CSS));
         if let Some(display) = gtk4::gdk::Display::default() {
             gtk4::style_context_add_provider_for_display(
                 &display,
@@ -105,9 +105,10 @@ fn load_css() {
 
 #[allow(dead_code)] // wired into the window in a later step
 fn animations_enabled() -> bool {
-    gtk4::Settings::default()
-        .map(|s| s.is_gtk_enable_animations())
-        .unwrap_or(true)
+    !crate::calm::still()
+        && gtk4::Settings::default()
+            .map(|s| s.is_gtk_enable_animations())
+            .unwrap_or(true)
 }
 
 #[allow(dead_code)] // wired into the window in a later step
@@ -455,12 +456,16 @@ impl StarView {
         root.set_visible(false);
         root.set_hexpand(true);
         root.set_vexpand(true);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "Star map");
 
         let area = DrawingArea::new();
         area.set_hexpand(true);
         area.set_vexpand(true);
         area.set_focusable(true);
         area.set_can_focus(true);
+        crate::a11y::part(&area, gtk4::AccessibleRole::List, "Commands of the day");
+        crate::a11y::note(&area, "Arrow keys go from command to command. Enter takes it. Letters filter. Esc closes.");
+        crate::a11y::way(&area, "Arrow keys, Enter");
         root.set_child(Some(&area));
 
         let card = GtkBox::new(Orientation::Vertical, 4);
@@ -634,6 +639,22 @@ impl StarView {
         if animations_enabled() {
             self.start_tick();
         }
+        let summary = {
+            let inner = self.inner.borrow();
+            let failed = inner
+                .items
+                .iter()
+                .filter(|it| it.2 != 0 && it.2 != 130 && it.2 != 143)
+                .count();
+            let total_ms: i64 = inner.items.iter().map(|it| it.1.max(0)).sum();
+            summary_text(inner.items.len(), failed, total_ms)
+        };
+        let day = {
+            let inner = self.inner.borrow();
+            let d = crate::kolamview::day_of(inner.now, inner.utc_offset);
+            format!("{:04}-{:02}-{:02}", d.0, d.1, d.2)
+        };
+        crate::a11y::say(&self.area, &format!("{} {}", summary, day), false);
     }
 
     pub fn close(&self) {
@@ -783,6 +804,7 @@ impl StarView {
         self.update_labels();
         self.refresh_card();
         self.area.queue_draw();
+        self.say_selected();
     }
 
     pub fn state_line(&self) -> String {
@@ -903,6 +925,30 @@ impl StarView {
         }
         self.refresh_card();
         self.area.queue_draw();
+        self.say_selected();
+    }
+
+    fn say_selected(&self) {
+        let text = {
+            let inner = self.inner.borrow();
+            let item = match inner.selected_item() {
+                Some(it) => it,
+                None => return,
+            };
+            let detail = detail_text(
+                item.0,
+                item.1,
+                item.2,
+                &item.4,
+                &inner.home,
+                inner.now,
+                inner.utc_offset,
+            );
+            let failed = item.2 != 0 && item.2 != 130 && item.2 != 143;
+            let status = if failed { "failed" } else { "ok" };
+            format!("{}, {}, {}", item.3, detail, status)
+        };
+        crate::a11y::say(&self.area, &text, false);
     }
 
     fn day(&self, delta: i32) {

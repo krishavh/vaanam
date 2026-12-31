@@ -5,8 +5,9 @@ use std::rc::{Rc, Weak};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{pango, Align, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType, ScrolledWindow};
+use gtk4::{pango, AccessibleRole, Align, Box as GtkBox, Button, Entry, Label, Orientation, PolicyType, ScrolledWindow};
 
+use crate::a11y;
 use crate::keymap;
 
 type RunCb = Rc<RefCell<Option<Rc<dyn Fn(&str) -> bool>>>>;
@@ -45,6 +46,17 @@ fn step_index(cur: Option<usize>, delta: i32, can_run: &[bool]) -> Option<usize>
     }
 }
 
+fn row_words_for(sc: &keymap::Shortcut, pos: usize, total: usize) -> String {
+    let mac = keymap::is_mac();
+    let keys_text = keymap::keys_for(&sc.id, mac);
+    let keys = if keys_text.is_empty() {
+        "no key".to_string()
+    } else {
+        keys_text
+    };
+    a11y::row_words(&sc.label, &keys, pos, total)
+}
+
 fn columns_for(width: i32) -> usize {
     if width >= 1000 {
         3
@@ -74,6 +86,7 @@ pub struct KeysOverlay {
     progress_label: Label,
     weak_self: Weak<KeysOverlay>,
     last_width: Cell<i32>,
+    last_said: RefCell<String>,
 }
 
 impl KeysOverlay {
@@ -81,9 +94,11 @@ impl KeysOverlay {
         let root = GtkBox::new(Orientation::Vertical, 8);
         root.add_css_class("vaanam-keys");
         root.set_size_request(860, -1);
+        a11y::part(&root, AccessibleRole::Dialog, "Keyboard shortcuts");
 
         let header = GtkBox::new(Orientation::Horizontal, 10);
         let entry = Entry::new();
+        a11y::name(&entry, "Search shortcuts");
         entry.set_placeholder_text(Some(
             "Keyboard shortcuts  \u{00b7}  type to filter: split, tab, copy\u{2026}",
         ));
@@ -104,6 +119,8 @@ impl KeysOverlay {
 
         let columns = GtkBox::new(Orientation::Horizontal, 26);
         columns.set_valign(Align::Start);
+        a11y::role(&columns, AccessibleRole::List);
+        a11y::name(&columns, "Shortcuts");
         scroll.set_child(Some(&columns));
         root.append(&scroll);
 
@@ -153,6 +170,7 @@ impl KeysOverlay {
             progress_label,
             weak_self: weak.clone(),
             last_width: Cell::new(0),
+            last_said: RefCell::new(String::new()),
         });
 
         {
@@ -265,6 +283,7 @@ impl KeysOverlay {
 
     pub fn open(&self, window_width: i32, window_height: i32) {
         *self.open.borrow_mut() = true;
+        self.last_said.borrow_mut().clear();
         self.apply_size(window_width, window_height);
         self.root.set_visible(true);
         self.entry.grab_focus();
@@ -316,6 +335,7 @@ impl KeysOverlay {
         }
         *self.selected.borrow_mut() = next;
         self.apply_selection();
+        self.announce_selection();
     }
 
     pub fn activate_selected(&self) -> bool {
@@ -399,6 +419,7 @@ impl KeysOverlay {
             return;
         }
 
+        let total = rows.len();
         let mut by_group: Vec<(String, Vec<&'static keymap::Shortcut>)> = Vec::new();
         for sc in rows {
             if let Some(pos) = by_group.iter().position(|(g, _)| g == &sc.group) {
@@ -412,6 +433,7 @@ impl KeysOverlay {
         let layout = keymap::layout_columns(&sizes, n);
 
         let accent = self.accent.borrow().clone();
+        let mut pos = 0usize;
         for col_indices in layout {
             let col = GtkBox::new(Orientation::Vertical, 2);
             col.set_size_request(240, -1);
@@ -426,9 +448,11 @@ impl KeysOverlay {
                     ));
                     title.add_css_class("vaanam-keys-group");
                     title.set_xalign(0.0);
+                    a11y::role(&title, AccessibleRole::Heading);
                     col.append(&title);
                     for sc in scs {
-                        let (row, can_run) = self.make_row(sc);
+                        pos += 1;
+                        let (row, can_run) = self.make_row(sc, pos, total);
                         self.visible_ids.borrow_mut().push(sc.id.clone());
                         self.row_widgets.borrow_mut().push(row.clone());
                         self.row_can_run.borrow_mut().push(can_run);
@@ -443,6 +467,7 @@ impl KeysOverlay {
         let first = step_index(None, 1, &can_run);
         *self.selected.borrow_mut() = first;
         self.apply_selection();
+        self.announce_selection();
     }
 
     fn apply_selection(&self) {
@@ -451,8 +476,10 @@ impl KeysOverlay {
         for (i, w) in widgets.iter().enumerate() {
             if Some(i) == selected {
                 w.add_css_class("vaanam-keys-sel");
+                a11y::chosen(w, true);
             } else {
                 w.remove_css_class("vaanam-keys-sel");
+                a11y::chosen(w, false);
             }
         }
         if let Some(i) = selected {
@@ -460,6 +487,41 @@ impl KeysOverlay {
                 self.scroll_to_row(w);
             }
         }
+    }
+
+    fn announce_selection(&self) {
+        if !*self.open.borrow() {
+            return;
+        }
+        let sel = *self.selected.borrow();
+        let ids = self.visible_ids.borrow().clone();
+        let total = ids.len();
+        let id = match sel.and_then(|i| ids.get(i).cloned()) {
+            Some(id) => id,
+            None => {
+                let mut last = self.last_said.borrow_mut();
+                if last.as_str() != "Nothing found" {
+                    *last = "Nothing found".to_string();
+                    drop(last);
+                    a11y::say(&self.entry, "Nothing found", false);
+                }
+                return;
+            }
+        };
+        let sc = match keymap::get(&id) {
+            Some(sc) => sc,
+            None => return,
+        };
+        let pos = sel.unwrap_or(0) + 1;
+        let words = row_words_for(sc, pos, total);
+        {
+            let mut last = self.last_said.borrow_mut();
+            if last.as_str() == words.as_str() {
+                return;
+            }
+            *last = words.clone();
+        }
+        a11y::say(&self.entry, &words, false);
     }
 
     fn scroll_to_row(&self, row: &gtk4::Widget) {
@@ -479,7 +541,7 @@ impl KeysOverlay {
         }
     }
 
-    fn make_row(&self, sc: &'static keymap::Shortcut) -> (gtk4::Widget, bool) {
+    fn make_row(&self, sc: &'static keymap::Shortcut, pos: usize, total: usize) -> (gtk4::Widget, bool) {
         let supported = (self.supported)(&sc.id);
         let special = matches!(
             sc.id.as_str(),
@@ -509,7 +571,12 @@ impl KeysOverlay {
         let keys_text = keymap::keys_for(&sc.id, mac);
         let caps = keymap::caps(&keys_text, mac);
         if caps.is_empty() {
-            let orlbl = Label::new(Some("just type"));
+            let text = if sc.id == "plain-english" {
+                "just type"
+            } else {
+                "no key"
+            };
+            let orlbl = Label::new(Some(text));
             orlbl.add_css_class("vaanam-keys-or");
             orlbl.set_valign(Align::Center);
             content.append(&orlbl);
@@ -537,6 +604,8 @@ impl KeysOverlay {
             content.append(&soon);
         }
 
+        let words = row_words_for(sc, pos, total);
+
         if runnable {
             let btn = Button::new();
             btn.add_css_class("flat");
@@ -544,6 +613,9 @@ impl KeysOverlay {
             btn.set_hexpand(true);
             btn.set_valign(Align::Center);
             btn.set_child(Some(&content));
+            a11y::role(&btn, AccessibleRole::ListItem);
+            a11y::name(&btn, &words);
+            a11y::place(&btn, pos, total);
             if !sc.note.is_empty() {
                 btn.set_tooltip_text(Some(&sc.note));
             }
@@ -563,6 +635,9 @@ impl KeysOverlay {
             bx.set_hexpand(true);
             bx.set_valign(Align::Center);
             bx.append(&content);
+            a11y::role(&bx, AccessibleRole::ListItem);
+            a11y::name(&bx, &words);
+            a11y::place(&bx, pos, total);
             if !sc.note.is_empty() {
                 bx.set_tooltip_text(Some(&sc.note));
             }

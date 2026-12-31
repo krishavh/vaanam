@@ -6,12 +6,41 @@ use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
 
 use gtk4::prelude::*;
-use gtk4::{self, cairo, Align, CssProvider, DrawingArea, EventControllerMotion, GestureClick, Label, Orientation};
+use gtk4::{self, cairo, Align, CssProvider, DrawingArea, EventControllerMotion, EventControllerFocus, GestureClick, Label, Orientation};
 
+use crate::a11y;
 use crate::themes::Theme;
 
 const BTN_R: f64 = 15.0;
 const KOLAM_W: i32 = 84; // sign and word: the way into Kolam mode
+
+/// How much of the top row is shown. 0 = all.
+/// 1 = no name of the sky. 2 = also the kolam button without its word. 3 = also without next-sky and starmap.
+/// 4 = also without ssh and voice. 5 = also without the kolam button and the small update arrow.
+pub const MOST: u8 = 5;
+
+/// Pure. Is this button shown at this level? palette and toggle-hud always.
+pub fn shown_at(id: &str, level: u8) -> bool {
+    match id {
+        "palette" | "toggle-hud" => true,
+        "kolam" => level < 5,
+        "next-sky" | "starmap" => level < 3,
+        "ssh" | "voice" => level < 4,
+        "update" => level < 5,
+        _ => true,
+    }
+}
+
+/// Pure. The smallest level at which `tabs` px are left for the tabs. `width` = width of the row,
+/// `needs` = px of the fixed parts for each level 0..=MOST. When no level is enough: MOST.
+pub fn level_for(width: i32, tabs: i32, needs: &[i32; 6]) -> u8 {
+    for level in 0..=MOST {
+        if width - needs[level as usize] >= tabs {
+            return level;
+        }
+    }
+    MOST
+}
 
 struct Button {
     id: &'static str,
@@ -20,6 +49,7 @@ struct Button {
 
 pub struct TopBar {
     root: gtk4::Box,
+    row: gtk4::Box,
     left: gtk4::Box,
     label: Label,
     pill: Label,
@@ -28,6 +58,12 @@ pub struct TopBar {
     kolam_on: Rc<Cell<bool>>,
     action: Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>,
     provider: CssProvider,
+    level: Cell<u8>,
+    voice_on: Cell<bool>,
+    update_words: Cell<bool>,
+    label_w: Cell<i32>,
+    tabs_wish: Cell<i32>,
+    refit_pending: Cell<bool>,
 }
 
 impl TopBar {
@@ -46,10 +82,15 @@ impl TopBar {
             );
         }
 
-        let root = gtk4::Box::new(Orientation::Horizontal, 0);
+        let root = gtk4::Box::new(Orientation::Vertical, 0);
         root.add_css_class("vaanam-topbar");
         root.set_hexpand(true);
         root.set_vexpand(false);
+        a11y::part(&root, gtk4::AccessibleRole::Toolbar, "Top row");
+
+        let row = gtk4::Box::new(Orientation::Horizontal, 0);
+        row.set_hexpand(true);
+        row.set_vexpand(false);
 
         let left = gtk4::Box::new(Orientation::Horizontal, 0);
         left.set_valign(Align::Center);
@@ -60,6 +101,7 @@ impl TopBar {
         let label = Label::new(Some(&spaced_label(theme.name)));
         label.add_css_class("topbar-sky");
         label.set_valign(Align::Center);
+        a11y::name(&label, &format!("Sky: {}", a11y::unspaced(theme.name)));
 
         let buttons_box = gtk4::Box::new(Orientation::Horizontal, 0);
         buttons_box.set_valign(Align::Center);
@@ -89,6 +131,14 @@ impl TopBar {
                 }
             });
 });
+            if id == "kolam" {
+                a11y::pressed(&area, kolam_on.get());
+            }
+            let action_btn = action.clone();
+            a11y::button(&area, name_for(id), move || {
+                fire_action(&action_btn, id);
+            });
+            a11y::note(&area, &tooltip_for(id, crate::os::is_mac()));
 
             let motion = EventControllerMotion::new();
             let hovered_enter = hovered.clone();
@@ -108,6 +158,25 @@ impl TopBar {
             });
 });
             area.add_controller(motion);
+
+            let focus = EventControllerFocus::new();
+            let hovered_fenter = hovered.clone();
+            let area_fenter = area.clone();
+            focus.connect_enter(move |_c| {
+ crate::crash::guard("enter", || {
+                hovered_fenter.set(true);
+                area_fenter.queue_draw();
+            });
+});
+            let hovered_fleave = hovered.clone();
+            let area_fleave = area.clone();
+            focus.connect_leave(move |_c| {
+ crate::crash::guard("leave", || {
+                hovered_fleave.set(false);
+                area_fleave.queue_draw();
+            });
+});
+            area.add_controller(focus);
 
             let click = GestureClick::new();
             click.set_button(1);
@@ -129,6 +198,11 @@ impl TopBar {
         pill.set_valign(Align::Center);
         pill.set_visible(false);
         pill.set_cursor_from_name(Some("pointer"));
+        a11y::role(&pill, gtk4::AccessibleRole::Button);
+        let action_pill = action.clone();
+        a11y::button(&pill, "Update Vaanam", move || {
+            fire_action(&action_pill, "update");
+        });
         let press = GestureClick::new();
         press.set_button(1);
         let action_pill = action.clone();
@@ -137,14 +211,24 @@ impl TopBar {
         });
         pill.add_controller(press);
 
-        root.append(&left);
-        root.append(&spacer);
-        root.append(&pill);
-        root.append(&label);
-        root.append(&buttons_box);
+        row.append(&left);
+        row.append(&spacer);
+        row.append(&pill);
+        row.append(&label);
+        row.append(&buttons_box);
+
+        let area = DrawingArea::new();
+        area.set_content_height(1);
+        area.set_hexpand(true);
+        area.set_can_focus(false);
+        a11y::silent(&area);
+
+        root.append(&row);
+        root.append(&area);
 
         let bar = Rc::new(TopBar {
             root,
+            row,
             left,
             label,
             pill,
@@ -153,8 +237,25 @@ impl TopBar {
             kolam_on,
             action,
             provider,
+            level: Cell::new(0),
+            voice_on: Cell::new(false),
+            update_words: Cell::new(false),
+            label_w: Cell::new(0),
+            tabs_wish: Cell::new(0),
+            refit_pending: Cell::new(false),
         });
+        bar.measure_label();
         bar.set_voice_visible(false);
+        {
+            let weak = Rc::downgrade(&bar);
+            area.connect_resize(move |_a, _w, _h| {
+                crate::crash::guard("resize", || {
+                    if let Some(bar) = weak.upgrade() {
+                        bar.refit();
+                    }
+                });
+            });
+        }
         bar
     }
 
@@ -162,8 +263,111 @@ impl TopBar {
         self.root.clone()
     }
 
-    pub fn set_left(&self, w: &impl IsA<gtk4::Widget>) {
-        self.left.append(w);
+    pub fn set_tabs(self: &Rc<Self>, strip: &impl IsA<gtk4::Widget>, room: &gtk4::Adjustment) {
+        self.left.append(strip);
+        let wish = ((room.upper() + 40.0) as i32).min(420);
+        self.tabs_wish.set(wish);
+        let weak = Rc::downgrade(self);
+        room.connect_upper_notify(move |r| {
+            crate::crash::guard("upper_notify", || {
+                if let Some(bar) = weak.upgrade() {
+                    let wish = ((r.upper() + 40.0) as i32).min(420);
+                    bar.tabs_wish.set(wish);
+                    bar.refit();
+                }
+            });
+        });
+        self.refit();
+    }
+
+    fn measure_label(&self) {
+        let w = self.label.measure(gtk4::Orientation::Horizontal, -1).1;
+        if w > 0 {
+            self.label_w.set(w);
+        }
+    }
+
+    fn apply_level(&self) {
+        let level = self.level.get();
+        self.label.set_visible(level == 0);
+        for b in &self.buttons {
+            let old = match b.id {
+                "voice" => self.voice_on.get(),
+                "update" => !self.update_words.get(),
+                _ => true,
+            };
+            b.area.set_visible(old && shown_at(b.id, level));
+            if b.id == "kolam" {
+                let w = if level <= 1 { KOLAM_W } else { 30 };
+                b.area.set_content_width(w);
+            }
+        }
+    }
+
+    fn needs(&self) -> [i32; 6] {
+        let label_w = self.label_w.get();
+        let pill_w = if self.pill.is_visible() {
+            self.pill.measure(gtk4::Orientation::Horizontal, -1).1
+        } else {
+            0
+        };
+        let mut needs = [0i32; 6];
+        for level in 0..=MOST {
+            let mut n = 0;
+            if level == 0 {
+                n += label_w;
+            }
+            n += pill_w;
+            for b in &self.buttons {
+                if !shown_at(b.id, level) {
+                    continue;
+                }
+                let old = match b.id {
+                    "voice" => self.voice_on.get(),
+                    "update" => !self.update_words.get(),
+                    _ => true,
+                };
+                if !old {
+                    continue;
+                }
+                let w = if b.id == "kolam" {
+                    if level <= 1 { KOLAM_W } else { 30 }
+                } else {
+                    b.area.content_width()
+                };
+                n += w;
+            }
+            needs[level as usize] = n;
+        }
+        needs
+    }
+
+    fn do_refit(&self) {
+        let width = self.row.width();
+        if width <= 0 {
+            return;
+        }
+        let tabs = self.tabs_wish.get();
+        let needs = self.needs();
+        let level = level_for(width, tabs, &needs);
+        if level != self.level.get() {
+            self.level.set(level);
+            self.apply_level();
+        }
+    }
+
+    pub fn refit(self: &Rc<Self>) {
+        if self.refit_pending.get() {
+            return;
+        }
+        self.refit_pending.set(true);
+        let weak = Rc::downgrade(self);
+        crate::timers::idle_add_local_once(move || {
+            if let Some(bar) = weak.upgrade() {
+                bar.refit_pending.set(false);
+                bar.do_refit();
+            }
+        });
     }
 
     pub fn connect_action<F: Fn(&str) + 'static>(&self, f: F) {
@@ -175,8 +379,13 @@ impl TopBar {
         self.kolam_on.set(crate::is_kolam(theme.name));
         self.accent.set(hex_rgb(theme.accent));
         self.label.set_text(&spaced_label(theme.name));
+        a11y::name(&self.label, &format!("Sky: {}", a11y::unspaced(theme.name)));
         crate::omarchy::style(&self.provider, &build_css(theme));
+        self.measure_label();
         for b in &self.buttons {
+            if b.id == "kolam" {
+                a11y::pressed(&b.area, self.kolam_on.get());
+            }
             b.area.queue_draw();
         }
     }
@@ -186,22 +395,33 @@ impl TopBar {
         self.pill.set_text(words.unwrap_or(""));
         self.pill.set_visible(words.is_some());
         self.pill.set_tooltip_text(Some(tip));
+        a11y::name(&self.pill, "Update Vaanam");
+        a11y::note(&self.pill, tip);
         if busy {
             self.pill.add_css_class("topbar-update-busy");
         } else {
             self.pill.remove_css_class("topbar-update-busy");
         }
+        self.update_words.set(words.is_some());
         for b in self.buttons.iter().filter(|b| b.id == "update") {
-            b.area.set_visible(words.is_none());
             b.area.set_tooltip_text(Some(tip));
         }
+        self.apply_level();
     }
 
     pub fn set_voice_visible(&self, on: bool) {
+        self.voice_on.set(on);
+        self.apply_level();
+    }
+
+    /// Set the tooltip of each button again from the key table.
+    pub fn refresh_tips(&self) {
+        let mac = crate::os::is_mac();
         for b in &self.buttons {
-            if b.id == "voice" {
-                b.area.set_visible(on);
+            if b.id == "update" {
+                continue;
             }
+            b.area.set_tooltip_text(Some(&tooltip_for(b.id, mac)));
         }
     }
 
@@ -215,10 +435,11 @@ impl TopBar {
             }
         }
         format!(
-            "TOPBAR shown={} sky=\"{}\" buttons={}",
+            "TOPBAR shown={} sky=\"{}\" buttons={} level={}",
             shown,
             sky,
-            ids.join(",")
+            ids.join(","),
+            self.level.get()
         )
     }
 }
@@ -230,15 +451,26 @@ fn fire_action(action: &Rc<RefCell<Option<Rc<dyn Fn(&str)>>>>, id: &str) {
     }
 }
 
+fn name_for(id: &str) -> &'static str {
+    match id {
+        "ssh" => "Connect with SSH",
+        "voice" => "Voice command",
+        "palette" => "Search everything",
+        "starmap" => "Star map",
+        "next-sky" => "Next sky",
+        "update" => "Update Vaanam",
+        "toggle-hud" => "Side panel",
+        "kolam" => "Kolam mode",
+        "settings" => "Settings",
+        "shortcuts" => "Keyboard shortcuts",
+        _ => "",
+    }
+}
+
 /// The kolam button: a small loop kolam around four dots, and the word. Filled while the mode is on.
 fn draw_kolam(cr: &cairo::Context, w: i32, h: i32, hover: bool, on: bool, accent: [f64; 3]) {
     let (w, h) = (w as f64, h as f64);
-    let (r, x0, y0, x1, y1) = (13.0, 1.0, h / 2.0 - 13.0, w - 1.0, h / 2.0 + 13.0);
-    cr.new_sub_path();
-    cr.arc(x1 - r, y0 + r, r, -PI / 2.0, PI / 2.0);
-    cr.arc(x0 + r, y0 + r, r, PI / 2.0, 3.0 * PI / 2.0);
-    cr.close_path();
-    let _ = y1;
+    let narrow = w < 70.0;
     let (fill, ink) = match (on, hover) {
         (true, _) => (0.24, 1.0),
         (false, true) => (0.13, 0.95),
@@ -246,9 +478,23 @@ fn draw_kolam(cr: &cairo::Context, w: i32, h: i32, hover: bool, on: bool, accent
     };
     let c = if on || hover { accent } else { [1.0, 1.0, 1.0] };
     cr.set_source_rgba(c[0], c[1], c[2], fill);
-    let _ = cr.fill();
+    if narrow {
+        cr.arc(w / 2.0, h / 2.0, 13.0, 0.0, TAU);
+        let _ = cr.fill();
+    } else {
+        let (r, x0, y0, x1) = (13.0, 1.0, h / 2.0 - 13.0, w - 1.0);
+        cr.new_sub_path();
+        cr.arc(x1 - r, y0 + r, r, -PI / 2.0, PI / 2.0);
+        cr.arc(x0 + r, y0 + r, r, PI / 2.0, 3.0 * PI / 2.0);
+        cr.close_path();
+        let _ = cr.fill();
+    }
     // one line: crossing in the middle, a loop around each of the four dots
-    let (cx, cy, s) = (18.0, h / 2.0, 3.6);
+    let (cx, cy, s) = if narrow {
+        (w / 2.0, h / 2.0, 3.6)
+    } else {
+        (18.0, h / 2.0, 3.6)
+    };
     cr.set_source_rgba(c[0], c[1], c[2], ink);
     cr.set_line_width(1.25);
     for i in 0..4 {
@@ -264,7 +510,7 @@ fn draw_kolam(cr: &cairo::Context, w: i32, h: i32, hover: bool, on: bool, accent
     }
     cr.select_font_face("Ubuntu", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
     cr.set_font_size(12.0);
-    if w >= 70.0 {
+    if !narrow {
         cr.move_to(33.0, cy + 4.2);
         let _ = cr.show_text("Kolam");
     }
@@ -510,6 +756,40 @@ mod tests {
     fn tooltips() {
         assert!(tooltip_for("next-sky", false).starts_with("Next sky"));
         assert_eq!(tooltip_for("nope", false), "");
+    }
+
+    #[test]
+    fn shown_at_levels() {
+        for id in button_ids(true) {
+            assert!(shown_at(id, 0), "{} hidden at level 0", id);
+        }
+        for id in button_ids(true) {
+            let expected = matches!(id, "palette" | "toggle-hud");
+            assert_eq!(shown_at(id, MOST), expected, "{} at level {}", id, MOST);
+        }
+    }
+
+    #[test]
+    fn level_for_cases() {
+        let needs = [430, 300, 246, 186, 126, 66];
+        assert_eq!(level_for(1400, 200, &needs), 0);
+        assert_eq!(level_for(520, 300, &needs), 3);
+        assert_eq!(level_for(100, 420, &needs), 5);
+    }
+
+    #[test]
+    fn names_for_buttons() {
+        assert_eq!(name_for("ssh"), "Connect with SSH");
+        assert_eq!(name_for("voice"), "Voice command");
+        assert_eq!(name_for("palette"), "Search everything");
+        assert_eq!(name_for("starmap"), "Star map");
+        assert_eq!(name_for("next-sky"), "Next sky");
+        assert_eq!(name_for("update"), "Update Vaanam");
+        assert_eq!(name_for("toggle-hud"), "Side panel");
+        assert_eq!(name_for("kolam"), "Kolam mode");
+        assert_eq!(name_for("settings"), "Settings");
+        assert_eq!(name_for("shortcuts"), "Keyboard shortcuts");
+        assert_eq!(name_for("nope"), "");
     }
 
     // kolam word clipped on narrow widget

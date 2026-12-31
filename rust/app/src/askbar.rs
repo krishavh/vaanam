@@ -170,6 +170,7 @@ impl AskBar {
         root.set_size_request(560, -1);
         root.set_visible(false);
         root.set_focusable(true);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "Ask AI");
 
         let title = Label::new(Some("ASK AI"));
         title.add_css_class("vask-title");
@@ -182,6 +183,7 @@ impl AskBar {
         entry.set_placeholder_text(Some("Say what you want to do, then Enter"));
         entry.set_has_frame(false);
         entry.set_hexpand(true);
+        crate::a11y::name(&entry, "Say what you want to do");
         root.append(&entry);
 
         let answer_label = Label::new(Some(""));
@@ -190,7 +192,7 @@ impl AskBar {
         answer_label.set_hexpand(true);
         answer_label.set_wrap(true);
         answer_label.set_wrap_mode(pango::WrapMode::WordChar);
-        answer_label.set_selectable(true);
+        answer_label.set_selectable(false);
         answer_label.set_ellipsize(pango::EllipsizeMode::None);
         root.append(&answer_label);
 
@@ -208,7 +210,7 @@ impl AskBar {
         explain_label.set_hexpand(true);
         explain_label.set_wrap(true);
         explain_label.set_wrap_mode(pango::WrapMode::WordChar);
-        explain_label.set_selectable(true);
+        explain_label.set_selectable(false);
         explain_label.set_ellipsize(pango::EllipsizeMode::None);
         explain_scroll.set_child(Some(&explain_label));
         root.append(&explain_scroll);
@@ -307,6 +309,7 @@ impl AskBar {
         {
             let bar_c = bar.clone();
             let key_ctl = gtk4::EventControllerKey::new();
+            key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
             key_ctl.connect_key_pressed(move |_c, keyval, _keycode, _mods| crate::crash::guard("key_pressed", || {
                 if keyval == gtk4::gdk::Key::Escape {
                     bar_c.close();
@@ -349,12 +352,13 @@ impl AskBar {
         *self.error.borrow_mut() = String::new();
 
         self.entry.set_text("");
-        self.answer_label.set_text("");
+        self.set_answer_text("");
         self.answer_label.remove_css_class("vask-mono");
-        self.explain_label.set_text("");
+        self.set_explain_text("");
         self.entry.set_visible(true);
         self.answer_label.set_visible(true);
         self.explain_scroll.set_visible(false);
+        crate::a11y::name(&self.root, "Ask AI");
         self.update_title();
         self.update_hint();
         self.root.set_visible(true);
@@ -370,11 +374,12 @@ impl AskBar {
         *self.error.borrow_mut() = String::new();
 
         self.entry.set_text("");
-        self.answer_label.set_text("");
-        self.explain_label.set_text("");
+        self.set_answer_text("");
+        self.set_explain_text("");
         self.entry.set_visible(false);
         self.answer_label.set_visible(false);
         self.explain_scroll.set_visible(true);
+        crate::a11y::name(&self.root, "Explain the last output");
         self.update_title();
         self.update_hint();
         self.root.set_visible(true);
@@ -400,6 +405,15 @@ impl AskBar {
 
     pub fn set_busy(&self, busy: bool) {
         *self.busy.borrow_mut() = busy;
+        if busy {
+            crate::a11y::say(&self.root, "Asking", false);
+        } else if *self.mode.borrow() == "explain" {
+            let text = self.answer_text.borrow().clone();
+            if !text.is_empty() {
+                let first: String = text.chars().take(280).collect();
+                crate::a11y::say(&self.root, &first, false);
+            }
+        }
         self.update_hint();
     }
 
@@ -413,13 +427,15 @@ impl AskBar {
             *self.command.borrow_mut() = None;
             *self.answer_text.borrow_mut() = command.to_string();
             self.answer_label.remove_css_class("vask-mono");
-            self.answer_label.set_text(command);
+            self.set_answer_text(command);
         } else {
             *self.command.borrow_mut() = Some(command.to_string());
             *self.answer_text.borrow_mut() = command.to_string();
             self.answer_label.add_css_class("vask-mono");
-            self.answer_label.set_text(command);
+            self.set_answer_text(command);
         }
+        let spoken = format!("Answer: {}. Enter puts it on the line.", command);
+        crate::a11y::say(&self.root, &spoken, false);
         self.update_hint();
     }
 
@@ -432,7 +448,7 @@ impl AskBar {
             text.push_str(piece);
             explain_markup(&text)
         };
-        self.explain_label.set_markup(&markup);
+        self.set_explain_markup(&markup);
         let adj = self.explain_scroll.vadjustment();
         let target = (adj.upper() - adj.page_size()).max(adj.lower());
         adj.set_value(target);
@@ -443,9 +459,10 @@ impl AskBar {
         if *self.mode.borrow() == "ask" {
             *self.command.borrow_mut() = None;
             *self.answer_text.borrow_mut() = String::new();
-            self.answer_label.set_text("");
+            self.set_answer_text("");
         }
         *self.error.borrow_mut() = text.to_string();
+        crate::a11y::say(&self.root, text, true);
         self.update_hint();
     }
 
@@ -523,8 +540,23 @@ impl AskBar {
         *self.command.borrow_mut() = None;
         *self.answer_text.borrow_mut() = String::new();
         *self.error.borrow_mut() = String::new();
-        self.answer_label.set_text("");
+        self.set_answer_text("");
         self.update_hint();
+    }
+
+    fn set_answer_text(&self, text: &str) {
+        self.answer_label.set_text(text);
+        self.answer_label.set_selectable(!text.is_empty());
+    }
+
+    fn set_explain_text(&self, text: &str) {
+        self.explain_label.set_text(text);
+        self.explain_label.set_selectable(!text.is_empty());
+    }
+
+    fn set_explain_markup(&self, markup: &str) {
+        self.explain_label.set_markup(markup);
+        self.explain_label.set_selectable(!markup.is_empty());
     }
 
     fn handle_enter(&self, ctrl: bool) {
@@ -547,7 +579,7 @@ impl AskBar {
         *self.command.borrow_mut() = None;
         *self.answer_text.borrow_mut() = String::new();
         *self.error.borrow_mut() = String::new();
-        self.answer_label.set_text("");
+        self.set_answer_text("");
         self.update_hint();
         let cb = self.ask_cb.borrow().clone();
         if let Some(f) = cb {
@@ -622,6 +654,9 @@ mod tests {
 
     #[test]
     fn set_error_clears_command_and_answer() {
+        if !crate::tmpbox::alone("askbar::tests::set_error_clears_command_and_answer") {
+            return;
+        }
         if gtk4::init().is_err() {
             return;
         }
@@ -640,6 +675,9 @@ mod tests {
     // set_error already clears stale command and answer text
     #[test]
     fn set_error_after_command_does_not_use_partial_command() {
+        if !crate::tmpbox::alone("askbar::tests::set_error_after_command_does_not_use_partial_command") {
+            return;
+        }
         if gtk4::init().is_err() {
             return;
         }

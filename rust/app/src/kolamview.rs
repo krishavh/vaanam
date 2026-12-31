@@ -439,6 +439,17 @@ impl Medallion {
         });
 });
         med.picture.add_controller(gesture);
+        {
+            let weak = Rc::downgrade(&med);
+            crate::a11y::button(&med.picture, "Kolam of the day", move || {
+                if let Some(m) = weak.upgrade() {
+                    let cb = m.click_cb.borrow().clone();
+                    if let Some(f) = cb {
+                        f();
+                    }
+                }
+            });
+        }
         med
     }
 
@@ -506,13 +517,6 @@ impl Medallion {
         self.start_anim();
     }
 
-    #[cfg(test)]
-    pub fn stop(&self) {
-        if let Some(id) = self.timer.take() {
-            id.stop();
-        }
-    }
-
     fn start_anim(&self) {
         if let Some(id) = self.timer.take() {
             id.stop();
@@ -520,6 +524,18 @@ impl Medallion {
         let from = self.shown.get();
         let to = self.target.get();
         if (to - from).abs() < 1e-6 {
+            return;
+        }
+        if crate::calm::still() {
+            self.shown.set(to);
+            self.render();
+            if to >= 1.0 && self.completed_day.get() != Some(self.day.get()) {
+                self.completed_day.set(Some(self.day.get()));
+                let cb = self.complete_cb.borrow().clone();
+                if let Some(f) = cb {
+                    f();
+                }
+            }
             return;
         }
         let start = Instant::now();
@@ -586,10 +602,6 @@ impl Medallion {
         )
     }
 
-    #[cfg(test)]
-    pub fn renders(&self) -> u64 {
-        self.renders.get()
-    }
 }
 
 impl Drop for Medallion {
@@ -631,6 +643,9 @@ pub struct KolamView {
     glow: Cell<[f64; 3]>,
     save_cb: RefCell<Option<Rc<dyn Fn((i32, u32, u32), f64, &str)>>>,
     closed_cb: RefCell<Option<Rc<dyn Fn()>>>,
+    save_btn: gtk4::Button,
+    svg_btn: gtk4::Button,
+    close_btn: gtk4::Button,
     anim_t: Cell<f64>,
     anim_target: Cell<f64>,
     timer: Cell<Option<glib::SourceId>>,
@@ -646,6 +661,7 @@ impl KolamView {
         root.set_halign(gtk4::Align::Center);
         root.set_valign(gtk4::Align::Center);
         root.set_size_request(1080, 640);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "Kolam of the day");
 
         let provider = gtk4::CssProvider::new();
         crate::omarchy::style(&provider,
@@ -685,6 +701,7 @@ impl KolamView {
         big.set_size_request(BIG, BIG);
         big.set_hexpand(false);
         big.set_halign(gtk4::Align::Center);
+        crate::a11y::picture(&big, "Kolam of the day");
         left.append(&big);
 
         let title = gtk4::Label::new(Some(""));
@@ -718,10 +735,16 @@ impl KolamView {
         btns.set_halign(gtk4::Align::Center);
         let save_btn = gtk4::Button::with_label("Save picture");
         save_btn.add_css_class("kv-btn");
+        save_btn.add_css_class("vaanam-key-focus");
+        crate::a11y::name(&save_btn, "Save picture");
         let svg_btn = gtk4::Button::with_label("SVG");
         svg_btn.add_css_class("kv-btn");
+        svg_btn.add_css_class("vaanam-key-focus");
+        crate::a11y::name(&svg_btn, "Save as SVG");
         let close_btn = gtk4::Button::with_label("Close");
         close_btn.add_css_class("kv-btn");
+        close_btn.add_css_class("vaanam-key-focus");
+        crate::a11y::name(&close_btn, "Close");
         btns.append(&save_btn);
         btns.append(&svg_btn);
         btns.append(&close_btn);
@@ -750,6 +773,9 @@ impl KolamView {
             glow: Cell::new([0.37, 0.92, 0.83]),
             save_cb: RefCell::new(None),
             closed_cb: RefCell::new(None),
+            save_btn: save_btn.clone(),
+            svg_btn: svg_btn.clone(),
+            close_btn: close_btn.clone(),
             anim_t: Cell::new(0.0),
             anim_target: Cell::new(0.0),
             timer: Cell::new(None),
@@ -858,6 +884,7 @@ impl KolamView {
         let (title, sub) = caption(day, dots, lines, t);
         self.title.set_text(&title);
         self.sub.set_text(&sub);
+        crate::a11y::name(&self.big, &format!("{} {}", title, sub));
         if let Some((name, num)) = tamil_date(day.0, day.1, day.2) {
             self.tamil.set_text(&format!("{} {}", name, num));
         } else {
@@ -912,7 +939,56 @@ impl KolamView {
         self.selected.set(idx);
         self.render_cell(old);
         self.render_cell(idx);
+        {
+            let cells = self.cells.borrow();
+            if let Some(c) = cells.get(old) {
+                crate::a11y::chosen(&c.picture, false);
+            }
+            if let Some(c) = cells.get(idx) {
+                crate::a11y::chosen(&c.picture, true);
+            }
+        }
         self.start_big_anim();
+        self.say_selected();
+    }
+
+    fn focus_cell(&self) {
+        let cells = self.cells.borrow();
+        if cells.is_empty() {
+            return;
+        }
+        let today = self.today.get();
+        let idx = self.selected.get();
+        let target = match cells.get(idx) {
+            Some(c) if c.day == today => idx,
+            _ => match cells.iter().position(|c| c.day == today) {
+                Some(i) => i,
+                None => 0,
+            },
+        };
+        if let Some(c) = cells.get(target) {
+            c.picture.grab_focus();
+        }
+    }
+
+    fn say_selected(&self) {
+        let idx = self.selected.get();
+        let day = self
+            .days
+            .borrow()
+            .get(idx)
+            .map(|(d, _)| *d)
+            .unwrap_or(self.today.get());
+        let count = self
+            .days
+            .borrow()
+            .get(idx)
+            .map(|(_, c)| *c)
+            .unwrap_or(0);
+        let past = self.past.borrow().clone();
+        let t = progress(count, &past);
+        let (title, sub) = caption(day, 0, 0, t);
+        crate::a11y::say(&self.root, &format!("{} {}", title, sub), false);
     }
 
     fn start_big_anim(&self) {
@@ -929,6 +1005,11 @@ impl KolamView {
         let past = self.past.borrow().clone();
         let target = progress(count, &past);
         self.anim_target.set(target);
+        if crate::calm::still() {
+            self.anim_t.set(target);
+            self.render_big();
+            return;
+        }
         self.anim_t.set(0.0);
         self.render_big();
         let start = Instant::now();
@@ -999,6 +1080,9 @@ impl KolamView {
                 let col = 6 - (i % 7) as i32;
                 let row = 3 - (i / 7) as i32;
                 self.grid.attach(&pic, col, row, 1, 1);
+                pic.set_focusable(true);
+                pic.set_focus_on_click(false);
+                pic.add_css_class("vaanam-key-focus");
                 let gesture = gtk4::GestureClick::new();
                 gesture.set_button(1);
                 let weak = Rc::downgrade(self);
@@ -1010,6 +1094,9 @@ impl KolamView {
                 });
 });
                 pic.add_controller(gesture);
+                crate::a11y::part(&pic, gtk4::AccessibleRole::ListItem, &format!("{:04}-{:02}-{:02}", day.0, day.1, day.2));
+                crate::a11y::chosen(&pic, i == 0);
+                crate::a11y::place(&pic, i + 1, DAYS);
                 cells.push(CellWidgets {
                     picture: pic,
                     day,
@@ -1022,6 +1109,7 @@ impl KolamView {
         let h = (win_h - 80).clamp(520, 680);
         self.root.set_size_request(w, h);
         self.root.set_visible(true);
+        self.focus_cell();
 
         // big first, then calendar in idle portions
         self.start_big_anim();
@@ -1083,32 +1171,71 @@ impl KolamView {
         let col = 6 - (cur % 7) as i32;
         let row = 3 - (cur / 7) as i32;
         match name {
+            "Tab" => {
+                if self.save_btn.has_focus() {
+                    self.svg_btn.grab_focus();
+                } else if self.svg_btn.has_focus() {
+                    self.close_btn.grab_focus();
+                } else if self.close_btn.has_focus() {
+                    self.save_btn.grab_focus();
+                } else {
+                    self.save_btn.grab_focus();
+                }
+                true
+            }
+            "ISO_Left_Tab" => {
+                if self.save_btn.has_focus() {
+                    self.close_btn.grab_focus();
+                } else if self.svg_btn.has_focus() {
+                    self.save_btn.grab_focus();
+                } else if self.close_btn.has_focus() {
+                    self.svg_btn.grab_focus();
+                } else {
+                    self.close_btn.grab_focus();
+                }
+                true
+            }
+            "Return" | "Enter" | "space" | "Space" => {
+                if self.save_btn.has_focus() {
+                    self.save_btn.emit_clicked();
+                    true
+                } else if self.svg_btn.has_focus() {
+                    self.svg_btn.emit_clicked();
+                    true
+                } else if self.close_btn.has_focus() {
+                    self.close_btn.emit_clicked();
+                    true
+                } else {
+                    self.start_big_anim();
+                    true
+                }
+            }
             "Left" => {
                 if col > 0 && cur + 1 < len {
                     self.select(cur + 1);
                 }
+                self.focus_cell();
                 true
             }
             "Right" => {
                 if col < 6 && cur > 0 {
                     self.select(cur - 1);
                 }
+                self.focus_cell();
                 true
             }
             "Up" => {
                 if row > 0 && cur + 7 < len {
                     self.select(cur + 7);
                 }
+                self.focus_cell();
                 true
             }
             "Down" => {
                 if row < 3 && cur >= 7 {
                     self.select(cur - 7);
                 }
-                true
-            }
-            "Return" | "Enter" => {
-                self.start_big_anim();
+                self.focus_cell();
                 true
             }
             "s" | "S" => {
@@ -1163,10 +1290,6 @@ impl KolamView {
         )
     }
 
-    #[cfg(test)]
-    pub fn renders(&self) -> u64 {
-        self.renders.get()
-    }
 }
 
 impl Drop for KolamView {

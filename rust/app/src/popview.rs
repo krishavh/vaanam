@@ -10,8 +10,9 @@ use std::rc::Rc;
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{pango, Align, Box as GtkBox, CssProvider, DrawingArea, Fixed, Label, Orientation, Overlay, Revealer, RevealerTransitionType};
+use gtk4::{pango, AccessibleRole, Align, Box as GtkBox, CssProvider, DrawingArea, Fixed, Label, Orientation, Overlay, Revealer, RevealerTransitionType};
 
+use crate::a11y;
 use crate::complete::{Cand, List, What};
 use crate::grab::{Hit, Typed};
 
@@ -186,6 +187,7 @@ pub struct PopList {
     font: RefCell<String>,
     font_px: Cell<f64>,
     provider: CssProvider,
+    last_said: RefCell<String>,
 }
 
 impl PopList {
@@ -195,6 +197,7 @@ impl PopList {
         root.set_valign(Align::Start);
         root.set_can_target(false);
         root.set_can_focus(false);
+        a11y::part(&root, AccessibleRole::Group, "Completions");
 
         let revealer = Revealer::new();
         revealer.set_transition_type(RevealerTransitionType::Crossfade);
@@ -205,6 +208,8 @@ impl PopList {
         let content = GtkBox::new(Orientation::Vertical, 0);
         content.add_css_class("poplist-content");
         content.set_can_target(false);
+        a11y::role(&content, AccessibleRole::List);
+        a11y::name(&content, "Completions");
 
         let mut rows = Vec::new();
         for _ in 0..MAX_ROWS {
@@ -241,6 +246,8 @@ impl PopList {
             row.append(&text);
             row.append(&detail);
             content.append(&row);
+            a11y::role(&row, AccessibleRole::ListItem);
+            a11y::silent(&sign);
             rows.push(RowWidgets { row, sign, text, detail });
         }
 
@@ -279,6 +286,7 @@ impl PopList {
             font: RefCell::new("monospace".to_string()),
             font_px: Cell::new(13.0),
             provider,
+            last_said: RefCell::new(String::new()),
         });
         rc.attach_gestures();
         rc.apply_css();
@@ -347,7 +355,7 @@ impl PopList {
             }}\n\
             .poplist-text {{\n\
                 font-family: \"{}\";\n\
-                font-size: {:.1}px;\n\
+                font-size: {:.1}px/*cell*/;\n\
             }}\n\
             .poplist-detail {{\n\
                 font-size: 11px;\n\
@@ -380,7 +388,9 @@ impl PopList {
         self.selected.set(0);
         self.offset.set(0);
         self.open.set(true);
+        self.last_said.borrow_mut().clear();
         self.render();
+        self.announce_selection();
         let visible = visible_count(0, list.items.len(), MAX_ROWS);
         let footer_h = if list.items.len() > MAX_ROWS { FOOTER_H } else { 0 };
         let list_h = visible as i32 * ROW_HEIGHT + POP_PAD * 2 + footer_h;
@@ -422,6 +432,7 @@ impl PopList {
         let off = adjust_offset(next, self.offset.get(), total, MAX_ROWS);
         self.offset.set(off);
         self.render();
+        self.announce_selection();
     }
 
     pub fn current(&self) -> Option<Cand> {
@@ -475,14 +486,21 @@ impl PopList {
                 let text_markup = markup_with_marks(&cand.text, &cand.marks, &accent);
                 rw.text.set_markup(&text_markup);
                 rw.detail.set_text(&cand.detail);
+                let pos = offset + idx + 1;
+                let words = a11y::row_words(&cand.text, &cand.detail, pos, total);
+                a11y::name(&rw.row, &words);
+                a11y::place(&rw.row, pos, total);
                 if offset + idx == selected {
                     rw.row.add_css_class("selected");
+                    a11y::chosen(&rw.row, true);
                 } else {
                     rw.row.remove_css_class("selected");
+                    a11y::chosen(&rw.row, false);
                 }
                 rw.row.set_visible(true);
             } else {
                 rw.row.remove_css_class("selected");
+                a11y::chosen(&rw.row, false);
                 rw.row.set_visible(false);
             }
         }
@@ -515,6 +533,39 @@ impl PopList {
             open, total, sel, text, what, replace
         )
     }
+
+    fn announce_selection(&self) {
+        if !self.open.get() {
+            return;
+        }
+        let total = self.total.get();
+        let sel = self.selected.get();
+        let cand = {
+            let items = self.items.borrow();
+            items.get(sel).cloned()
+        };
+        let cand = match cand {
+            Some(c) => c,
+            None => {
+                let mut last = self.last_said.borrow_mut();
+                if last.as_str() != "Nothing found" {
+                    *last = "Nothing found".to_string();
+                    drop(last);
+                    a11y::say(&self.root, "Nothing found", false);
+                }
+                return;
+            }
+        };
+        let words = a11y::row_words(&cand.text, &cand.detail, sel + 1, total);
+        {
+            let mut last = self.last_said.borrow_mut();
+            if last.as_str() == words.as_str() {
+                return;
+            }
+            *last = words.clone();
+        }
+        a11y::say(&self.root, &words, false);
+    }
 }
 
 pub struct GrabLayer {
@@ -542,6 +593,7 @@ impl GrabLayer {
         root.set_valign(Align::Fill);
         root.set_can_target(false);
         root.set_can_focus(false);
+        a11y::part(&root, AccessibleRole::Group, "Letters for texts on the screen");
 
         let area = DrawingArea::new();
         area.set_hexpand(true);
@@ -676,6 +728,9 @@ impl GrabLayer {
         self.hint.set_visible(true);
         self.update_labels();
         self.area.queue_draw();
+        let n = self.hits.borrow().len();
+        let msg = format!("{} texts have letters. Type a letter to copy it.", n);
+        a11y::say(&self.root, &msg, false);
     }
 
     pub fn hide(&self) {
@@ -722,6 +777,7 @@ impl GrabLayer {
             }
             let display = lab.to_uppercase();
             l.set_text(&display);
+            a11y::silent(l);
             // A hidden label has no size: show it before the measure.
             l.set_visible(true);
             let (x, y, _, _) = grab_box_rect(hit, cw, ch, left, top);

@@ -1,0 +1,404 @@
+{
+  "name": "Vaanam",
+  "root": "../..",
+  "line_prefix": "| ",
+  "shell": "exec bash",
+  "env": {
+    "HOME": "{home}",
+    "VAANAM_CONFIG_DIR": "{home}",
+    "XDG_DATA_HOME": "{home}/data",
+    "XDG_CONFIG_HOME": "{home}/.config",
+    "VAANAM_ANCHOR_DIR": "{home}/run",
+    "VAANAM_CTL_DIR": "{home}/ctl",
+    "SHELL": "/bin/bash",
+    "VAANAM_SCRIPT_GAP": "250",
+    "VAANAM_OPEN_DRY": "1"
+  },
+  "files": {
+    ".bashrc": "PS1='$ '\n",
+    ".ssh/config": "Host alpha\n  HostName 192.0.2.5\n",
+    "data/applications/termscore-open.desktop": "[Desktop Entry]\nType=Application\nName=Termscore\nExec=/bin/sh {home}/open.sh %u\nMimeType=x-scheme-handler/http;x-scheme-handler/https;\n",
+    "open.sh": "echo \"OPENED $1\" >> {home}/opened\n",
+    ".config/mimeapps.list": "[Default Applications]\nx-scheme-handler/http=termscore-open.desktop\nx-scheme-handler/https=termscore-open.desktop\n"
+  },
+  "no_cmd_drop": ["--exec", "{cmd}"],
+  "drop_env": [
+    "VTE_VERSION",
+    "GNOME_TERMINAL_*",
+    "TERM_PROGRAM",
+    "TERM_PROGRAM_VERSION",
+    "COLORTERM",
+    "TERM",
+    "VAANAM_AI_URL",
+    "OPENAI_BASE_URL",
+    "PROMPT_COMMAND"
+  ],
+  "inside": [
+    "{root}/rust/app/target/release/vaanam-rs",
+    "--theme",
+    "aurora",
+    "--exec",
+    "{cmd}",
+    "--seconds",
+    "600"
+  ],
+  "scripted": [
+    "{root}/rust/app/target/release/vaanam-rs",
+    "--theme",
+    "aurora",
+    "--exec",
+    "{cmd}",
+    "--script",
+    "{script}"
+  ],
+  "cells_script": "wait:2500;lines?;keys:n;wait:900;lines?;quit",
+  "tabs_script": "wait:1200;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;wait:200000;quit",
+  "tabs20_script": "wait:1200;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;newtab;wait:300;wait:9000;tabtime:20;wait:200000;quit",
+  "facts": [
+    {
+      "id": "sig.cwd",
+      "group": "signals",
+      "title": "the folder of the shell (OSC 7)",
+      "cmd": "printf '\\033]7;file://%s/usr/share\\033\\\\' \"$(hostname)\"; exec sleep 20",
+      "script": "wait:1800;state;quit",
+      "want": "cwd=/usr/share"
+    },
+    {
+      "id": "sig.title",
+      "group": "signals",
+      "title": "the tab shows the title of a program (OSC 2)",
+      "cmd": "printf '\\033]2;MY-TITLE\\033\\\\'; exec sleep 20",
+      "script": "wait:1800;state;quit",
+      "want": "titles=.*MY-TITLE"
+    },
+    {
+      "id": "sig.titlestack",
+      "group": "signals",
+      "title": "title pushed and popped (CSI 22 t, 23 t)",
+      "cmd": "printf '\\033]2;ONE-T\\033\\\\\\033[22;0t\\033]2;TWO-T\\033\\\\\\033[23;0t'; exec sleep 20",
+      "script": "wait:1800;state;quit",
+      "want": "titles=.*ONE-T"
+    },
+    {
+      "id": "sig.link",
+      "group": "signals",
+      "title": "a hidden link opens by Ctrl+click (OSC 8)",
+      "cmd": "i=0; while [ $i -lt 28 ]; do printf '\\033]8;;http://127.0.0.1:9/hid\\033\\\\'; j=0; while [ $j -lt 11 ]; do printf 'linktext'; j=$((j+1)); done; printf '\\033]8;;\\033\\\\\\n'; i=$((i+1)); done; touch {home}/ready; exec sleep 20",
+      "click": [800, 500],
+      "want": "^OPENED http://127\\.0\\.0\\.1:9/hid"
+    },
+    {
+      "id": "sig.plainlink",
+      "group": "signals",
+      "title": "a plain link opens",
+      "cmd": "printf 'see https://example.org/plain ok\\n'; exec sleep 20",
+      "script": "wait:1800;act:open-link;quit",
+      "want": "^OPEN-LINK https://example\\.org/plain$"
+    },
+    {
+      "id": "sig.exit",
+      "group": "signals",
+      "title": "the window knows commands and their exit code (OSC 133)",
+      "script": "wait:1800;keys:ls /nope;press:Enter;wait:900;cmds?;quit",
+      "want": "exit=2 row="
+    },
+    {
+      "id": "sig.jump",
+      "group": "signals",
+      "title": "jump from command to command",
+      "script": "wait:1800;keys:seq 60;press:Enter;wait:600;keys:echo last;press:Enter;wait:500;jump:-1;quit",
+      "want": "JUMP ok=true"
+    },
+    {
+      "id": "sig.note9",
+      "group": "signals",
+      "title": "a note from a program (OSC 9)",
+      "cmd": "printf '\\033]9;note-seven\\033\\\\'; exec sleep 20",
+      "script": "wait:1800;toast?;prog?;quit",
+      "want": "note-seven"
+    },
+    {
+      "id": "sig.note777",
+      "group": "signals",
+      "title": "a note with a title (OSC 777)",
+      "cmd": "printf '\\033]777;notify;ti;note-eight\\033\\\\'; exec sleep 20",
+      "script": "wait:1800;toast?;prog?;quit",
+      "want": "note-eight"
+    },
+    {
+      "id": "sig.note99",
+      "group": "signals",
+      "title": "a kitty note (OSC 99)",
+      "cmd": "printf '\\033]99;;note-nine\\033\\\\'; exec sleep 20",
+      "script": "wait:1800;toast?;prog?;quit",
+      "want": "note-nine"
+    },
+    {
+      "id": "sig.progress",
+      "group": "signals",
+      "title": "progress of a program (OSC 9;4)",
+      "cmd": "printf '\\033]9;4;1;50\\033\\\\'; exec sleep 20",
+      "script": "wait:1800;prog?;quit",
+      "want": "progress=0\\.50"
+    },
+    {
+      "id": "sig.clipwrite",
+      "group": "signals",
+      "title": "a program copies to the clipboard (OSC 52)",
+      "cmd": "printf '\\033]52;c;aGVsbG8tNTI=\\033\\\\'; exec bash",
+      "script": "wait:1800;act:paste;wait:500;text?;quit",
+      "want": "hello-52"
+    },
+    {
+      "id": "sig.paste",
+      "group": "signals",
+      "title": "a paste arrives in brackets",
+      "cmd": "{me} --catch --paste",
+      "script": "wait:1800;paste:a b;wait:400;lines?;quit",
+      "want": "GOT ESC\\[200~a bESC\\[201~"
+    },
+    {
+      "id": "sig.pastesafe",
+      "group": "signals",
+      "title": "a paste cannot end its own brackets",
+      "cmd": "{me} --catch --paste",
+      "script": "wait:1800;paste:a\u001b[201~touch zz;wait:400;lines?;quit",
+      "want": "GOT ESC\\[200~a|PASTE held: .*CONTROL",
+      "never": "201~ ?touch"
+    },
+    {
+      "id": "sig.resize",
+      "group": "signals",
+      "title": "a program hears a new size",
+      "cmd": "{me} --catch",
+      "script": "wait:1800;act:split-right;wait:700;act:prev-pane;lines?;quit",
+      "want": "SIZE \\d+ \\d+\\n(?:.*\\n)?\\| SIZE"
+    },
+    {
+      "id": "looks.rgb",
+      "group": "looks",
+      "title": "true colour on the screen",
+      "cmd": "i=0; while [ $i -lt 12 ]; do printf '\\033[38;2;250;10;200m'; j=0; while [ $j -lt 40 ]; do printf '\\342\\226\\210'; j=$((j+1)); done; printf '\\033[0m\\n'; i=$((i+1)); done; exec sleep 20",
+      "script": "wait:1800;shot:{shot};wait:1200;quit",
+      "pixels": {"rgb": [250, 10, 200], "near": 14, "min": 3000}
+    },
+    {
+      "id": "sty.ucolor",
+      "group": "looks",
+      "title": "underline colour",
+      "cmd": "i=0; while [ $i -lt 12 ]; do printf '\\033[4m\\033[58:2::250:10:200m'; j=0; while [ $j -lt 40 ]; do printf 'n'; j=$((j+1)); done; printf '\\033[0m\\n'; i=$((i+1)); done; exec sleep 20",
+      "script": "wait:1800;shot:{shot};wait:1200;quit",
+      "pixels": {"rgb": [250, 10, 200], "near": 60, "min": 150}
+    },
+    {
+      "id": "looks.bg256",
+      "group": "looks",
+      "title": "256 colours on the screen",
+      "cmd": "i=0; while [ $i -lt 12 ]; do printf '\\033[48;5;46m'; j=0; while [ $j -lt 40 ]; do printf ' '; j=$((j+1)); done; printf '\\033[0m\\n'; i=$((i+1)); done; exec sleep 20",
+      "script": "wait:1800;shot:{shot};wait:1200;quit",
+      "pixels": {"rgb": [0, 255, 0], "near": 14, "min": 3000}
+    },
+    {
+      "id": "win.tabs",
+      "group": "window",
+      "title": "a new tab",
+      "script": "wait:1800;newtab;state;quit",
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.split",
+      "group": "window",
+      "title": "split panes",
+      "script": "wait:1800;act:split-right;wait:400;act:split-down;wait:400;panes?;quit",
+      "want": "tree=H\\(T,V\\(T,T\\)\\)"
+    },
+    {
+      "id": "win.broadcast",
+      "group": "window",
+      "title": "type in all panes",
+      "script": "wait:1800;act:split-right;wait:700;act:broadcast;panes?;quit",
+      "want": "broadcast=true"
+    },
+    {
+      "id": "win.panezoom",
+      "group": "window",
+      "title": "one pane fills the tab",
+      "script": "wait:1800;act:split-right;wait:500;act:pane-zoom;wait:400;panes?;quit",
+      "want": "zoom=true"
+    },
+    {
+      "id": "win.panesize",
+      "group": "window",
+      "title": "pane size by key",
+      "script": "wait:1800;act:split-right;wait:500;act:pane-left;wait:300;panes?;quit",
+      "want": "ratios=0\\.[0-4]"
+    },
+    {
+      "id": "win.panetotab",
+      "group": "window",
+      "title": "a pane becomes a tab",
+      "script": "wait:1800;act:split-right;wait:500;act:pane-to-tab;wait:500;state;quit",
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.reopen",
+      "group": "window",
+      "title": "a closed tab comes back",
+      "script": "wait:1800;newtab;wait:500;act:close-pane;wait:500;act:reopen-tab;wait:900;state;quit",
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.find",
+      "group": "window",
+      "title": "find in the scrollback",
+      "script": "wait:1800;keys:echo needle-one;press:Enter;wait:400;find:needle;wait:300;find?;quit",
+      "want": "FIND open=true text=\"needle\" status=\"\\d+ of \\d+\""
+    },
+    {
+      "id": "win.hints",
+      "group": "window",
+      "title": "pick a text with letters",
+      "script": "wait:1800;keys:echo https://example.org/x;press:Enter;wait:500;act:grab;wait:400;grab?;quit",
+      "want": "GRAB .*open=true"
+    },
+    {
+      "id": "win.palette",
+      "group": "window",
+      "title": "the command palette",
+      "script": "wait:1800;act:palette;wait:400;bar?;quit",
+      "want": "open=true"
+    },
+    {
+      "id": "win.shortcuts",
+      "group": "window",
+      "title": "a list of all keys",
+      "script": "wait:1800;shortcuts;wait:300;keys?;quit",
+      "want": "KEYS open=true rows=[1-9]"
+    },
+    {
+      "id": "win.fontsize",
+      "group": "window",
+      "title": "font size",
+      "script": "wait:1800;act:zoom-in;act:zoom-in;state;quit",
+      "want": "font_scale=1\\.[1-9]"
+    },
+    {
+      "id": "win.ssh",
+      "group": "window",
+      "title": "a list of SSH hosts",
+      "script": "wait:1800;act:ssh;wait:300;ssh?;quit",
+      "want": "SSH open=true"
+    },
+    {
+      "id": "win.exec",
+      "group": "window",
+      "title": "a program as an option",
+      "cmd": "echo from-e; exec sleep 20",
+      "script": "wait:1800;text?;quit",
+      "want": "from-e"
+    },
+    {
+      "id": "win.cwd",
+      "group": "window",
+      "title": "start folder as an option",
+      "extra": ["--working-directory", "/usr/share"],
+      "script": "wait:1800;state;quit",
+      "want": "cwd=/usr/share"
+    },
+    {
+      "id": "win.settings",
+      "group": "window",
+      "title": "settings",
+      "script": "wait:1800;act:settings;wait:500;settings?;quit",
+      "want": "SETTINGS .*open=true"
+    },
+    {
+      "id": "win.reload",
+      "group": "window",
+      "title": "new settings without a restart",
+      "script": "wait:1800;keys:echo '{\"theme\":\"ember\"}' > ~/config.json;press:Enter;wait:2500;cfg?;quit",
+      "want": "reloads=[1-9]"
+    },
+    {
+      "id": "win.restore",
+      "group": "window",
+      "title": "tabs come back at the next start",
+      "runs": [
+        {
+          "env": {"VAANAM_RESTORE": "1"},
+          "script": "wait:1800;newtab;wait:900;save;quit"
+        },
+        {
+          "env": {"VAANAM_RESTORE": "1"},
+          "script": "wait:2500;state;quit"
+        }
+      ],
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.survive",
+      "group": "window",
+      "title": "shells live on when the window is killed",
+      "runs": [
+        {
+          "env": {"VAANAM_RESTORE": "1"},
+          "script": "wait:1800;keys:MARK=alive-42;press:Enter;wait:4500;die;quit"
+        },
+        {
+          "env": {"VAANAM_RESTORE": "1"},
+          "script": "wait:3000;keys:echo is-$MARK;press:Enter;wait:600;lines?;quit"
+        }
+      ],
+      "want": "^\\| is-alive-42"
+    },
+    {
+      "id": "win.ownkeys",
+      "group": "window",
+      "title": "own keys",
+      "config": {"keys": {"new-tab": "F6"}},
+      "script": "wait:1800;hit:F6;wait:500;state;quit",
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.workspace",
+      "group": "window",
+      "title": "a saved set of tabs",
+      "script": "wait:1800;newtab;wait:500;workspace-save:one;wait:500;workspaces?;quit",
+      "want": "one \\["
+    },
+    {
+      "id": "win.remote",
+      "group": "window",
+      "title": "remote control by a command",
+      "config": {"control": "write"},
+      "cmd": "{root}/rust/app/target/release/vaanam-rs ctl new-tab; exec sleep 20",
+      "script": "wait:6000;state;quit",
+      "want": "STATE tabs=2"
+    },
+    {
+      "id": "win.profiles",
+      "group": "window",
+      "title": "profiles",
+      "config": {"profiles": [{"name": "Work", "folder": "/usr/share", "colours": "nord"}]},
+      "extra": ["--profile", "Work"],
+      "script": "wait:1800;state;colours?;quit",
+      "want": "STATE .*cwd=/usr/share"
+    },
+    {
+      "id": "win.quick",
+      "group": "window",
+      "title": "a quick window that drops down by a key",
+      "cmd": "exec sleep 20",
+      "extra": ["--quick"],
+      "script": "wait:1800;quick?;quick:ask;wait:600;quick?;quick:ask;wait:900;quick?;quit",
+      "want": "QUICK[^\\n]*mine=true visible=true[\\s\\S]*?QUICK[^\\n]*visible=false[\\s\\S]*?QUICK[^\\n]*visible=true"
+    },
+    {
+      "id": "win.copymode",
+      "group": "window",
+      "title": "select text with the keyboard",
+      "script": "wait:1800;keys:echo needle-one;press:Enter;wait:500;act:copy-mode;wait:400;copy?;quit",
+      "want": "COPYMODE open=true"
+    }
+  ]
+}

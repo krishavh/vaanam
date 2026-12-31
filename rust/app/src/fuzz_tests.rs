@@ -200,6 +200,21 @@ fn calls() -> Vec<Call> {
         importer::parse_ghostty(s); importer::parse_wezterm(s); importer::parse_konsolerc(s); importer::parse_konsole_profile(s); importer::parse_iterm2(s);
         importer::parse_font_with_size(s); importer::clean_defaults_value(s); importer::apply_patch(s, &serde_json::json!({"font": "x"}), false);
     });
+    c!("userkeys", |s| {
+        let _ = userkeys::parse_key(s);
+        let _ = userkeys::parse_send(s);
+        let _ = userkeys::clean_text(s);
+        let v = serde_json::json!({"new-tab": s, "own": [{"key": s, "text": s}, {"key": "F5", "send": s}], s: s});
+        let _ = userkeys::resolve(&keymap::rows(false), &v, s, s, false);
+    });
+    c!("importkeys", |s| {
+        let _ = importkeys::kitty(s);
+        let _ = importkeys::ghostty(s);
+        let _ = importkeys::wezterm(s);
+        let _ = importkeys::kitty(&format!("map {} send_text all {}", s, s));
+        let _ = importkeys::ghostty(&format!("keybind = {}=text:{}", s, s));
+        let _ = importkeys::wezterm(&format!("{{ key = '{}', action = act.SendString '{}' }}", s, s));
+    });
     c!("gitinfo", |s| { gitinfo::parse_status(s.as_bytes()); gitinfo::parse_status(s.replace('\n', "\0").as_bytes()); });
     c!("projscan", |s| { projscan::scan(&["package.json", "Makefile", "Cargo.toml"], &[("package.json", s), ("Makefile", s), ("Cargo.toml", s)]); });
     c!("dropin", |s| { dropin::quote(s); dropin::clean_text(s); dropin::text_for(&[(s.to_string(), true)], Some(s)); });
@@ -212,6 +227,49 @@ fn calls() -> Vec<Call> {
     c!("alertrules", |s| { alertrules::program(s); });
     c!("starmap", move |s| { let i = [(NOW, 5i64, 0, s, cwd), (NOW + 5, 9000, 1, s, home)]; starmap::layout(&i, 0.0, 0.0, NOW, 0, home); starmap::layout(&i, 900.0, 500.0, NOW, 0, home); starmap::matches(&i, s); });
     c!("shellint", |s| { shellint::parse_pre(s); shellint::parse_post(s); shellint::kind_of(s); });
+    c!("gridtext", |s| {
+        let _ = gridtext::tidy(s);
+        let _ = gridtext::word_chars_for(s);
+    });
+    c!("scan", |s| {
+        for (regex, case, word) in [(false, false, false), (true, false, false), (false, true, false), (false, false, true), (true, true, true)] {
+            let opts = scan::Opts { regex, case, word };
+            if let Ok(Some(re)) = scan::compile(s, opts) {
+                let rows: Vec<(String, bool)> = LINES.iter().map(|l| (l.to_string(), false)).collect();
+                scan::find(&rows, 0, &re);
+            }
+        }
+        if let Ok(Some(re)) = scan::compile("a", scan::Opts { regex: false, case: false, word: false }) {
+            let rows: Vec<(String, bool)> = s.lines().map(|l| (l.to_string(), false)).collect();
+            scan::find(&rows, 0, &re);
+        }
+    });
+    c!("ctlproto", |s| {
+        ctlproto::one_line(s, 80);
+        let _ = ctlproto::parse(s);
+        let put = serde_json::json!({"cmd": "put", "text": s}).to_string();
+        if let Ok(ctlproto::Cmd::Put { text, .. }) = ctlproto::parse(&put) {
+            for ch in text.chars() {
+                let c = ch as u32;
+                assert!(
+                    !(c < 0x20 || c == 0x7f || (0x80..=0x9f).contains(&c)),
+                    "control char in put text"
+                );
+            }
+        }
+        let run = serde_json::json!({"cmd": "run", "line": s}).to_string();
+        let _ = ctlproto::parse(&run);
+        let _ = ctlproto::read_answer(s);
+    });
+    c!("ctllayout", |s| {
+        let _ = ctllayout::parse(s, "/srv", "/home/me");
+        let j = serde_json::json!({"tabs": [{"name": s, "cwd": s, "line": s}]}).to_string();
+        let _ = ctllayout::parse(&j, "/srv", "/home/me");
+    });
+    c!("optable", |s| {
+        let words: Vec<String> = s.split_whitespace().map(|w| w.to_string()).collect();
+        let _ = optable::parse_ctl(&words);
+    });
     c!("small", move |s| {
         hud::short_path(s, home, 12); hud::short_path(s, s, 3); tabview::hex_rgb(s); term::trim_link(s); sshpick::parse_line(s); sshpick::glob_match(s, "nova"); sshpick::glob_match("*a?", s);
         for n in 0..6 { tabview::ellipsize_middle(s, n); extras::cut_chars(s, n); extras::last_chars(s, n); }

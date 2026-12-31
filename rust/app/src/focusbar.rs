@@ -13,6 +13,7 @@ use gtk4::{
     Revealer, RevealerTransitionType, Stack, StackTransitionType,
 };
 
+use crate::a11y;
 use crate::focus::Snapshot;
 use crate::themes::{self, Theme};
 
@@ -39,6 +40,7 @@ struct Shared {
     last_card_time: RefCell<String>,
     last_card_count: RefCell<String>,
     last_state: RefCell<String>,
+    last_announced: RefCell<(String, &'static str)>,
 }
 
 pub struct FocusBar {
@@ -55,6 +57,7 @@ pub struct FocusBar {
     card_msg: Label,
     card_time: Label,
     card_prog: DrawingArea,
+    card_hint: Label,
     card_count: Label,
     // Keeps the CSS provider alive for the display.
     #[allow(dead_code)]
@@ -81,12 +84,14 @@ impl FocusBar {
             last_card_time: RefCell::new(String::new()),
             last_card_count: RefCell::new(String::new()),
             last_state: RefCell::new(String::new()),
+            last_announced: RefCell::new((String::new(), "hidden")),
         });
 
         // -- pill ------------------------------------------------------
         let pill_dot = DrawingArea::new();
         pill_dot.set_content_width(8);
         pill_dot.set_content_height(8);
+        a11y::silent(&pill_dot);
         pill_dot.set_halign(Align::Center);
         pill_dot.set_valign(Align::Center);
         {
@@ -136,6 +141,7 @@ impl FocusBar {
 
         let pill_prog = DrawingArea::new();
         pill_prog.set_content_height(2);
+        a11y::silent(&pill_prog);
         pill_prog.set_hexpand(true);
         pill_prog.set_halign(Align::Fill);
         pill_prog.set_valign(Align::End);
@@ -200,6 +206,7 @@ impl FocusBar {
 
         let card_prog = DrawingArea::new();
         card_prog.set_content_height(3);
+        a11y::silent(&card_prog);
         card_prog.set_hexpand(true);
         card_prog.set_halign(Align::Fill);
         card_prog.set_valign(Align::Center);
@@ -231,12 +238,7 @@ impl FocusBar {
 });
         }
 
-        let hint = if crate::os::is_mac() {
-            "\u{2318}\u{21e7}K  back to work      \u{2318}\u{21e7}G  more options"
-        } else {
-            "Ctrl+Shift+K  back to work      Ctrl+Shift+G  more options"
-        };
-        let card_hint = Label::new(Some(hint));
+        let card_hint = Label::new(None);
         card_hint.add_css_class("vfb-hint");
         card_hint.set_halign(Align::Center);
         card_hint.set_margin_top(16);
@@ -280,6 +282,7 @@ impl FocusBar {
         root.set_valign(Align::Start);
         root.set_margin_top(10);
         root.set_can_target(false);
+        a11y::part(&root, gtk4::AccessibleRole::Status, "Focus mode");
         root.append(&revealer);
 
         // -- css -------------------------------------------------------
@@ -308,6 +311,7 @@ impl FocusBar {
             card_msg,
             card_time,
             card_prog,
+            card_hint,
             card_count,
             provider,
             sh,
@@ -322,13 +326,32 @@ impl FocusBar {
     pub fn update(&self, snap: &Snapshot) {
         *self.sh.snap.borrow_mut() = Some(snap.clone());
         let state = snap.state.as_str();
-        if state.is_empty() || state == "off" || state == "idle" {
+        let shape = if state.is_empty() || state == "off" || state == "idle" {
+            "hidden"
+        } else if state == "break" {
+            "card"
+        } else {
+            "pill"
+        };
+        let announce = {
+            let mut last = self.sh.last_announced.borrow_mut();
+            let old_shape = last.1;
+            let changed = last.0 != state || old_shape != shape;
+            if changed {
+                *last = (state.to_string(), shape);
+            }
+            changed && !(old_shape == "hidden" && shape == "hidden")
+        };
+        if announce {
+            let words = announce_words(state, shape, snap.remaining_s as i64);
+            a11y::say(&self.root, &words, false);
+        }
+        if shape == "hidden" {
             self.set_shape("hidden");
             self.revealer.set_reveal_child(false);
             self.sh.last_state.borrow_mut().clear();
             return;
         }
-        let shape = if state == "break" { "card" } else { "pill" };
         self.set_shape(shape);
         self.revealer.set_reveal_child(true);
 
@@ -387,11 +410,28 @@ impl FocusBar {
         };
         set_label(&self.card_count, &self.sh.last_card_count, &count);
         self.card_count.set_visible(!count.is_empty());
+
+        // The hint of the break card takes its keys from the table.
+        let mac = crate::os::is_mac();
+        let k1 = crate::keymap::pretty(&crate::keymap::first_key("focus-break", mac), mac);
+        let k2 = crate::keymap::pretty(&crate::keymap::first_key("focus-start-15", mac), mac);
+        let hint = match (k1.is_empty(), k2.is_empty()) {
+            (false, false) => format!("{}  back to work      {}  more options", k1, k2),
+            (false, true) => format!("{}  back to work", k1),
+            (true, false) => format!("{}  more options", k2),
+            (true, true) => String::new(),
+        };
+        if self.card_hint.text() != hint {
+            self.card_hint.set_text(&hint);
+        }
     }
 
     pub fn celebrate(&self) {
         if let Some(id) = self.sh.celebrate_source.take() {
             id.stop();
+        }
+        if crate::calm::still() {
+            return;
         }
         self.pill_overlay.add_css_class("vfb-celebrate");
         let sh = self.sh.clone();
@@ -487,6 +527,17 @@ impl FocusBar {
 
 /// Extra top margin for the pane area. Uses the requested size until GTK has
 /// allocated the widget, so the first frame is not covered.
+fn announce_words(state: &str, shape: &str, remaining_s: i64) -> String {
+    if state.is_empty() || state == "off" || state == "idle" {
+        return "Focus mode is off".to_string();
+    }
+    if shape == "card" {
+        return "Break".to_string();
+    }
+    let mins = (remaining_s.max(0) + 59) / 60;
+    format!("Sprint, {} minutes", mins)
+}
+
 fn inset_for(shape: &str, allocated: i32) -> i32 {
     let fallback = match shape {
         "pill" => PILL_H,

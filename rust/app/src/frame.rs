@@ -8,6 +8,8 @@ use gtk4::glib::prelude::*;
 use gtk4::prelude::*;
 use gtk4::{self, cairo, Align, CssProvider, DrawingArea, EventControllerMotion, GestureClick, Orientation, PackType};
 
+use crate::a11y;
+
 const CORNER: f64 = 14.0;
 const BTN_HIT: i32 = 26;
 const BTN_DOT: f64 = 7.0;
@@ -439,6 +441,12 @@ impl Frame {
         area.set_tooltip_text(Some(btn.tooltip()));
         area.set_accessible_role(gtk4::AccessibleRole::Button);
         area.update_property(&[gtk4::accessible::Property::Label(btn.tooltip())]);
+        let weak_btn = self.weak_self.clone();
+        a11y::button(&area, btn.tooltip(), move || {
+            if let Some(f) = weak_btn.upgrade() {
+                f.fire_button(btn);
+            }
+        });
 
         let group = self.group_hovered.clone();
         let hovered = self.hovered.clone();

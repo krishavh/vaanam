@@ -56,7 +56,14 @@ pub fn install() -> bool {
                 return false;
             }
         };
-        for name in [shellint::PROP_PRE, shellint::PROP_POST, shellint::PROP_PROMPT] {
+        for name in [
+            shellint::PROP_PRE,
+            shellint::PROP_POST,
+            shellint::PROP_PROMPT,
+            shellint::PROP_WAIT,
+            shellint::PROP_FED,
+            crate::rowgate::PROP_ROW,
+        ] {
             let c = match CString::new(name) {
                 Ok(c) => c,
                 Err(_) => {

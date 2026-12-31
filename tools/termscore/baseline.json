@@ -1,0 +1,1537 @@
+{
+ "tool": "termscore",
+ "version": 1,
+ "terminal": "Vaanam",
+ "term_version": "VTE(8400)",
+ "size": [
+  94,
+  30
+ ],
+ "date": "2026-12-26",
+ "runs": 3,
+ "load": 0.22,
+ "total": {
+  "pass": 167,
+  "fail": 5,
+  "not_supported": 6,
+  "not_measured": 0,
+  "percent": 93.8
+ },
+ "protocol": {
+  "pass": 126,
+  "fail": 5,
+  "not_supported": 5,
+  "not_measured": 0,
+  "percent": 92.6
+ },
+ "facts": {
+  "pass": 41,
+  "fail": 0,
+  "not_supported": 1,
+  "not_measured": 0,
+  "percent": 97.6
+ },
+ "rows": [
+  {
+   "id": "cur.cup",
+   "group": "cursor",
+   "title": "move to row and column",
+   "status": "pass",
+   "raw": "5,7"
+  },
+  {
+   "id": "cur.move",
+   "group": "cursor",
+   "title": "up, down, left, right",
+   "status": "pass",
+   "raw": "9,11"
+  },
+  {
+   "id": "cur.clamp",
+   "group": "cursor",
+   "title": "stops at the last cell",
+   "status": "pass",
+   "raw": "31,96"
+  },
+  {
+   "id": "cur.clamp0",
+   "group": "cursor",
+   "title": "stops at the first cell",
+   "status": "pass",
+   "raw": "1,1"
+  },
+  {
+   "id": "cur.cnl",
+   "group": "cursor",
+   "title": "next line, previous line",
+   "status": "pass",
+   "raw": "7,1"
+  },
+  {
+   "id": "cur.cha",
+   "group": "cursor",
+   "title": "column, then row",
+   "status": "pass",
+   "raw": "6,9"
+  },
+  {
+   "id": "cur.hpr",
+   "group": "cursor",
+   "title": "relative column and row",
+   "status": "fail",
+   "raw": "got 3,3 want 6,5"
+  },
+  {
+   "id": "cur.bs",
+   "group": "cursor",
+   "title": "backspace stops at column 1",
+   "status": "pass",
+   "raw": "3,1"
+  },
+  {
+   "id": "cur.lf",
+   "group": "cursor",
+   "title": "line feed keeps the column",
+   "status": "pass",
+   "raw": "4,3"
+  },
+  {
+   "id": "cur.ind",
+   "group": "cursor",
+   "title": "ESC D, ESC M",
+   "status": "pass",
+   "raw": "6,5"
+  },
+  {
+   "id": "cur.nel",
+   "group": "cursor",
+   "title": "ESC E",
+   "status": "pass",
+   "raw": "6,1"
+  },
+  {
+   "id": "cur.ri",
+   "group": "cursor",
+   "title": "ESC M at the top stays",
+   "status": "pass",
+   "raw": "1,5"
+  },
+  {
+   "id": "cur.save",
+   "group": "cursor",
+   "title": "ESC 7 and ESC 8",
+   "status": "pass",
+   "raw": "5,7"
+  },
+  {
+   "id": "cur.savecsi",
+   "group": "cursor",
+   "title": "CSI s and CSI u",
+   "status": "pass",
+   "raw": "5,7"
+  },
+  {
+   "id": "cur.aln",
+   "group": "cursor",
+   "title": "ESC # 8 sends the cursor home",
+   "status": "pass",
+   "raw": "1,1"
+  },
+  {
+   "id": "wrap.wait",
+   "group": "wrap",
+   "title": "the last column waits before it wraps",
+   "status": "pass",
+   "raw": "3,96"
+  },
+  {
+   "id": "wrap.next",
+   "group": "wrap",
+   "title": "the next letter goes to the next line",
+   "status": "pass",
+   "raw": "4,2"
+  },
+  {
+   "id": "wrap.cr",
+   "group": "wrap",
+   "title": "a carriage return at the last column stays on the line",
+   "status": "pass",
+   "raw": "3,1"
+  },
+  {
+   "id": "wrap.off",
+   "group": "wrap",
+   "title": "wrap off",
+   "status": "pass",
+   "raw": "3,96"
+  },
+  {
+   "id": "wrap.wide",
+   "group": "wrap",
+   "title": "a wide character that does not fit wraps whole",
+   "status": "pass",
+   "raw": "4,3"
+  },
+  {
+   "id": "reg.home",
+   "group": "region",
+   "title": "setting the region sends the cursor home",
+   "status": "pass",
+   "raw": "1,1"
+  },
+  {
+   "id": "reg.stay",
+   "group": "region",
+   "title": "line feed at the end of the region stays",
+   "status": "pass",
+   "raw": "10,4"
+  },
+  {
+   "id": "reg.below",
+   "group": "region",
+   "title": "line feed below the region stops at the last row",
+   "status": "pass",
+   "raw": "31,4"
+  },
+  {
+   "id": "reg.origin",
+   "group": "region",
+   "title": "origin mode counts from the region",
+   "status": "pass",
+   "raw": "2,4"
+  },
+  {
+   "id": "reg.originend",
+   "group": "region",
+   "title": "origin mode does not leave the region",
+   "status": "pass",
+   "raw": "8,1"
+  },
+  {
+   "id": "reg.up",
+   "group": "region",
+   "title": "cursor up stops at the region",
+   "status": "pass",
+   "raw": "3,5"
+  },
+  {
+   "id": "reg.scroll",
+   "group": "region",
+   "title": "scroll up and down keep the cursor",
+   "status": "pass",
+   "raw": "5,5"
+  },
+  {
+   "id": "tab.default",
+   "group": "tabs",
+   "title": "a tab stop at every 8th column",
+   "status": "pass",
+   "raw": "1,17"
+  },
+  {
+   "id": "tab.set",
+   "group": "tabs",
+   "title": "set a tab stop",
+   "status": "pass",
+   "raw": "1,4"
+  },
+  {
+   "id": "tab.clear",
+   "group": "tabs",
+   "title": "clear one tab stop",
+   "status": "pass",
+   "raw": "1,17"
+  },
+  {
+   "id": "tab.clearall",
+   "group": "tabs",
+   "title": "clear all tab stops",
+   "status": "pass",
+   "raw": "1,96"
+  },
+  {
+   "id": "tab.fwd",
+   "group": "tabs",
+   "title": "CSI 2 I",
+   "status": "pass",
+   "raw": "1,17"
+  },
+  {
+   "id": "tab.back",
+   "group": "tabs",
+   "title": "CSI Z",
+   "status": "pass",
+   "raw": "1,17"
+  },
+  {
+   "id": "alt.cursor",
+   "group": "screen",
+   "title": "the alternate screen gives the cursor back (1049)",
+   "status": "pass",
+   "raw": "5,7"
+  },
+  {
+   "id": "alt.48",
+   "group": "screen",
+   "title": "save and restore by mode 1048",
+   "status": "pass",
+   "raw": "5,7"
+  },
+  {
+   "id": "scr.reset",
+   "group": "screen",
+   "title": "soft reset takes the region and origin mode away",
+   "status": "pass",
+   "raw": "31,4"
+  },
+  {
+   "id": "wrap.back",
+   "group": "wrap",
+   "title": "reverse wrap (mode 45)",
+   "status": "not-supported",
+   "raw": "mode 45 unknown"
+  },
+  {
+   "id": "reg.sides",
+   "group": "region",
+   "title": "left and right margins (mode 69)",
+   "status": "pass",
+   "raw": "3,5"
+  },
+  {
+   "id": "txt.cjk",
+   "group": "text",
+   "title": "Chinese character",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.full",
+   "group": "text",
+   "title": "full-width letter",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.hangul",
+   "group": "text",
+   "title": "Korean syllable",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.jamo",
+   "group": "text",
+   "title": "Korean from parts",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.emoji",
+   "group": "text",
+   "title": "emoji",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.vs16",
+   "group": "text",
+   "title": "heart with emoji selector",
+   "status": "fail",
+   "raw": "width 1 want 2"
+  },
+  {
+   "id": "txt.keycap",
+   "group": "text",
+   "title": "key cap 1",
+   "status": "fail",
+   "raw": "width 1 want 2"
+  },
+  {
+   "id": "txt.skin",
+   "group": "text",
+   "title": "emoji with skin colour",
+   "status": "fail",
+   "raw": "width 4 want 2"
+  },
+  {
+   "id": "txt.flag",
+   "group": "text",
+   "title": "flag",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.zwj",
+   "group": "text",
+   "title": "family emoji",
+   "status": "fail",
+   "raw": "width 6 want 2"
+  },
+  {
+   "id": "txt.comb",
+   "group": "text",
+   "title": "e with a combining accent",
+   "status": "pass",
+   "raw": "width 1"
+  },
+  {
+   "id": "txt.comb3",
+   "group": "text",
+   "title": "three marks on one letter",
+   "status": "pass",
+   "raw": "width 1"
+  },
+  {
+   "id": "txt.zws",
+   "group": "text",
+   "title": "zero-width joiner and mark take no room",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "txt.pulli",
+   "group": "text",
+   "title": "Tamil letter with pulli",
+   "status": "pass",
+   "raw": "width 1"
+  },
+  {
+   "id": "txt.bad",
+   "group": "text",
+   "title": "a wrong UTF-8 byte takes one cell",
+   "status": "pass",
+   "raw": "width 3"
+  },
+  {
+   "id": "txt.tamil",
+   "group": "text",
+   "title": "Tamil words are as wide as the C library says",
+   "status": "pass",
+   "raw": "4/4 4/4 5/5"
+  },
+  {
+   "id": "txt.split",
+   "group": "text",
+   "title": "a character that comes in two parts",
+   "status": "pass",
+   "raw": "width 2"
+  },
+  {
+   "id": "col.osc4",
+   "group": "colour",
+   "title": "read a palette colour",
+   "status": "pass",
+   "raw": "4;200;rgb:ffff/0000/d7d7"
+  },
+  {
+   "id": "col.osc4set",
+   "group": "colour",
+   "title": "change a palette colour",
+   "status": "pass",
+   "raw": "ff/00/d7 -> 12/34/56 -> ff/00/d7"
+  },
+  {
+   "id": "col.osc10",
+   "group": "colour",
+   "title": "text colour: read, set, reset",
+   "status": "pass",
+   "raw": "d6/f5/ec -> 12/34/56 -> d6/f5/ec"
+  },
+  {
+   "id": "col.osc11",
+   "group": "colour",
+   "title": "background colour: read, set, reset",
+   "status": "pass",
+   "raw": "02/05/0b -> 12/34/56 -> 02/05/0b"
+  },
+  {
+   "id": "col.osc12",
+   "group": "colour",
+   "title": "cursor colour: read, set, reset",
+   "status": "pass",
+   "raw": "5c/ff/c8 -> 12/34/56 -> 5c/ff/c8"
+  },
+  {
+   "id": "col.osc21",
+   "group": "colour",
+   "title": "kitty colour protocol",
+   "status": "not-supported",
+   "raw": ""
+  },
+  {
+   "id": "col.scheme",
+   "group": "colour",
+   "title": "light or dark (CSI ? 996 n)",
+   "status": "pass",
+   "raw": "?997;1n"
+  },
+  {
+   "id": "col.sgr256",
+   "group": "colour",
+   "title": "256 colours",
+   "status": "pass",
+   "raw": "1$r0;38:5:200m"
+  },
+  {
+   "id": "col.rgb",
+   "group": "colour",
+   "title": "true colour",
+   "status": "pass",
+   "raw": "1$r0;38:2::10:20:30m"
+  },
+  {
+   "id": "col.rgbcolon",
+   "group": "colour",
+   "title": "true colour with colons",
+   "status": "pass",
+   "raw": "1$r0;48:2::10:20:30m"
+  },
+  {
+   "id": "col.env",
+   "group": "colour",
+   "title": "COLORTERM says truecolor",
+   "status": "pass",
+   "raw": "truecolor"
+  },
+  {
+   "id": "sty.bold",
+   "group": "style",
+   "title": "bold",
+   "status": "pass",
+   "raw": "1$r0;1m"
+  },
+  {
+   "id": "sty.dim",
+   "group": "style",
+   "title": "dim",
+   "status": "pass",
+   "raw": "1$r0;2m"
+  },
+  {
+   "id": "sty.italic",
+   "group": "style",
+   "title": "italic",
+   "status": "pass",
+   "raw": "1$r0;3m"
+  },
+  {
+   "id": "sty.blink",
+   "group": "style",
+   "title": "blink",
+   "status": "pass",
+   "raw": "1$r0;5m"
+  },
+  {
+   "id": "sty.reverse",
+   "group": "style",
+   "title": "reverse",
+   "status": "pass",
+   "raw": "1$r0;7m"
+  },
+  {
+   "id": "sty.hidden",
+   "group": "style",
+   "title": "hidden",
+   "status": "pass",
+   "raw": "1$r0;8m"
+  },
+  {
+   "id": "sty.strike",
+   "group": "style",
+   "title": "strike",
+   "status": "pass",
+   "raw": "1$r0;9m"
+  },
+  {
+   "id": "sty.over",
+   "group": "style",
+   "title": "overline",
+   "status": "pass",
+   "raw": "1$r0;53m"
+  },
+  {
+   "id": "sty.double",
+   "group": "style",
+   "title": "double underline",
+   "status": "pass",
+   "raw": "1$r0;21m"
+  },
+  {
+   "id": "sty.curly",
+   "group": "style",
+   "title": "curly underline",
+   "status": "pass",
+   "raw": "1$r0;4:3m"
+  },
+  {
+   "id": "sty.dotted",
+   "group": "style",
+   "title": "dotted underline",
+   "status": "pass",
+   "raw": "1$r0;4:4m"
+  },
+  {
+   "id": "sty.dashed",
+   "group": "style",
+   "title": "dashed underline",
+   "status": "pass",
+   "raw": "1$r0;4:5m"
+  },
+  {
+   "id": "sty.ucolor",
+   "group": "style",
+   "title": "underline colour",
+   "status": "pass",
+   "raw": "seen from outside: 4800 pixels"
+  },
+  {
+   "id": "cur.shape",
+   "group": "cursor",
+   "title": "cursor shapes 1 to 6",
+   "status": "pass",
+   "raw": "1 2 3 4 5 6"
+  },
+  {
+   "id": "mode.1000",
+   "group": "modes",
+   "title": "mouse clicks",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.1002",
+   "group": "modes",
+   "title": "mouse drag",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.1003",
+   "group": "modes",
+   "title": "mouse movement",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.1006",
+   "group": "modes",
+   "title": "mouse in SGR form",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.1016",
+   "group": "modes",
+   "title": "mouse in pixels",
+   "status": "not-supported",
+   "raw": "always off"
+  },
+  {
+   "id": "mode.1007",
+   "group": "modes",
+   "title": "wheel in full-screen programs",
+   "status": "pass",
+   "raw": "1 > 1 > 2"
+  },
+  {
+   "id": "mode.1004",
+   "group": "modes",
+   "title": "focus events",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.2004",
+   "group": "modes",
+   "title": "bracketed paste",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.2026",
+   "group": "modes",
+   "title": "synchronized output",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.2027",
+   "group": "modes",
+   "title": "whole characters (grapheme clusters)",
+   "status": "not-supported",
+   "raw": "always off"
+  },
+  {
+   "id": "mode.2031",
+   "group": "modes",
+   "title": "news of light and dark",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.2048",
+   "group": "modes",
+   "title": "news of the window size",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.25",
+   "group": "modes",
+   "title": "cursor visible",
+   "status": "pass",
+   "raw": "1 > 1 > 2"
+  },
+  {
+   "id": "mode.1049",
+   "group": "modes",
+   "title": "alternate screen",
+   "status": "pass",
+   "raw": "2 > 1 > 2"
+  },
+  {
+   "id": "mode.save",
+   "group": "modes",
+   "title": "save and restore a mode",
+   "status": "pass",
+   "raw": "2"
+  },
+  {
+   "id": "q.da1",
+   "group": "questions",
+   "title": "CSI c",
+   "status": "pass",
+   "raw": "?61;1;21;22;28;4;52c"
+  },
+  {
+   "id": "q.da2",
+   "group": "questions",
+   "title": "CSI > c",
+   "status": "pass",
+   "raw": ">61;8400;1c"
+  },
+  {
+   "id": "q.da3",
+   "group": "questions",
+   "title": "CSI = c",
+   "status": "pass",
+   "raw": "!|7E565445"
+  },
+  {
+   "id": "q.dsr",
+   "group": "questions",
+   "title": "CSI 5 n",
+   "status": "pass",
+   "raw": "ESC[0n"
+  },
+  {
+   "id": "q.cpr",
+   "group": "questions",
+   "title": "CSI 6 n",
+   "status": "pass",
+   "raw": "1;1"
+  },
+  {
+   "id": "q.xcpr",
+   "group": "questions",
+   "title": "CSI ? 6 n",
+   "status": "pass",
+   "raw": "?1;1;1R"
+  },
+  {
+   "id": "q.version",
+   "group": "questions",
+   "title": "name and version (XTVERSION, CSI > q)",
+   "status": "pass",
+   "raw": "VTE(8400)"
+  },
+  {
+   "id": "q.size",
+   "group": "questions",
+   "title": "size in cells (CSI 18 t)",
+   "status": "pass",
+   "raw": "31;96"
+  },
+  {
+   "id": "q.sizepx",
+   "group": "questions",
+   "title": "size in pixels (CSI 14 t)",
+   "status": "pass",
+   "raw": "713;960"
+  },
+  {
+   "id": "q.cellpx",
+   "group": "questions",
+   "title": "size of a cell in pixels (CSI 16 t)",
+   "status": "pass",
+   "raw": "23;10"
+  },
+  {
+   "id": "q.rqm",
+   "group": "questions",
+   "title": "ask for a mode (DECRQM)",
+   "status": "pass",
+   "raw": "7=1 9999=0"
+  },
+  {
+   "id": "q.rqss",
+   "group": "questions",
+   "title": "ask for a setting (DECRQSS)",
+   "status": "pass",
+   "raw": "1$r3;10r"
+  },
+  {
+   "id": "q.termcap",
+   "group": "questions",
+   "title": "ask for a capability (XTGETTCAP)",
+   "status": "pass",
+   "raw": "1+r544e=787465726D2D323536636F6C6F72"
+  },
+  {
+   "id": "q.modkeys",
+   "group": "questions",
+   "title": "CSI ? 4 m",
+   "status": "not-supported",
+   "raw": ""
+  },
+  {
+   "id": "q.terminfo",
+   "group": "questions",
+   "title": "the terminfo entry of TERM is installed",
+   "status": "pass",
+   "raw": "xterm-256color, 256 colours"
+  },
+  {
+   "id": "key.kitty",
+   "group": "keys",
+   "title": "kitty keyboard protocol: question",
+   "status": "pass",
+   "raw": "?0u"
+  },
+  {
+   "id": "key.kittypush",
+   "group": "keys",
+   "title": "kitty keyboard protocol: push and pop",
+   "status": "pass",
+   "raw": "0 -> 1 -> 0"
+  },
+  {
+   "id": "pic.sixel",
+   "group": "pictures",
+   "title": "sixel",
+   "status": "pass",
+   "raw": "DA1=?61;1;21;22;28;4;52 pos=5;3"
+  },
+  {
+   "id": "pic.iterm",
+   "group": "pictures",
+   "title": "iTerm2 pictures",
+   "status": "pass",
+   "raw": "pos=4;7"
+  },
+  {
+   "id": "pic.kitty",
+   "group": "pictures",
+   "title": "kitty pictures",
+   "status": "pass",
+   "raw": "Gi=31;OK"
+  },
+  {
+   "id": "safe.quiet",
+   "group": "safety",
+   "title": "codes that a terminal may ignore print nothing",
+   "status": "pass",
+   "raw": "19 codes, none printed"
+  },
+  {
+   "id": "safe.clipread",
+   "group": "safety",
+   "title": "a program cannot read the clipboard (OSC 52)",
+   "status": "pass",
+   "raw": "no answer"
+  },
+  {
+   "id": "safe.title",
+   "group": "safety",
+   "title": "the window title is not typed back (CSI 21 t)",
+   "status": "pass",
+   "raw": "ESC]lESC\\"
+  },
+  {
+   "id": "safe.cancel",
+   "group": "safety",
+   "title": "a broken code does not eat what follows",
+   "status": "pass",
+   "raw": "3;5"
+  },
+  {
+   "id": "safe.long",
+   "group": "safety",
+   "title": "a very long code does not hurt",
+   "status": "pass",
+   "raw": "3;3"
+  },
+  {
+   "id": "safe.echo",
+   "group": "safety",
+   "title": "an unknown question gives no rubbish",
+   "status": "pass",
+   "raw": "ESCP0$rESC\\ESC[?65535;0$y"
+  },
+  {
+   "id": "cell.ich",
+   "group": "cells",
+   "title": "insert characters",
+   "status": "pass",
+   "raw": "ich:ab  cdef"
+  },
+  {
+   "id": "cell.dch",
+   "group": "cells",
+   "title": "delete characters",
+   "status": "pass",
+   "raw": "dch:abef"
+  },
+  {
+   "id": "cell.ech",
+   "group": "cells",
+   "title": "erase characters",
+   "status": "pass",
+   "raw": "ech:ab  ef"
+  },
+  {
+   "id": "cell.el0",
+   "group": "cells",
+   "title": "erase to the end of the line",
+   "status": "pass",
+   "raw": "el0:ab"
+  },
+  {
+   "id": "cell.el1",
+   "group": "cells",
+   "title": "erase to the start of the line",
+   "status": "pass",
+   "raw": "def:el1"
+  },
+  {
+   "id": "cell.irm",
+   "group": "cells",
+   "title": "insert mode",
+   "status": "pass",
+   "raw": "irm:abcdef"
+  },
+  {
+   "id": "cell.rep",
+   "group": "cells",
+   "title": "repeat a character",
+   "status": "pass",
+   "raw": "rep:xxxx"
+  },
+  {
+   "id": "cell.acs",
+   "group": "cells",
+   "title": "line drawing letters",
+   "status": "pass",
+   "raw": "acs:\u250c\u2500\u2510"
+  },
+  {
+   "id": "cell.wide",
+   "group": "cells",
+   "title": "half of a wide character overwritten",
+   "status": "pass",
+   "raw": "wid: yx"
+  },
+  {
+   "id": "cell.sync",
+   "group": "cells",
+   "title": "text inside a synchronized update",
+   "status": "pass",
+   "raw": "syn:ok"
+  },
+  {
+   "id": "cell.il",
+   "group": "cells",
+   "title": "insert a line",
+   "status": "pass",
+   "raw": "il:A"
+  },
+  {
+   "id": "cell.dl",
+   "group": "cells",
+   "title": "delete a line",
+   "status": "pass",
+   "raw": "dl:B"
+  },
+  {
+   "id": "cell.su",
+   "group": "cells",
+   "title": "scroll a region up",
+   "status": "pass",
+   "raw": "su:B"
+  },
+  {
+   "id": "cell.ri",
+   "group": "cells",
+   "title": "ESC M at the top of a region",
+   "status": "pass",
+   "raw": "ri:A"
+  },
+  {
+   "id": "cell.alt",
+   "group": "cells",
+   "title": "the alternate screen leaves the main one alone",
+   "status": "pass",
+   "raw": "alt:main"
+  }
+ ],
+ "fact_rows": [
+  {
+   "id": "sig.cwd",
+   "group": "signals",
+   "title": "the folder of the shell (OSC 7)",
+   "status": "not-supported",
+   "raw": "not seen: cwd=/usr/share"
+  },
+  {
+   "id": "sig.title",
+   "group": "signals",
+   "title": "the tab shows the title of a program (OSC 2)",
+   "status": "pass",
+   "raw": "titles=MY-TITLE"
+  },
+  {
+   "id": "sig.titlestack",
+   "group": "signals",
+   "title": "title pushed and popped (CSI 22 t, 23 t)",
+   "status": "pass",
+   "raw": "titles=ONE-T"
+  },
+  {
+   "id": "sig.link",
+   "group": "signals",
+   "title": "a hidden link opens by Ctrl+click (OSC 8)",
+   "status": "pass",
+   "raw": "OPENED http://127.0.0.1:9/hid"
+  },
+  {
+   "id": "sig.plainlink",
+   "group": "signals",
+   "title": "a plain link opens",
+   "status": "pass",
+   "raw": "OPEN-LINK https://example.org/plain"
+  },
+  {
+   "id": "sig.exit",
+   "group": "signals",
+   "title": "the window knows commands and their exit code (OSC 133)",
+   "status": "pass",
+   "raw": "exit=2 row="
+  },
+  {
+   "id": "sig.jump",
+   "group": "signals",
+   "title": "jump from command to command",
+   "status": "pass",
+   "raw": "JUMP ok=true"
+  },
+  {
+   "id": "sig.note9",
+   "group": "signals",
+   "title": "a note from a program (OSC 9)",
+   "status": "pass",
+   "raw": "note-seven"
+  },
+  {
+   "id": "sig.note777",
+   "group": "signals",
+   "title": "a note with a title (OSC 777)",
+   "status": "pass",
+   "raw": "note-eight"
+  },
+  {
+   "id": "sig.note99",
+   "group": "signals",
+   "title": "a kitty note (OSC 99)",
+   "status": "pass",
+   "raw": "note-nine"
+  },
+  {
+   "id": "sig.progress",
+   "group": "signals",
+   "title": "progress of a program (OSC 9;4)",
+   "status": "pass",
+   "raw": "progress=0.50"
+  },
+  {
+   "id": "sig.clipwrite",
+   "group": "signals",
+   "title": "a program copies to the clipboard (OSC 52)",
+   "status": "pass",
+   "raw": "hello-52"
+  },
+  {
+   "id": "sig.paste",
+   "group": "signals",
+   "title": "a paste arrives in brackets",
+   "status": "pass",
+   "raw": "GOT ESC[200~a bESC[201~"
+  },
+  {
+   "id": "sig.pastesafe",
+   "group": "signals",
+   "title": "a paste cannot end its own brackets",
+   "status": "pass",
+   "raw": "PASTE held: CONTAINS A CONTROL"
+  },
+  {
+   "id": "sig.resize",
+   "group": "signals",
+   "title": "a program hears a new size",
+   "status": "pass",
+   "raw": "SIZE 96 31"
+  },
+  {
+   "id": "looks.rgb",
+   "group": "looks",
+   "title": "true colour on the screen",
+   "status": "pass",
+   "raw": "110400 pixels"
+  },
+  {
+   "id": "looks.bg256",
+   "group": "looks",
+   "title": "256 colours on the screen",
+   "status": "pass",
+   "raw": "110400 pixels"
+  },
+  {
+   "id": "win.tabs",
+   "group": "window",
+   "title": "a new tab",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.split",
+   "group": "window",
+   "title": "split panes",
+   "status": "pass",
+   "raw": "tree=H(T,V(T,T))"
+  },
+  {
+   "id": "win.broadcast",
+   "group": "window",
+   "title": "type in all panes",
+   "status": "pass",
+   "raw": "broadcast=true"
+  },
+  {
+   "id": "win.panezoom",
+   "group": "window",
+   "title": "one pane fills the tab",
+   "status": "pass",
+   "raw": "zoom=true"
+  },
+  {
+   "id": "win.panesize",
+   "group": "window",
+   "title": "pane size by key",
+   "status": "pass",
+   "raw": "ratios=0.4"
+  },
+  {
+   "id": "win.panetotab",
+   "group": "window",
+   "title": "a pane becomes a tab",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.reopen",
+   "group": "window",
+   "title": "a closed tab comes back",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.find",
+   "group": "window",
+   "title": "find in the scrollback",
+   "status": "pass",
+   "raw": "FIND open=true text=\"needle\" status=\"2 of 2\""
+  },
+  {
+   "id": "win.hints",
+   "group": "window",
+   "title": "pick a text with letters",
+   "status": "pass",
+   "raw": "GRAB GRAB open=true"
+  },
+  {
+   "id": "win.palette",
+   "group": "window",
+   "title": "the command palette",
+   "status": "pass",
+   "raw": "open=true"
+  },
+  {
+   "id": "win.shortcuts",
+   "group": "window",
+   "title": "a list of all keys",
+   "status": "pass",
+   "raw": "KEYS open=true rows=7"
+  },
+  {
+   "id": "win.fontsize",
+   "group": "window",
+   "title": "font size",
+   "status": "pass",
+   "raw": "font_scale=1.2"
+  },
+  {
+   "id": "win.ssh",
+   "group": "window",
+   "title": "a list of SSH hosts",
+   "status": "pass",
+   "raw": "SSH open=true"
+  },
+  {
+   "id": "win.exec",
+   "group": "window",
+   "title": "a program as an option",
+   "status": "pass",
+   "raw": "from-e"
+  },
+  {
+   "id": "win.cwd",
+   "group": "window",
+   "title": "start folder as an option",
+   "status": "pass",
+   "raw": "cwd=/usr/share"
+  },
+  {
+   "id": "win.settings",
+   "group": "window",
+   "title": "settings",
+   "status": "pass",
+   "raw": "SETTINGS SETTINGS open=true"
+  },
+  {
+   "id": "win.reload",
+   "group": "window",
+   "title": "new settings without a restart",
+   "status": "pass",
+   "raw": "reloads=1"
+  },
+  {
+   "id": "win.restore",
+   "group": "window",
+   "title": "tabs come back at the next start",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.survive",
+   "group": "window",
+   "title": "shells live on when the window is killed",
+   "status": "pass",
+   "raw": "| is-alive-42"
+  },
+  {
+   "id": "win.ownkeys",
+   "group": "window",
+   "title": "own keys",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.workspace",
+   "group": "window",
+   "title": "a saved set of tabs",
+   "status": "pass",
+   "raw": "one ["
+  },
+  {
+   "id": "win.remote",
+   "group": "window",
+   "title": "remote control by a command",
+   "status": "pass",
+   "raw": "STATE tabs=2"
+  },
+  {
+   "id": "win.profiles",
+   "group": "window",
+   "title": "profiles",
+   "status": "pass",
+   "raw": "STATE tabs=1 active=1 theme=aurora titles=share font_scale=1"
+  },
+  {
+   "id": "win.quick",
+   "group": "window",
+   "title": "a quick window that drops down by a key",
+   "status": "pass",
+   "raw": "QUICK mine=true visible=true active=false frames=180 sky=73 "
+  },
+  {
+   "id": "win.copymode",
+   "group": "window",
+   "title": "select text with the keyboard",
+   "status": "pass",
+   "raw": "COPYMODE open=true"
+  }
+ ],
+ "numbers": {
+  "plain_mbs": {
+   "value": 88.5,
+   "unit": "MB/s",
+   "samples": [
+    105.062,
+    85.494,
+    94.196,
+    71.055,
+    91.265,
+    88.419,
+    82.072,
+    91.356,
+    88.458
+   ],
+   "min": 88.4,
+   "max": 94.2
+  },
+  "colour_mbs": {
+   "value": 54.2,
+   "unit": "MB/s",
+   "samples": [
+    54.762,
+    38.972,
+    54.23,
+    54.199,
+    55.177,
+    52.134,
+    41.201,
+    57.051,
+    46.239
+   ],
+   "min": 46.2,
+   "max": 54.2
+  },
+  "unicode_mbs": {
+   "value": 44.3,
+   "unit": "MB/s",
+   "samples": [
+    44.307,
+    46.607,
+    43.978,
+    43.714,
+    46.813,
+    44.613,
+    44.285,
+    44.345,
+    45.227
+   ],
+   "min": 44.3,
+   "max": 44.6
+  },
+  "answer_ms": {
+   "value": 11.0,
+   "unit": "ms",
+   "samples": [
+    1.833,
+    3.807,
+    6.861,
+    9.092,
+    11.207,
+    12.135,
+    13.369,
+    15.341,
+    16.382,
+    1.515,
+    3.481,
+    5.566,
+    7.254,
+    9.21,
+    12.279,
+    15.031,
+    15.331,
+    18.121,
+    1.378,
+    4.26,
+    6.809,
+    7.725,
+    11.034,
+    12.173,
+    15.172,
+    15.362,
+    19.219
+   ],
+   "min": 9.21,
+   "max": 11.2
+  },
+  "prompt_ms": {
+   "value": 137.0,
+   "unit": "ms",
+   "samples": [
+    142.134,
+    136.722,
+    131.583,
+    133.325,
+    141.466,
+    139.128,
+    135.462,
+    138.238,
+    132.946
+   ],
+   "min": 135.0,
+   "max": 139.0
+  },
+  "mem_start_mb": {
+   "value": 77.1,
+   "unit": "MB",
+   "samples": [
+    80.6,
+    77.1,
+    77.0
+   ],
+   "min": 77.0,
+   "max": 80.6
+  },
+  "mem_100k_mb": {
+   "value": 78.1,
+   "unit": "MB",
+   "samples": [
+    81.6,
+    78.1,
+    78.1
+   ],
+   "min": 78.1,
+   "max": 81.6
+  },
+  "mem_10tabs_mb": {
+   "value": 78.5,
+   "unit": "MB",
+   "samples": [
+    78.5,
+    78.6,
+    77.8
+   ],
+   "min": 77.8,
+   "max": 78.6
+  },
+  "rest_pct": {
+   "value": 4.4,
+   "unit": "%",
+   "samples": [
+    4.395,
+    4.399,
+    4.191
+   ],
+   "min": 4.19,
+   "max": 4.4
+  },
+  "rest_hidden_pct": {
+   "value": 0.081,
+   "unit": "%",
+   "samples": [
+    0.078,
+    0.086,
+    0.081
+   ],
+   "min": 0.0785,
+   "max": 0.0859
+  },
+  "tabs20_mb": {
+   "value": 90.6,
+   "unit": "MB",
+   "samples": [
+    88.5,
+    91.0,
+    90.6
+   ],
+   "min": 88.5,
+   "max": 91.0
+  },
+  "tab_change_ms": {
+   "value": 10.9,
+   "unit": "ms",
+   "samples": [
+    10.9,
+    7.9,
+    13.8
+   ],
+   "min": 7.9,
+   "max": 13.8
+  },
+  "tabs20_pct": {
+   "value": 11.9,
+   "unit": "%",
+   "samples": [
+    11.928,
+    11.85,
+    11.913
+   ],
+   "min": 11.9,
+   "max": 11.9
+  },
+  "key_echo_ms": {
+   "value": 12.9,
+   "unit": "ms",
+   "samples": [
+    19.743,
+    12.894,
+    9.881,
+    6.616,
+    20.373,
+    10.812,
+    19.686,
+    1.98,
+    11.019,
+    2.489,
+    19.233,
+    7.496,
+    16.586,
+    21.589,
+    11.255,
+    11.568,
+    20.0,
+    16.268,
+    8.852,
+    16.499,
+    15.051,
+    19.09,
+    10.473,
+    19.546,
+    9.23,
+    19.348,
+    18.122,
+    9.822,
+    16.177,
+    5.274,
+    19.333,
+    17.65,
+    12.393,
+    17.473,
+    12.239,
+    2.114,
+    12.947,
+    10.742,
+    2.204,
+    18.821,
+    12.14,
+    4.565,
+    16.178,
+    19.508,
+    19.791
+   ],
+   "min": 11.3,
+   "max": 16.2
+  }
+ },
+ "unstable": [],
+ "parts": [
+  "cells",
+  "facts",
+  "inside",
+  "numbers"
+ ]
+}

@@ -10,6 +10,8 @@ pub enum Page {
     Look,
     Text,
     Helpers,
+    Keys,
+    Profiles,
     Window,
     Privacy,
 }
@@ -28,6 +30,7 @@ pub enum Kind {
     Sky,
     Font,
     Text { hint: &'static str },
+    Scheme,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,6 +59,52 @@ static TOP_ROW_CHOICES: &[(&str, &str)] = &[("always", "Always"), ("tabs", "With
 static TITLEBAR_CHOICES: &[(&str, &str)] = &[
     ("sky", "Sky"),
     ("system", "System"),
+];
+
+static KEY_SET_CHOICES: &[(&str, &str)] = &[
+    ("vaanam", "Vaanam"),
+    ("tmux", "tmux style"),
+];
+
+static TEXT_GROUND_CHOICES: &[(&str, &str)] = &[
+    ("auto", "Automatic"),
+    ("clear", "Clear"),
+    ("half", "Half"),
+    ("most", "Most"),
+    ("full", "Full"),
+];
+
+static FONT_WEIGHT_CHOICES: &[(&str, &str)] = &[
+    ("auto", "Automatic"),
+    ("light", "Light"),
+    ("normal", "Normal"),
+    ("medium", "Medium"),
+    ("semibold", "Semibold"),
+    ("bold", "Bold"),
+];
+
+static CONTROL_CHOICES: &[(&str, &str)] = &[
+    ("off", "Off"),
+    ("look", "Look"),
+    ("write", "Write"),
+    ("run", "Run"),
+];
+
+static CONTROL_TEXT_CHOICES: &[(&str, &str)] = &[
+    ("own", "Own pane"),
+    ("all", "All panes"),
+];
+
+static QUICK_SIZE_CHOICES: &[(&str, &str)] = &[
+    ("wide", "Wide"),
+    ("max", "Maximized"),
+    ("normal", "Like other windows"),
+];
+
+static MOTION_CHOICES: &[(&str, &str)] = &[
+    ("auto", "Auto"),
+    ("on", "On"),
+    ("off", "Off"),
 ];
 
 static ITEMS: &[Item] = &[
@@ -169,6 +218,15 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "reduce_motion",
+        page: Page::Look,
+        group: "Motion",
+        label: "Less motion",
+        help: "The sky stands still and cards do not slide. Auto: as your desktop says.",
+        kind: Kind::Choice(MOTION_CHOICES),
+        restart: false,
+    },
+    Item {
         key: "still_after",
         page: Page::Look,
         group: "Motion",
@@ -248,6 +306,132 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "colours",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Text colours",
+        help: "A colour scheme for the text. The picker shows them live.",
+        kind: Kind::Scheme,
+        restart: false,
+    },
+    Item {
+        key: "colours_light",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Text colours on a light desktop",
+        help: "Used while your desktop is light. Empty: the same.",
+        kind: Kind::Scheme,
+        restart: false,
+    },
+    Item {
+        key: "text_ground",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Ground behind the text",
+        help: "How much of the sky the colour scheme covers.",
+        kind: Kind::Choice(TEXT_GROUND_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "min_contrast",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Lowest contrast",
+        help: "Colours that are too close to the ground get lighter or darker. 1 is off.",
+        kind: Kind::Slider {
+            min: 1.0,
+            max: 7.0,
+            step: 0.5,
+            unit: "",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "high_contrast",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "High contrast",
+        help: "Clear Dark or Clear Light for the text, and stronger grey in the cards. Never against your own colours. Auto: as your desktop says.",
+        kind: Kind::Choice(MOTION_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "bold_bright",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Bold text in bright colours",
+        help: "Show bold text in the bright colour of the palette.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "text_blink",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Blinking text",
+        help: "Let text blink when the program asks for it.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "cursor_colour",
+        page: Page::Text,
+        group: "Colours of the text",
+        label: "Cursor colour",
+        help: "#rrggbb, or text. Empty: from the colours.",
+        kind: Kind::Text { hint: "" },
+        restart: false,
+    },
+    Item {
+        key: "font_fallback",
+        page: Page::Text,
+        group: "Font",
+        label: "More fonts",
+        help: "Fonts for signs that the first font lacks, with commas.",
+        kind: Kind::Text { hint: "" },
+        restart: false,
+    },
+    Item {
+        key: "font_weight",
+        page: Page::Text,
+        group: "Font",
+        label: "Weight",
+        help: "Weight of the terminal text.",
+        kind: Kind::Choice(FONT_WEIGHT_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "line_height",
+        page: Page::Text,
+        group: "Font",
+        label: "Line height",
+        help: "1 is tight, 0 is automatic.",
+        kind: Kind::Slider {
+            min: 0.0,
+            max: 2.0,
+            step: 0.05,
+            unit: "",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
+        key: "cell_width",
+        page: Page::Text,
+        group: "Font",
+        label: "Letter spacing",
+        help: "Width of each cell; 1 is normal.",
+        kind: Kind::Slider {
+            min: 1.0,
+            max: 2.0,
+            step: 0.05,
+            unit: "",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
         key: "cursor_shape",
         page: Page::Text,
         group: "Text",
@@ -270,14 +454,23 @@ static ITEMS: &[Item] = &[
         page: Page::Text,
         group: "Text",
         label: "Scrollback",
-        help: "Lines kept in the scrollback buffer.",
+        help: "Lines kept above the screen. The last step means no limit.",
         kind: Kind::Slider {
             min: 1000.0,
-            max: 200000.0,
+            max: 201000.0,
             step: 1000.0,
             unit: " lines",
             percent: false,
         },
+        restart: false,
+    },
+    Item {
+        key: "scrollback_command",
+        page: Page::Text,
+        group: "Text",
+        label: "Scrollback opens with",
+        help: "Program that shows the scrollback, for example nvim -R. Empty: $PAGER, else less.",
+        kind: Kind::Text { hint: "less" },
         restart: false,
     },
     Item {
@@ -323,6 +516,60 @@ static ITEMS: &[Item] = &[
         group: "Helpers",
         label: "Exit and time badges",
         help: "Show exit code and long time signs at the right edge.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "relay",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Listen to programs (new tabs)",
+        help: "Lets programs copy to the clipboard, send notes, use exact keys and show pictures. Counts for new tabs. On a Mac it is off until you switch it on.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "program_clipboard",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Programs may copy",
+        help: "A program can put text on the clipboard (OSC 52). It can never read it.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "program_notes",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Programs may send notes",
+        help: "A program can show a short note or its progress (OSC 9, 777, 99).",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "program_keys",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Exact keys for programs",
+        help: "Editors can tell Ctrl+I from Tab and Shift+Enter from Enter, and games see when a key goes up (kitty keyboard protocol).",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "program_pictures",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Programs may show pictures",
+        help: "Pictures inside the text: sixel, kitty and iTerm2 formats. Only data that is sent inline; no file is ever opened.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "program_titles",
+        page: Page::Privacy,
+        group: "Programs",
+        label: "Programs may name the tab",
+        help: "A program that runs can show its own title in the tab (OSC 0, 2). Your own name for a tab always wins.",
         kind: Kind::Switch,
         restart: false,
     },
@@ -429,6 +676,33 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "dim_panes",
+        page: Page::Window,
+        group: "Window",
+        label: "Dim the other panes",
+        help: "Panes without the keyboard are a little darker.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "pane_titles",
+        page: Page::Window,
+        group: "Window",
+        label: "Pane titles",
+        help: "A line with folder and program above each pane, when there is more than one.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "tab_keeps_profile",
+        page: Page::Profiles,
+        group: "New tabs",
+        label: "A new tab keeps the profile",
+        help: "A new tab gets the colours, shell, text size and variables of the tab in front. Never its program.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
         key: "keep_shells",
         page: Page::Window,
         group: "Window",
@@ -512,6 +786,33 @@ static ITEMS: &[Item] = &[
         kind: Kind::Choice(TOP_ROW_CHOICES),
         restart: false,
     },
+    Item {
+        key: "quick_key",
+        page: Page::Window,
+        group: "Quick window",
+        label: "Key for the quick window",
+        help: "Shows and hides it from everywhere, while a Vaanam window runs. For example Ctrl+Alt+Space. Your desktop asks you first. Empty: off.",
+        kind: Kind::Text { hint: "" },
+        restart: false,
+    },
+    Item {
+        key: "quick_hide",
+        page: Page::Window,
+        group: "Quick window",
+        label: "Hide it when you go elsewhere",
+        help: "The quick window hides when another window gets the keyboard.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "quick_size",
+        page: Page::Window,
+        group: "Quick window",
+        label: "Size of the quick window",
+        help: "Wide: the full width of the screen. For the next quick window.",
+        kind: Kind::Choice(QUICK_SIZE_CHOICES),
+        restart: false,
+    },
     // Privacy
     Item {
         key: "shell_integration",
@@ -532,6 +833,30 @@ static ITEMS: &[Item] = &[
         restart: false,
     },
     Item {
+        key: "session_log",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Session log",
+        help: "Write the text of each new tab into a private file; secrets are hidden.",
+        kind: Kind::Switch,
+        restart: false,
+    },
+    Item {
+        key: "session_log_days",
+        page: Page::Privacy,
+        group: "Privacy",
+        label: "Keep logs",
+        help: "Days until a session log is deleted.",
+        kind: Kind::Slider {
+            min: 1.0,
+            max: 365.0,
+            step: 1.0,
+            unit: " days",
+            percent: false,
+        },
+        restart: false,
+    },
+    Item {
         key: "paste_guard",
         page: Page::Privacy,
         group: "Privacy",
@@ -549,6 +874,33 @@ static ITEMS: &[Item] = &[
         kind: Kind::Switch,
         restart: false,
     },
+    Item {
+        key: "key_set",
+        page: Page::Keys,
+        group: "Ready set",
+        label: "Style of the keys",
+        help: "tmux: press the prefix key, then a letter. The other keys stay.",
+        kind: Kind::Choice(KEY_SET_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "control",
+        page: Page::Privacy,
+        group: "Scripts",
+        label: "Control from scripts",
+        help: "What vaanam ctl may do. Look: list and wait. Write: tabs, and text on a prompt. Run: also press Enter.",
+        kind: Kind::Choice(CONTROL_CHOICES),
+        restart: false,
+    },
+    Item {
+        key: "control_text",
+        page: Page::Privacy,
+        group: "Scripts",
+        label: "Text for scripts",
+        help: "The panes whose text vaanam ctl may read: only the one it runs in, or all.",
+        kind: Kind::Choice(CONTROL_TEXT_CHOICES),
+        restart: false,
+    },
 ];
 
 pub fn pages() -> &'static [(Page, &'static str, &'static str)] {
@@ -556,6 +908,8 @@ pub fn pages() -> &'static [(Page, &'static str, &'static str)] {
         (Page::Look, "Look", "L"),
         (Page::Text, "Text", "T"),
         (Page::Helpers, "Helpers", "H"),
+        (Page::Keys, "Keys", "K"),
+        (Page::Profiles, "Profiles", "F"),
         (Page::Window, "Window", "W"),
         (Page::Privacy, "Privacy", "P"),
     ]
@@ -623,6 +977,19 @@ fn default_root() -> &'static Value {
             serde_json::json!(c.confirm_risky),
         );
         m.insert("scrollback".to_string(), serde_json::json!(c.scrollback));
+        m.insert(
+            "scrollback_command".to_string(),
+            serde_json::json!(c.scrollback_command),
+        );
+        m.insert("session_log".to_string(), serde_json::json!(c.session_log));
+        m.insert(
+            "session_log_mb".to_string(),
+            serde_json::json!(c.session_log_mb),
+        );
+        m.insert(
+            "session_log_days".to_string(),
+            serde_json::json!(c.session_log_days),
+        );
         m.insert("shell".to_string(), shell);
         m.insert(
             "cursor_shape".to_string(),
@@ -689,16 +1056,64 @@ fn default_root() -> &'static Value {
             "paste_guard".to_string(),
             serde_json::json!(c.paste_guard),
         );
+        m.insert("control".to_string(), serde_json::json!(c.control));
+        m.insert("control_text".to_string(), serde_json::json!(c.control_text));
+        m.insert("relay".to_string(), serde_json::json!(c.relay));
+        m.insert(
+            "program_clipboard".to_string(),
+            serde_json::json!(c.program_clipboard),
+        );
+        m.insert(
+            "program_notes".to_string(),
+            serde_json::json!(c.program_notes),
+        );
+        m.insert(
+            "program_keys".to_string(),
+            serde_json::json!(c.program_keys),
+        );
+        m.insert(
+            "program_pictures".to_string(),
+            serde_json::json!(c.program_pictures),
+        );
+        m.insert(
+            "program_titles".to_string(),
+            serde_json::json!(c.program_titles),
+        );
         m.insert("peek".to_string(), serde_json::json!(c.peek));
         m.insert("recap".to_string(), serde_json::json!(c.recap));
         m.insert("sky_stars".to_string(), serde_json::json!(c.sky_stars));
         m.insert("titlebar".to_string(), serde_json::json!(c.titlebar));
         m.insert("top_row".to_string(), serde_json::json!(c.top_row));
+        m.insert("reduce_motion".to_string(), serde_json::json!(c.reduce_motion));
+        m.insert("high_contrast".to_string(), serde_json::json!(c.high_contrast));
         m.insert("meteor_every".to_string(), serde_json::json!(c.meteor_every));
         m.insert("sticky".to_string(), serde_json::json!(c.sticky));
+        m.insert("dim_panes".to_string(), serde_json::json!(c.dim_panes));
+        m.insert(
+            "tab_keeps_profile".to_string(),
+            serde_json::json!(c.tab_keeps_profile),
+        );
+        m.insert("pane_titles".to_string(), serde_json::json!(c.pane_titles));
+        m.insert("quick_key".to_string(), serde_json::json!(c.quick_key));
+        m.insert("quick_hide".to_string(), serde_json::json!(c.quick_hide));
+        m.insert("quick_size".to_string(), serde_json::json!(c.quick_size));
         m.insert("cursor_trail".to_string(), serde_json::json!(c.cursor_trail));
         m.insert("expected_time".to_string(), serde_json::json!(c.expected_time));
         m.insert("prompt".to_string(), serde_json::json!(c.prompt));
+        m.insert("keys".to_string(), serde_json::json!({}));
+        m.insert("key_set".to_string(), serde_json::json!(c.key_set));
+        m.insert("key_prefix".to_string(), serde_json::json!(c.key_prefix));
+        m.insert("colours".to_string(), serde_json::json!(c.text.colours));
+        m.insert("colours_light".to_string(), serde_json::json!(c.text.colours_light));
+        m.insert("text_ground".to_string(), serde_json::json!("auto"));
+        m.insert("min_contrast".to_string(), serde_json::json!(c.text.min_contrast));
+        m.insert("font_fallback".to_string(), serde_json::json!(c.text.fallback.join(", ")));
+        m.insert("font_weight".to_string(), serde_json::json!("auto"));
+        m.insert("line_height".to_string(), serde_json::json!(c.text.line_height));
+        m.insert("cell_width".to_string(), serde_json::json!(c.text.cell_width));
+        m.insert("bold_bright".to_string(), serde_json::json!(c.text.bold_bright));
+        m.insert("text_blink".to_string(), serde_json::json!(c.text.text_blink));
+        m.insert("cursor_colour".to_string(), serde_json::json!(c.text.cursor_colour));
         Value::Object(m)
     })
 }
@@ -732,6 +1147,10 @@ pub fn shown(root: &Value, key: &str) -> Value {
             }
         }
         Kind::Slider { min, max, .. } => {
+            if item.key == "scrollback" {
+                let n = crate::scrollval::parse(&raw).unwrap_or(crate::scrollval::DEFAULT);
+                return serde_json::json!(crate::scrollval::to_slider(n));
+            }
             if item.key == "dim" && raw.is_null() {
                 return Value::Null;
             }
@@ -757,7 +1176,7 @@ pub fn shown(root: &Value, key: &str) -> Value {
                 def
             }
         }
-        Kind::Sky | Kind::Font | Kind::Text { .. } => {
+        Kind::Sky | Kind::Font | Kind::Text { .. } | Kind::Scheme => {
             if raw.is_string() {
                 raw
             } else {
@@ -768,6 +1187,16 @@ pub fn shown(root: &Value, key: &str) -> Value {
 }
 
 fn normalize_value(item: &Item, value: Value, def: &Value) -> Result<Value, String> {
+    if item.key == "scrollback" {
+        let n = crate::scrollval::parse(&value)
+            .ok_or_else(|| "a number of lines, or unlimited".to_string())?;
+        let n = if n == crate::scrollval::SLIDER_TOP {
+            crate::scrollval::from_slider(n)
+        } else {
+            n
+        };
+        return Ok(serde_json::json!(n));
+    }
     match &item.kind {
         Kind::Switch => {
             if value.is_boolean() {
@@ -802,7 +1231,7 @@ fn normalize_value(item: &Item, value: Value, def: &Value) -> Result<Value, Stri
                 Err("expected a string".to_string())
             }
         }
-        Kind::Sky | Kind::Font | Kind::Text { .. } => {
+        Kind::Sky | Kind::Font | Kind::Text { .. } | Kind::Scheme => {
             if value.is_string() {
                 Ok(value)
             } else {
@@ -871,6 +1300,9 @@ pub fn set(root: &mut Value, key: &str, value: Value) -> Result<(), String> {
 }
 
 pub fn value_text(item: &Item, v: f64) -> String {
+    if item.key == "scrollback" {
+        return crate::scrollval::slider_text(v as i64);
+    }
     match &item.kind {
         Kind::Slider { unit, percent, .. } => {
             if *percent {
@@ -1374,7 +1806,8 @@ mod tests {
     #[test]
     fn pages_have_titles_and_signs() {
         let p = pages();
-        assert_eq!(p.len(), 5);
+        // Seven pages now: Profiles was added after Keys.
+        assert_eq!(p.len(), 7);
         for (_, title, sign) in p {
             assert!(!title.is_empty());
             assert_eq!(sign.chars().count(), 1);
@@ -1412,6 +1845,46 @@ mod tests {
     fn opacity_is_live() {
         let item = items().iter().find(|i| i.key == "opacity").unwrap();
         assert!(!item.restart);
+    }
+
+    #[test]
+    fn scrollback_shown_and_set() {
+        let root = serde_json::json!({"scrollback": -1});
+        assert_eq!(shown(&root, "scrollback"), serde_json::json!(201000));
+        let root = serde_json::json!({"scrollback": "unlimited"});
+        assert_eq!(shown(&root, "scrollback"), serde_json::json!(201000));
+        // 201000 is a plain line count written by hand, not the slider top: shown gives 200000.
+        let root = serde_json::json!({"scrollback": 201000});
+        assert_eq!(shown(&root, "scrollback"), serde_json::json!(200000));
+        let root = serde_json::json!({"scrollback": 5000000});
+        assert_eq!(shown(&root, "scrollback"), serde_json::json!(200000));
+        let root = serde_json::json!({"scrollback": "x"});
+        assert_eq!(shown(&root, "scrollback"), serde_json::json!(10000));
+
+        let mut root = serde_json::json!({});
+        set(&mut root, "scrollback", serde_json::json!(201000)).unwrap();
+        assert_eq!(get(&root, "scrollback"), Some(&serde_json::json!(-1)));
+        let mut root = serde_json::json!({});
+        set(&mut root, "scrollback", serde_json::json!("unlimited")).unwrap();
+        assert_eq!(get(&root, "scrollback"), Some(&serde_json::json!(-1)));
+        let mut root = serde_json::json!({});
+        set(&mut root, "scrollback", serde_json::json!(5000000)).unwrap();
+        assert_eq!(get(&root, "scrollback"), Some(&serde_json::json!(5000000)));
+        let mut root = serde_json::json!({});
+        set(&mut root, "scrollback", serde_json::json!(-1)).unwrap();
+        assert_eq!(get(&root, "scrollback"), Some(&serde_json::json!(-1)));
+        let mut root = serde_json::json!({});
+        set(&mut root, "scrollback", serde_json::json!(10000)).unwrap();
+        assert!(get(&root, "scrollback").is_none());
+        let mut root = serde_json::json!({});
+        assert!(set(&mut root, "scrollback", serde_json::json!("x")).is_err());
+    }
+
+    #[test]
+    fn scrollback_value_text_no_limit() {
+        let scroll = items().iter().find(|i| i.key == "scrollback").unwrap();
+        assert_eq!(value_text(scroll, 201000.0), "no limit");
+        assert_eq!(value_text(scroll, 10000.0), "10000 lines");
     }
 
     #[test]

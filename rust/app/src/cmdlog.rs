@@ -29,6 +29,13 @@ pub struct Rec {
     pub exit: Option<i32>,
     pub prompt_row: Option<i64>,
     pub end_row: Option<i64>,
+    pub far: Option<String>,
+}
+
+/// Number of a far record: tag in the high bits, n in the low 32 bits.
+#[allow(dead_code)] // used by tests; wired into the window in a later change
+pub fn far_n(tag: u32, n: u64) -> u64 {
+    ((tag as u64 + 1) << 32) | (n & 0xffff_ffff)
 }
 
 #[allow(dead_code)] // used by tests; wired into the window in a later change
@@ -37,6 +44,9 @@ pub struct Log {
     prompt_rows: Vec<i64>,
     last_prompt_row: Option<i64>,
     active: bool,
+    last_n: Option<u64>,
+    far_at_prompt: bool,
+    prompt_known: bool,
 }
 
 #[allow(dead_code)] // used by tests; wired into the window in a later change
@@ -47,6 +57,9 @@ impl Log {
             prompt_rows: Vec::new(),
             last_prompt_row: None,
             active: false,
+            last_n: None,
+            far_at_prompt: false,
+            prompt_known: false,
         }
     }
 
@@ -84,6 +97,8 @@ impl Log {
     /// A prompt shows at this absolute row.
     pub fn on_prompt(&mut self, row: i64) {
         self.active = true;
+        self.far_at_prompt = false;
+        self.prompt_known = true;
         if let Some(last) = self.recs.last_mut() {
             if last.prompt_row.is_some() && last.end_row.is_none() {
                 last.end_row = Some(row);
@@ -93,9 +108,34 @@ impl Log {
         self.last_prompt_row = Some(row);
     }
 
+    /// A shell came from another window and waits at its prompt.
+    pub fn adopted_at_prompt(&mut self, row: i64) {
+        self.prompt_known = true;
+        self.last_prompt_row = Some(row);
+        if let Err(pos) = self.prompt_rows.binary_search(&row) {
+            self.prompt_rows.insert(pos, row);
+            if self.prompt_rows.len() > MAX_PROMPTS {
+                let drop = self.prompt_rows.len() - MAX_PROMPTS;
+                self.prompt_rows.drain(0..drop);
+            }
+        }
+    }
+
+    /// A far shell shows a prompt at this absolute row.
+    pub fn on_far_prompt(&mut self, row: i64) {
+        self.on_prompt(row);
+        self.far_at_prompt = true;
+    }
+
+    /// A prompt is there: no command runs, or a far shell waits at its prompt.
+    pub fn at_prompt(&self) -> bool {
+        self.running().is_none() || self.far_at_prompt
+    }
+
     /// A command starts. Its prompt row = the row of the last prompt.
     pub fn on_pre(&mut self, n: u64, line: &str, typed: Option<&str>, cwd: Option<&str>, now: i64) {
         self.active = true;
+        self.far_at_prompt = false;
         let eff = Self::effective_line(line, typed);
         let rec = Rec {
             n,
@@ -106,8 +146,47 @@ impl Log {
             exit: None,
             prompt_row: self.last_prompt_row,
             end_row: None,
+            far: None,
         };
         self.push_rec(rec);
+        self.prompt_known = false;
+    }
+
+    /// A far command starts. Its number is far_n(tag, n).
+    pub fn on_far_pre(
+        &mut self,
+        tag: u32,
+        n: u64,
+        line: &str,
+        host: &str,
+        folder: Option<&str>,
+        now: i64,
+    ) {
+        self.active = true;
+        self.far_at_prompt = false;
+        let num = far_n(tag, n);
+        // A new shell with the same tag: move the old record out of the way.
+        for r in self.recs.iter_mut() {
+            if r.n == num {
+                r.n = num | (1 << 63);
+                if r.exit.is_none() {
+                    r.exit = Some(-1);
+                }
+            }
+        }
+        let rec = Rec {
+            n: num,
+            line: line.to_string(),
+            cwd: folder.map(|s| s.to_string()),
+            started: now,
+            ms: -1,
+            exit: None,
+            prompt_row: self.last_prompt_row,
+            end_row: None,
+            far: Some(host.to_string()),
+        };
+        self.push_rec(rec);
+        self.prompt_known = false;
     }
 
     /// A command ended. Creates the record when no pre came (same n missing).
@@ -126,7 +205,7 @@ impl Log {
 
         // Any earlier command that never ended is finished unknown.
         for r in self.recs.iter_mut() {
-            if r.exit.is_none() && r.n < n {
+            if r.exit.is_none() && (r.n < n || r.far.is_some()) {
                 r.exit = Some(-1);
             }
         }
@@ -148,9 +227,16 @@ impl Log {
                     r.cwd = Some(c.to_string());
                 }
             }
+            self.last_n = Some(n);
+            self.prompt_known = false;
             return Some(r.clone());
         }
 
+        let prompt_row = if self.prompt_known {
+            self.last_prompt_row
+        } else {
+            None
+        };
         let rec = Rec {
             n,
             line: eff,
@@ -158,15 +244,98 @@ impl Log {
             started: now,
             ms,
             exit: Some(exit),
-            prompt_row: self.last_prompt_row,
+            prompt_row,
             end_row: None,
+            far: None,
         };
         self.push_rec(rec.clone());
+        self.last_n = Some(n);
+        self.prompt_known = false;
+        Some(rec)
+    }
+
+    /// A far command ended. Only records of the same tag with a lower number,
+    /// and every unfinished record after this one in the list, become exit -1.
+    pub fn on_far_post(
+        &mut self,
+        tag: u32,
+        n: u64,
+        exit: i32,
+        ms: i64,
+        line: &str,
+        host: &str,
+        folder: Option<&str>,
+        now: i64,
+    ) -> Option<Rec> {
+        self.active = true;
+        self.far_at_prompt = false;
+        let num = far_n(tag, n);
+
+        // Earlier far commands of the same tag that never ended.
+        for r in self.recs.iter_mut() {
+            if r.exit.is_none() && r.far.is_some() && r.n < num && (r.n >> 32) == (num >> 32) {
+                r.exit = Some(-1);
+            }
+        }
+
+        if let Some(pos) = self.recs.iter().position(|r| r.n == num) {
+            if self.recs[pos].exit.is_some() {
+                return None;
+            }
+            let done = {
+                let r = &mut self.recs[pos];
+                r.exit = Some(exit);
+                r.ms = ms;
+                if r.line.is_empty() && !line.is_empty() {
+                    r.line = line.to_string();
+                }
+                if r.cwd.is_none() {
+                    if let Some(c) = folder {
+                        r.cwd = Some(c.to_string());
+                    }
+                }
+                r.clone()
+            };
+            self.last_n = Some(num);
+            // Every unfinished record after this one in the list.
+            for r in self.recs.iter_mut().skip(pos + 1) {
+                if r.exit.is_none() {
+                    r.exit = Some(-1);
+                }
+            }
+            self.prompt_known = false;
+            return Some(done);
+        }
+
+        let prompt_row = if self.prompt_known {
+            self.last_prompt_row
+        } else {
+            None
+        };
+        let rec = Rec {
+            n: num,
+            line: line.to_string(),
+            cwd: folder.map(|s| s.to_string()),
+            started: now,
+            ms,
+            exit: Some(exit),
+            prompt_row,
+            end_row: None,
+            far: Some(host.to_string()),
+        };
+        self.push_rec(rec.clone());
+        self.last_n = Some(num);
+        self.prompt_known = false;
         Some(rec)
     }
 
     /// Last finished record.
     pub fn last(&self) -> Option<&Rec> {
+        if let Some(n) = self.last_n {
+            if let Some(r) = self.recs.iter().find(|r| r.n == n) {
+                return Some(r);
+            }
+        }
         self.recs.iter().rev().find(|r| r.exit.is_some())
     }
 
@@ -278,7 +447,7 @@ impl Log {
     /// Set the row of the current prompt (the last prompt without a command
     /// after it). Does nothing while a command runs.
     pub fn set_prompt_row(&mut self, row: i64) {
-        if self.running().is_some() {
+        if !self.prompt_known || !self.at_prompt() {
             return;
         }
         let current = match self.last_prompt_row {
@@ -291,6 +460,11 @@ impl Log {
         if let Some(old) = current {
             if old != row {
                 self.prompt_rows.retain(|&r| r != old);
+                if let Some(last) = self.recs.last_mut() {
+                    if last.exit.is_some() && last.end_row == Some(old) {
+                        last.end_row = Some(row);
+                    }
+                }
             }
         }
         if let Err(pos) = self.prompt_rows.binary_search(&row) {
@@ -602,6 +776,7 @@ mod tests {
         assert_eq!(r.ms, 120);
         assert_eq!(r.line, "ls -la");
         assert_eq!(r.prompt_row, Some(10));
+        assert_eq!(r.far, None);
         assert!(log.running().is_none());
         assert_eq!(log.last().unwrap().n, 1);
         log.on_prompt(20);
@@ -911,6 +1086,137 @@ mod tests {
         l.on_pre(2, "", None, None, 1);
         let r = l.on_post(2, 0, 400, "", None, None, 2).expect("a record");
         assert_eq!(r.line, "");
+    }
+
+    #[test]
+    fn far_events_in_the_same_log() {
+        let mut l = Log::new();
+        l.on_prompt(1);
+        l.on_pre(3, "ssh prod1", None, None, 100);
+        // far shell with tag 7
+        l.on_far_pre(7, 1, "ls", "prod1", Some("/root"), 200);
+        let r = l.on_far_post(7, 1, 0, 42, "ls", "prod1", Some("/root"), 201).unwrap();
+        assert_eq!(r.exit, Some(0));
+        assert_eq!(r.ms, 42);
+        assert_eq!(r.far.as_deref(), Some("prod1"));
+        assert_eq!(r.n, far_n(7, 1));
+        // ssh is still running
+        assert_eq!(l.running().unwrap().n, 3);
+        // last() is the far one
+        assert_eq!(l.last().unwrap().n, far_n(7, 1));
+        // local post for ssh
+        l.on_post(3, 0, 500, "ssh prod1", None, None, 600).unwrap();
+        assert_eq!(l.last().unwrap().n, 3);
+        assert!(l.running().is_none());
+    }
+
+    #[test]
+    fn far_cut_off_by_ssh_end() {
+        let mut l = Log::new();
+        l.on_prompt(1);
+        l.on_pre(3, "ssh prod1", None, None, 100);
+        l.on_far_pre(7, 1, "sleep 100", "prod1", None, 200);
+        l.on_post(3, 0, 500, "ssh prod1", None, None, 600).unwrap();
+        let far = l.recs().iter().find(|r| r.n == far_n(7, 1)).unwrap();
+        assert_eq!(far.exit, Some(-1));
+    }
+
+    #[test]
+    fn far_same_tag_twice() {
+        let mut l = Log::new();
+        l.on_prompt(1);
+        l.on_pre(3, "ssh prod1", None, None, 100);
+        l.on_far_pre(7, 1, "ls", "prod1", None, 200);
+        l.on_far_post(7, 1, 0, 10, "ls", "prod1", None, 201).unwrap();
+        // new shell with the same tag
+        l.on_far_pre(7, 1, "pwd", "prod1", None, 300);
+        let old = l.recs().iter().find(|r| r.n == (far_n(7, 1) | (1 << 63))).unwrap();
+        assert_eq!(old.exit, Some(0));
+        let r = l.on_far_post(7, 1, 0, 20, "pwd", "prod1", None, 301).unwrap();
+        assert_eq!(r.exit, Some(0));
+        assert_eq!(r.ms, 20);
+    }
+
+    #[test]
+    fn far_output_rows_and_prompt() {
+        let mut l = Log::new();
+        l.on_prompt(1);
+        l.on_pre(3, "ssh prod1", None, None, 100);
+        l.on_far_pre(7, 1, "ls", "prod1", None, 200);
+        l.on_far_post(7, 1, 0, 10, "ls", "prod1", None, 201).unwrap();
+        l.on_far_prompt(20);
+        let (a, b) = l.output_rows(far_n(7, 1), 80, 2).unwrap();
+        assert_eq!(a, 2);
+        assert_eq!(b, 19);
+        // set_prompt_row works at a far prompt
+        l.set_prompt_row(25);
+        assert_eq!(l.prev_prompt(30), Some(25));
+    }
+
+    #[test]
+    fn nested_far_shell_other_tag() {
+        let mut l = Log::new();
+        l.on_prompt(1);
+        l.on_pre(3, "ssh prod1", None, None, 100);
+        l.on_far_pre(7, 1, "ssh prod2", "prod1", None, 200);
+        l.on_far_pre(8, 1, "ls", "prod2", None, 300);
+        l.on_far_post(8, 1, 0, 5, "ls", "prod2", None, 301).unwrap();
+        l.on_far_post(7, 1, 0, 50, "ssh prod2", "prod1", None, 302).unwrap();
+        assert_eq!(l.last().unwrap().n, far_n(7, 1));
+        assert_eq!(l.running().unwrap().n, 3);
+    }
+
+    #[test]
+    fn adopted_log_with_width_change_has_no_badge() {
+        let mut l = Log::new();
+        l.forget_rows();
+        l.set_prompt_row(50);
+        let r = l.on_post(7, 1, 10, "make all", None, None, 100).unwrap();
+        assert_eq!(r.prompt_row, None);
+        assert!(l.badges(0).is_empty());
+    }
+
+    #[test]
+    fn adopted_log_finds_row_from_text() {
+        let mut l = Log::new();
+        l.forget_rows();
+        l.set_prompt_row(50);
+        let r = l.on_post(7, 1, 10, "make all", None, None, 100).unwrap();
+        assert_eq!(r.prompt_row, None);
+        let rows = vec![(40i64, "$ make all".to_string())];
+        l.find_rows(&rows);
+        let rec = l.recs().iter().find(|r| r.n == 7).unwrap();
+        assert_eq!(rec.prompt_row, Some(40));
+        assert_eq!(l.badges(0).len(), 1);
+    }
+
+    #[test]
+    fn old_bash_without_pre_keeps_its_row() {
+        let mut l = Log::new();
+        l.on_prompt(5);
+        let r = l.on_post(1, 0, 10, "ls", None, None, 100).unwrap();
+        assert_eq!(r.prompt_row, Some(5));
+    }
+
+    #[test]
+    fn adopted_at_prompt_then_pre_post() {
+        let mut l = Log::new();
+        l.adopted_at_prompt(30);
+        l.on_pre(1, "ls", None, None, 100);
+        let r = l.on_post(1, 0, 10, "ls", None, None, 101).unwrap();
+        assert_eq!(r.prompt_row, Some(30));
+    }
+
+    #[test]
+    fn set_prompt_row_moves_end_row() {
+        let mut l = Log::new();
+        l.on_prompt(10);
+        l.on_pre(1, "ls", None, None, 100);
+        l.on_post(1, 0, 10, "ls", None, None, 101);
+        l.on_prompt(20);
+        assert_eq!(l.recs()[0].end_row, Some(20));
+        l.set_prompt_row(25);
+        assert_eq!(l.recs()[0].end_row, Some(25));
     }
 
     #[test]

@@ -11,6 +11,10 @@ ICON_DIR="$HOME/.local/share/icons/hicolor/scalable/apps"
 ICON_DST="$ICON_DIR/vaanam.svg"
 APPS_DIR="$HOME/.local/share/applications"
 DESKTOP="$APPS_DIR/net.hd.Vaanam.desktop"
+COMP_DIR="$HOME/.local/share/bash-completion/completions"
+ZSH_DIR="$HOME/.local/share/zsh/site-functions"
+FISH_DIR="$HOME/.local/share/fish/vendor_completions.d"
+MAN_DIR="$HOME/.local/share/man/man1"
 
 usage() {
     cat <<EOF
@@ -94,6 +98,14 @@ X-TerminalArgDir=--working-directory=
 EOF
     chmod 644 "$DESKTOP"
 
+    if [ -f "$SCRIPT_DIR/completions/vaanam.bash" ]; then
+        mkdir -p "$COMP_DIR" "$ZSH_DIR" "$FISH_DIR" "$MAN_DIR"
+        install -m 644 "$SCRIPT_DIR/completions/vaanam.bash" "$COMP_DIR/vaanam"
+        install -m 644 "$SCRIPT_DIR/completions/_vaanam" "$ZSH_DIR/_vaanam"
+        install -m 644 "$SCRIPT_DIR/completions/vaanam.fish" "$FISH_DIR/vaanam.fish"
+        install -m 644 "$SCRIPT_DIR/vaanam.1" "$MAN_DIR/vaanam.1"
+    fi
+
     echo "installed: $LAUNCHER"
     echo "start it with: vaanam"
     if [ -d "$HOME/.local/state/omarchy/current/theme" ] || [ -d "$HOME/.config/omarchy/current/theme" ]; then
@@ -112,7 +124,7 @@ do_uninstall() {
     if [ -x "$LAUNCHER" ] && grep -qa "vaanam --omarchy" "$LAUNCHER"; then
         "$LAUNCHER" --omarchy off >/dev/null 2>&1 || true
     fi
-    for f in "$LAUNCHER" "$ICON_DST" "$DESKTOP"; do
+    for f in "$LAUNCHER" "$ICON_DST" "$DESKTOP" "$COMP_DIR/vaanam" "$ZSH_DIR/_vaanam" "$FISH_DIR/vaanam.fish" "$MAN_DIR/vaanam.1"; do
         if [ -e "$f" ] || [ -L "$f" ]; then
             rm -f -- "$f"
             echo "removed: $f"

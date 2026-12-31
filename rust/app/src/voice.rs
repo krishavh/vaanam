@@ -501,6 +501,7 @@ struct RecShared {
     stop: AtomicBool,
     taken: AtomicBool,
     heard: AtomicBool,
+    any: AtomicBool,
 }
 
 pub struct Voice {
@@ -611,6 +612,7 @@ impl Voice {
             stop: AtomicBool::new(false),
             taken: AtomicBool::new(false),
             heard: AtomicBool::new(false),
+            any: AtomicBool::new(false),
         });
         self.rec_shared = Some(shared.clone());
         self.rec_pid.store(pid, Ordering::SeqCst);
@@ -624,6 +626,12 @@ impl Voice {
             reader_thread(child, stdout, shared2, tx, seq, max_s, rec_pid, cfg, data_dir);
         });
         self.rec_thread = Some(handle);
+        let tx_w = self.tx.clone();
+        let rec_pid_w = self.rec_pid.clone();
+        let shared_w = shared.clone();
+        thread::spawn(move || {
+            watchdog_thread(shared_w, rec_pid_w, tx_w, seq);
+        });
         self.state = "listening";
         self.pending.push(VoiceEvent::State("listening"));
         Ok(())
@@ -815,12 +823,29 @@ fn reader_thread(
         while n_total < block {
             match out.read(&mut buf[n_total..]) {
                 Ok(0) => break,
-                Ok(n) => n_total += n,
+                Ok(n) => {
+                    n_total += n;
+                    shared.any.store(true, Ordering::SeqCst);
+                }
                 Err(ref e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             }
         }
         if n_total == 0 {
+            if !shared.stop.load(Ordering::SeqCst) && !shared.taken.load(Ordering::SeqCst) {
+                let short = {
+                    let a = shared.audio.lock().unwrap_or_else(|e| e.into_inner());
+                    a.len() < 3200
+                };
+                if short {
+                    shared.taken.store(true, Ordering::SeqCst);
+                    kill_and_reap(&mut child);
+                    rec_pid.store(0, Ordering::SeqCst);
+                    let _ = tx.send((seq, VoiceEvent::Error("NO MICROPHONE FOUND".to_string())));
+                    let _ = tx.send((seq, VoiceEvent::State("idle")));
+                    return;
+                }
+            }
             break;
         }
         let data = &buf[..n_total];
@@ -855,7 +880,15 @@ fn reader_thread(
             shared.taken.store(true, Ordering::SeqCst);
             kill_and_reap(&mut child);
             rec_pid.store(0, Ordering::SeqCst);
-            let _ = tx.send((seq, VoiceEvent::Error("I HEARD NOTHING".to_string())));
+            let msg = {
+                let a = shared.audio.lock().unwrap_or_else(|e| e.into_inner());
+                if a.len() < 3200 || crate::voiceplan::only_zeros(&a) {
+                    "THE MICROPHONE GIVES NO SOUND \u{b7} IS IT PLUGGED IN AND ON?"
+                } else {
+                    "I HEARD NOTHING"
+                }
+            };
+            let _ = tx.send((seq, VoiceEvent::Error(msg.to_string())));
             let _ = tx.send((seq, VoiceEvent::State("idle")));
             return;
         }
@@ -865,11 +898,46 @@ fn reader_thread(
     if shared.taken.load(Ordering::SeqCst) {
         return;
     }
+    shared.taken.store(true, Ordering::SeqCst);
     let audio = {
         let mut a = shared.audio.lock().unwrap_or_else(|e| e.into_inner());
         std::mem::take(&mut *a)
     };
     spawn_transcribe(cfg, data_dir, audio, tx, seq);
+}
+
+fn watchdog_thread(
+    shared: Arc<RecShared>,
+    rec_pid: Arc<AtomicI32>,
+    tx: Sender<(u64, VoiceEvent)>,
+    seq: u64,
+) {
+    let start = Instant::now();
+    loop {
+        if shared.stop.load(Ordering::SeqCst)
+            || shared.taken.load(Ordering::SeqCst)
+            || shared.any.load(Ordering::SeqCst)
+        {
+            return;
+        }
+        if start.elapsed() >= Duration::from_secs(4) {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    if shared.stop.load(Ordering::SeqCst)
+        || shared.taken.load(Ordering::SeqCst)
+        || shared.any.load(Ordering::SeqCst)
+    {
+        return;
+    }
+    shared.taken.store(true, Ordering::SeqCst);
+    let pid = rec_pid.swap(0, Ordering::SeqCst);
+    if pid > 0 {
+        kill_pid(pid);
+    }
+    let _ = tx.send((seq, VoiceEvent::Error("NO MICROPHONE FOUND".to_string())));
+    let _ = tx.send((seq, VoiceEvent::State("idle")));
 }
 
 fn spawn_transcribe(
@@ -894,6 +962,9 @@ fn spawn_transcribe(
 }
 
 fn transcribe(cfg: &VoiceConfig, data_dir: &std::path::Path, audio: &[u8]) -> Result<String, String> {
+    if !audio.is_empty() && crate::voiceplan::only_zeros(audio) {
+        return Err("THE MICROPHONE GIVES NO SOUND \u{b7} IS IT PLUGGED IN AND ON?".to_string());
+    }
     if audio.len() < 9600 || is_silence(audio, 0.01) {
         return Err("I HEARD NOTHING".to_string());
     }
@@ -1849,13 +1920,116 @@ mod tests {
         assert!(v.poll().is_empty());
     }
 
+    fn wait_for_error(v: &mut Voice, deadline: Duration) -> Option<String> {
+        let start = Instant::now();
+        while start.elapsed() < deadline {
+            for ev in v.poll() {
+                if let VoiceEvent::Error(msg) = ev {
+                    return Some(msg);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    #[test]
+    fn test_fake_recorder_zeros_gives_mic_error() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "head -c 256000 /dev/zero".to_string();
+        cfg.tts_url = String::new();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.start().unwrap();
+        let msg = wait_for_error(&mut v, Duration::from_secs(8));
+        assert_eq!(
+            msg.as_deref(),
+            Some("THE MICROPHONE GIVES NO SOUND \u{b7} IS IT PLUGGED IN AND ON?")
+        );
+    }
+
+    #[test]
+    fn test_fake_recorder_true_gives_no_mic() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "true".to_string();
+        cfg.tts_url = String::new();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.start().unwrap();
+        let msg = wait_for_error(&mut v, Duration::from_secs(8));
+        assert_eq!(msg.as_deref(), Some("NO MICROPHONE FOUND"));
+    }
+
+    #[test]
+    fn test_fake_recorder_sleep_gives_no_mic_and_idle() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "sleep 30".to_string();
+        cfg.tts_url = String::new();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.start().unwrap();
+        let msg = wait_for_error(&mut v, Duration::from_secs(6));
+        assert_eq!(msg.as_deref(), Some("NO MICROPHONE FOUND"));
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(2) && v.state() != "idle" {
+            v.poll();
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(v.state(), "idle");
+    }
+
+    #[test]
+    fn test_fake_recorder_sound_then_end_no_mic_error() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "head -c 118400 /dev/urandom".to_string();
+        cfg.tts_url = String::new();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.start().unwrap();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(6) {
+            for ev in v.poll() {
+                if let VoiceEvent::Error(msg) = ev {
+                    assert_ne!(msg, "NO MICROPHONE FOUND");
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn test_fake_recorder_sleep_cancel_no_error() {
+        let mut cfg = VoiceConfig::defaults(false);
+        cfg.record_command = "sleep 30".to_string();
+        cfg.tts_url = String::new();
+        cfg.stt_url = "tcp://127.0.0.1:1".to_string();
+        let mut v = Voice::new(cfg, std::env::temp_dir());
+        v.start().unwrap();
+        thread::sleep(Duration::from_millis(300));
+        v.cancel();
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(5) {
+            for ev in v.poll() {
+                if let VoiceEvent::Error(msg) = ev {
+                    panic!("unexpected error: {}", msg);
+                }
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn test_transcribe_short_silent_and_bad_urls() {
         let cfg = VoiceConfig::defaults(false);
         let dir = temp_dir("transcribe");
         assert_eq!(transcribe(&cfg, &dir, &[]), Err("I HEARD NOTHING".to_string()));
         let silent = vec![0u8; 9600];
-        assert_eq!(transcribe(&cfg, &dir, &silent), Err("I HEARD NOTHING".to_string()));
+        assert_eq!(
+            transcribe(&cfg, &dir, &silent),
+            Err("THE MICROPHONE GIVES NO SOUND \u{b7} IS IT PLUGGED IN AND ON?".to_string())
+        );
+        let empty: Vec<u8> = Vec::new();
+        assert_eq!(transcribe(&cfg, &dir, &empty), Err("I HEARD NOTHING".to_string()));
         let loud: Vec<u8> = (0..4800).flat_map(|_| [0xffu8, 0x7f]).collect();
         let mut c = cfg.clone();
         c.stt_url = "ftp://x".to_string();

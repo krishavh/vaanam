@@ -73,6 +73,12 @@ pub(crate) fn run_script_step(
     if step.is_empty() {
         return false;
     }
+    if colourglue::script(state, step) {
+        return false;
+    }
+    if outglue::step(state, step) || logglue::step(state, step) {
+        return false;
+    }
     if step == "newtab" {
         action_new_tab(state);
     } else if step == "closetab" {
@@ -194,11 +200,14 @@ pub(crate) fn run_script_step(
                 "Esc" => sp.close(),
                 _ => {}
             }
-        } else if fb.is_open() && (name == "Enter" || name == "Esc") {
-            if name == "Enter" {
-                fb.step(false);
-            } else {
-                fb.close();
+        } else if fb.is_open() && matches!(name, "Enter" | "Esc" | "Up" | "Down") {
+            match name {
+                "Enter" => {
+                    fb.enter(false);
+                }
+                "Up" => fb.step(false),
+                "Down" => fb.step(true),
+                _ => fb.close(),
             }
         } else if ab.is_open() && (name == "Enter" || name == "Esc") {
             if name == "Enter" {
@@ -220,6 +229,11 @@ pub(crate) fn run_script_step(
             let s = state.borrow();
             if let Some(t) = active_tab(&*s) {
                 t.panes.active().feed_text("\x15");
+            }
+        } else if name == "CtrlL" {
+            let s = state.borrow();
+            if let Some(t) = active_tab(&*s) {
+                t.panes.active().feed_text("\x0c");
             }
         } else if name == "Down" || name == "Up" {
             let s = state.borrow();
@@ -370,6 +384,10 @@ pub(crate) fn run_script_step(
             "GHOST visible={} typed={} suffix={} {} vi={}",
             visible, typed_s, suffix_s, dbg, vi
         );
+    } else if paneglue::script(state, step) {
+        // printed there
+    } else if windowglue::script(state, step) {
+        // printed there
     } else if step == "panes?" {
         let s = state.borrow();
         if let Some(t) = active_tab(&s) {
@@ -440,8 +458,49 @@ pub(crate) fn run_script_step(
             "FOCUS state={} remaining={} goal=\"{}\" step={}/{} sprints_today={} hud={} | {}",
             state_name, remaining, goal, step_i, step_n, sprints, hud_shown, bar_dump
         );
+    } else if step == "a11y?" {
+        let win = state.borrow().window.clone();
+        for line in crate::a11y::dump(&win) {
+            println!("{}", line);
+        }
+    } else if step == "said?" {
+        for text in crate::a11y::said() {
+            println!("SAID {}", text);
+        }
+        println!("SAID END");
+    } else if step == "area?" {
+        println!("{}", areas::state_line(state));
+    } else if let Some(name) = step.strip_prefix("area:key:") {
+        if areas::test_key(state, name) {
+            println!("AREAKEY {}", name);
+        } else {
+            println!("AREAKEY {} not used", name);
+        }
     } else if step == "state" {
         print_state(state);
+    } else if step == "live?" {
+        println!("{}", crate::timers::line());
+    } else if let Some(rest) = step.strip_prefix("size:") {
+        let mut parts = rest.splitn(2, 'x');
+        let ws = parts.next().unwrap_or("");
+        let hs = parts.next().unwrap_or("");
+        match (ws.parse::<i32>(), hs.parse::<i32>()) {
+            (Ok(w), Ok(h)) if (200..=4000).contains(&w) && (200..=4000).contains(&h) => {
+                let win = state.borrow().window.clone();
+                win.set_default_size(w, h);
+                println!("SIZE {}x{}", w, h);
+            }
+            _ => println!("SCRIPT bad step {}", step),
+        }
+    } else if let Some(n) = step.strip_prefix("tabtime:") {
+        let count = n
+            .parse::<usize>()
+            .ok()
+            .filter(|v| (1..=200).contains(v))
+            .unwrap_or(20);
+        crate::tabtime::run(state, count);
+    } else if step == "place?" {
+        println!("{}", remoteglue::place_line(state));
     } else if step == "tabs?" {
         let line = state.borrow().strip_view.state_line();
         println!("{}", line);
@@ -542,6 +601,42 @@ pub(crate) fn run_script_step(
             }
         };
         println!("{}", line);
+    } else if step == "prog?" {
+        println!("{}", crate::proglue::debug_line(state));
+    } else if step == "pics?" {
+        let line = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active();
+                    let layer = term.wire().layer();
+                    match layer {
+                        Some(l) => l.state_line(),
+                        None => "PICS off".to_string(),
+                    }
+                }
+                None => "PICS off".to_string(),
+            }
+        };
+        println!("{}", line);
+    } else if step == "clip?" {
+        let clipboard = match gdk::Display::default() {
+            Some(d) => d.clipboard(),
+            None => {
+                println!("CLIP -");
+                return false;
+            }
+        };
+        clipboard.read_text_async(gtk4::gio::Cancellable::NONE, move |res| {
+            crate::crash::guard("clip", || match res {
+                Ok(Some(text)) => {
+                    let s = text.to_string();
+                    let short: String = s.chars().take(2000).collect();
+                    println!("CLIP {:?}", short);
+                }
+                _ => println!("CLIP -"),
+            });
+        });
     } else if step == "lastout?" {
         let text = {
             let s = state.borrow();
@@ -702,6 +797,61 @@ pub(crate) fn run_script_step(
         } else {
             println!("CMDS active=false n=0 running=- last=- exit=- ms=-1 rows=-");
         }
+    } else if step == "rows?" {
+        let (term, recs) = {
+            let s = state.borrow();
+            match active_tab(&s) {
+                Some(t) => {
+                    let term = t.panes.active().clone();
+                    let recs: Vec<cmdlog::Rec> = {
+                        let lg = term.log();
+                        let all = lg.recs();
+                        let start = all.len().saturating_sub(8);
+                        all[start..].to_vec()
+                    };
+                    (Some(term), recs)
+                }
+                None => (None, Vec::new()),
+            }
+        };
+        let n = recs.len();
+        let mut right = 0usize;
+        if let Some(term) = term {
+            for r in &recs {
+                let row_s = r
+                    .prompt_row
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let end_s = r
+                    .end_row
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let exit_s = r
+                    .exit
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "-".to_string());
+                let text = match r.prompt_row {
+                    Some(row) => term.row_text(row),
+                    None => String::new(),
+                };
+                let first = r.line.lines().next().unwrap_or("").trim();
+                let first24: String = r.line.chars().take(24).collect();
+                let long_ok =
+                    r.line.chars().count() > 24 && text.contains(&format!(" {}", first24));
+                let ok = r.prompt_row.is_some()
+                    && !first.is_empty()
+                    && (text.ends_with(first) || long_ok);
+                if ok {
+                    right += 1;
+                }
+                let shown = text.replace('"', "'");
+                println!(
+                    "ROW n={} exit={} row={} end={} ok={} text=\"{}\"",
+                    r.n, exit_s, row_s, end_s, ok, shown
+                );
+            }
+        }
+        println!("ROWS n={} right={}", n, right);
     } else if step == "keys?" {
         let s = state.borrow();
         let ov = s.keys_overlay.clone();
@@ -737,6 +887,12 @@ pub(crate) fn run_script_step(
     } else if step == "find?" {
         let fb = state.borrow().findbar.clone();
         println!("{}", fb.dump());
+    } else if step == "findinfo?" {
+        println!("{}", textglue::find_info(state));
+    } else if step == "bulk?" {
+        println!("{}", bulkglue::info());
+    } else if step == "esc-bulk" {
+        println!("ESC-BULK {}", bulkglue::esc(state));
     } else if let Some(text) = step.strip_prefix("ask:") {
         let ab = state.borrow().askbar.clone();
         ab.open_ask();
@@ -755,6 +911,8 @@ pub(crate) fn run_script_step(
     } else if step == "ssh?" {
         let sp = state.borrow().sshpick.clone();
         println!("{}", sp.dump());
+    } else if step == "teach" {
+        remoteglue::teach(state);
     } else if step == "explain" {
         action_explain(state);
     } else if let Some(text) = step.strip_prefix("filter:") {
@@ -829,10 +987,23 @@ pub(crate) fn run_script_step(
             cfg.theme,
             reloads
         );
+    } else if step == "calm?" {
+        println!("{}", calm::state_line());
+    } else if step == "desk:still" {
+        calm::test_set("still");
+    } else if step == "desk:contrast" {
+        calm::test_set("contrast");
+    } else if let Some(v) = step.strip_prefix("desk:scale=") {
+        match v.parse::<f64>() {
+            Ok(n) => calm::test_set(&format!("scale={}", n)),
+            Err(_) => println!("SCRIPT bad step {}", step),
+        }
+    } else if step == "desk:none" {
+        calm::test_set("none");
     } else if let Some(text) = step.strip_prefix("say:") {
         handle_spoken(state, text);
     } else if step == "voice?" {
-        let (enabled, available, state_name, last, intent) = {
+        let (enabled, available, state_name, last, intent, pending, careful) = {
             let s = state.borrow();
             let enabled = s.cfg.voice.enabled;
             let (available, state_name) = match &s.voice {
@@ -852,11 +1023,15 @@ pub(crate) fn run_script_step(
             } else {
                 s.voice_last_intent.clone()
             };
-            (enabled, available, state_name, last, intent)
+            let (pending, careful) = match &s.voice_pending {
+                Some(p) => (p.line.clone(), p.careful),
+                None => ("-".to_string(), false),
+            };
+            (enabled, available, state_name, last, intent, pending, careful)
         };
         println!(
-            "VOICE enabled={} available={} state={} last={} intent={}",
-            enabled, available, state_name, last, intent
+            "VOICE enabled={} available={} state={} last={} intent={} pending={} careful={}",
+            enabled, available, state_name, last, intent, pending, careful
         );
     } else if step == "session?" {
         let (restored, tabs, panes, save_ok, last_bytes) = {
@@ -876,8 +1051,39 @@ pub(crate) fn run_script_step(
             "SESSION restored={} tabs={} panes={} save_ok={} last_bytes={}",
             restored, tabs, panes, save_ok, last_bytes
         );
+    } else if step == "userkeys?" {
+        println!("{}", userkeysglue::state_line());
+    } else if let Some(text) = step.strip_prefix("hit:") {
+        println!("HIT {} -> {}", text, userkeysglue::hit(state, text));
+    } else if let Some(rest) = step.strip_prefix("settings:key:") {
+        let mut parts = rest.splitn(2, '=');
+        let id = parts.next().unwrap_or("");
+        let key = parts.next().unwrap_or("");
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        sv.show_page("keys");
+        userkeysglue::settings_ask(state, "@key:start", id);
+        for part in key.split(' ') {
+            userkeysglue::hit(state, part);
+        }
+        println!("SETKEY {} -> {}", id, userkeysglue::state_line());
     } else if step == "settings" {
         extras::toggle_settings(state);
+    } else if step == "settings:end" {
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        sv.scroll_end();
+    } else if let Some(name) = step.strip_prefix("settings:click:") {
+        let sv = state.borrow().settings.clone();
+        if !sv.is_open() {
+            extras::toggle_settings(state);
+        }
+        let ok = sv.click_page(name);
+        println!("SETCLICK {} ok={}", name, ok);
     } else if let Some(rest) = step.strip_prefix("settings:page:") {
         let sv = state.borrow().settings.clone();
         if !sv.is_open() {
@@ -908,6 +1114,17 @@ pub(crate) fn run_script_step(
         }
     } else if step == "settings?" {
         println!("SETTINGS {}", extras::settings_line(state));
+    } else if step == "settings:focus?" {
+        let sv = state.borrow().settings.clone();
+        println!("SETTINGSFOCUS name=\"{}\"", sv.focus_name());
+    } else if let Some(name) = step.strip_prefix("settings:focus:") {
+        let sv = state.borrow().settings.clone();
+        let ok = sv.focus_on(name);
+        println!("SETTINGSGOTO {} ok={}", name, ok);
+    } else if step == "settings:press" {
+        let sv = state.borrow().settings.clone();
+        let ok = sv.press_focus();
+        println!("SETTINGSPRESS ok={}", ok);
     } else if step == "grab" {
         extras::grab_start(state);
     } else if let Some(rest) = step.strip_prefix("grab:letter:") {
@@ -994,6 +1211,8 @@ pub(crate) fn run_script_step(
         crate::timers::timeout_add_local_once(Duration::from_millis(1), || panic!("test of the net"));
     } else if step == "update?" {
         println!("{}", updateglue::state_line(state));
+    } else if step == "ctl?" {
+        println!("{}", ctlglue::state_line());
     } else if let Some(v) = step.strip_prefix("update:restart:") {
         updateglue::set(state, updateglue::Phase::Restart(v.to_string()));
     } else if step == "die" {
@@ -1014,6 +1233,36 @@ pub(crate) fn run_script_step(
             save_session(state);
         }
         return true;
+    } else if step == "copy?" {
+        println!("{}", textglue::copy_line(state));
+    } else if let Some(name) = step.strip_prefix("copy:") {
+        textglue::copy_script(state, name);
+    } else if let Some(letters) = step.strip_prefix("findopt:") {
+        let fb = state.borrow().findbar.clone();
+        let mut o = crate::findbar::FindOpts::default();
+        if letters != "-" {
+            for c in letters.chars() {
+                match c {
+                    'r' => o.regex = true,
+                    'c' => o.case = true,
+                    'w' => o.word = true,
+                    'a' => o.all = true,
+                    _ => {}
+                }
+            }
+        }
+        fb.set_opts(o);
+    } else if let Some(text) = step.strip_prefix("feed:") {
+        use vte4::prelude::TerminalExt as _;
+        let payload = text.replace("\\n", "\r\n").replace("\\t", "\t");
+        let s = state.borrow();
+        if let Some(t) = active_tab(&s) {
+            t.panes.active().widget().feed(payload.as_bytes());
+        }
+    } else if crate::profglue::step(state, step) {
+        // printed there
+    } else if crate::wsglue::step(state, step) {
+        // printed there
     } else {
         println!("SCRIPT bad step {}", step);
     }
@@ -1029,6 +1278,113 @@ fn leave() -> ! {
 /// The pause after a step. VAANAM_SCRIPT_GAP=MS makes a stress test fast.
 fn step_gap() -> u64 {
     std::env::var("VAANAM_SCRIPT_GAP").ok().and_then(|v| v.parse().ok()).unwrap_or(600)
+}
+
+enum Verdict {
+    Go,
+    Late,
+    Wait,
+}
+
+fn verdict(hits: u32, needed: u32, passed_ms: u64, limit_ms: u64) -> Verdict {
+    if hits >= needed {
+        Verdict::Go
+    } else if passed_ms >= limit_ms {
+        Verdict::Late
+    } else {
+        Verdict::Wait
+    }
+}
+
+/// One look at a wait step. None = not a wait step, Some(Ok) = there,
+/// Some(Err(reason)) = not yet.
+fn waiting(step: &str, state: &Rc<RefCell<State>>) -> Option<Result<(), String>> {
+    if step == "ready" {
+        let panes = {
+            let s = state.borrow();
+            active_tab(&s).map(|t| t.panes.clone())
+        };
+        let term = active_term(state);
+        let (Some(panes), Some(term)) = (panes, term) else {
+            return Some(Err("no active pane".to_string()));
+        };
+        return Some(match ctlglue::ready(state, &panes, &term) {
+            Ok(()) => Ok(()),
+            Err(reason) => Err(reason.to_string()),
+        });
+    }
+    if let Some(text) = step.strip_prefix("until:") {
+        let found = match active_term(state) {
+            Some(term) => term.recent_text(60).contains(text),
+            None => false,
+        };
+        return Some(if found {
+            Ok(())
+        } else {
+            Err(text.to_string())
+        });
+    }
+    None
+}
+
+fn print_wait(step: &str, ok: bool, ms: u64, reason: &str) {
+    if step == "ready" {
+        if ok {
+            println!("READY ok ms={}", ms);
+        } else {
+            println!("READY late: {}", reason);
+        }
+    } else if let Some(text) = step.strip_prefix("until:") {
+        if ok {
+            println!("UNTIL ok {}", text);
+        } else {
+            println!("UNTIL late {}", text);
+        }
+    }
+}
+
+fn wait_for(
+    step: String,
+    state: Rc<RefCell<State>>,
+    steps: Rc<Vec<String>>,
+    idx: Rc<RefCell<usize>>,
+    needed: u32,
+) {
+    let start = Instant::now();
+    let mut hits: u32 = 0;
+    let step_c = step.clone();
+    let state_c = state.clone();
+    let steps_c = steps.clone();
+    let idx_c = idx.clone();
+    crate::timers::timeout_add_local(Duration::from_millis(100), move || {
+        let passed_ms = start.elapsed().as_millis() as u64;
+        let mut reason = String::new();
+        match waiting(&step_c, &state_c) {
+            Some(Ok(())) => {
+                hits += 1;
+            }
+            Some(Err(r)) => {
+                hits = 0;
+                reason = r;
+            }
+            None => {
+                hits = 0;
+            }
+        }
+        match verdict(hits, needed, passed_ms, 15000) {
+            Verdict::Go => {
+                print_wait(&step_c, true, passed_ms, &reason);
+                schedule_script(steps_c.clone(), idx_c.clone(), state_c.clone(), 0);
+                glib::ControlFlow::Break
+            }
+            Verdict::Late => {
+                print_wait(&step_c, false, passed_ms, &reason);
+                schedule_script(steps_c.clone(), idx_c.clone(), state_c.clone(), 0);
+                glib::ControlFlow::Break
+            }
+            Verdict::Wait => glib::ControlFlow::Continue,
+        }
+    });
 }
 
 pub(crate) fn schedule_script(
@@ -1051,6 +1407,10 @@ pub(crate) fn schedule_script(
                 Ok(ms) => next_delay = ms,
                 Err(_) => println!("SCRIPT bad step {}", step),
             }
+        } else if waiting(&step, &state).is_some() {
+            let needed = if step == "ready" { 2 } else { 1 };
+            wait_for(step.clone(), state.clone(), steps.clone(), idx.clone(), needed);
+            return glib::ControlFlow::Break;
         } else {
             let quit = run_script_step(&step, &state);
             if quit {
@@ -1068,6 +1428,7 @@ pub(crate) fn schedule_script(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use std::path::Path;
 
     fn contains_in_rs(dir: &Path, needle: &str) -> bool {
@@ -1098,6 +1459,51 @@ mod tests {
             "script help text must name pop:key:Down"
         );
     }
+
+    #[test]
+    fn verdict_go_when_enough_hits() {
+        assert!(matches!(verdict(2, 2, 0, 15000), Verdict::Go));
+        assert!(matches!(verdict(3, 2, 0, 15000), Verdict::Go));
+        assert!(matches!(verdict(1, 1, 0, 15000), Verdict::Go));
+    }
+
+    #[test]
+    fn verdict_wait_when_time_left() {
+        assert!(matches!(verdict(0, 2, 0, 15000), Verdict::Wait));
+        assert!(matches!(verdict(1, 2, 14999, 15000), Verdict::Wait));
+        assert!(matches!(verdict(0, 1, 0, 15000), Verdict::Wait));
+    }
+
+    #[test]
+    fn verdict_late_when_time_over() {
+        assert!(matches!(verdict(0, 2, 15000, 15000), Verdict::Late));
+        assert!(matches!(verdict(1, 2, 15001, 15000), Verdict::Late));
+        assert!(matches!(verdict(0, 1, 15000, 15000), Verdict::Late));
+    }
+
+    #[test]
+    fn calm_defaults_are_auto() {
+        let c = config::Config::default();
+        assert_eq!(c.reduce_motion, "auto");
+        assert_eq!(c.high_contrast, "auto");
+    }
+
+    #[test]
+    fn calm_keys_parse_good_and_wrong() {
+        let dir = std::env::temp_dir().join(format!("vaanam-calm-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("config.json");
+        let _ = std::fs::write(&path, r##"{"reduce_motion":"on","high_contrast":"off"}"##);
+        let c = config::load_from(&dir);
+        assert_eq!(c.reduce_motion, "on");
+        assert_eq!(c.high_contrast, "off");
+        let _ = std::fs::write(&path, r##"{"reduce_motion":"bogus","high_contrast":"nope"}"##);
+        let c = config::load_from(&dir);
+        assert_eq!(c.reduce_motion, "auto");
+        assert_eq!(c.high_contrast, "auto");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }
 
 pub(crate) fn run_script(

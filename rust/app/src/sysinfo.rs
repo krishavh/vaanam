@@ -35,6 +35,7 @@ pub struct Sampler {
     snap: Arc<Mutex<Snapshot>>,
     stop: Arc<AtomicBool>,
     rest: Arc<AtomicBool>,
+    thread: thread::Thread,
 }
 
 impl Sampler {
@@ -46,7 +47,7 @@ impl Sampler {
         let stop2 = Arc::clone(&stop);
         let rest = Arc::new(AtomicBool::new(false));
         let rest2 = Arc::clone(&rest);
-        thread::spawn(move || {
+        let handle = thread::spawn(move || {
             let mut state = SamplerState::new();
             let mut next = Instant::now();
             while !stop2.load(Ordering::Relaxed) {
@@ -61,17 +62,18 @@ impl Sampler {
                     }
                     next = Instant::now() + interval;
                 }
-                let mut slept = 0u64;
-                while slept < 100 && !stop2.load(Ordering::Relaxed) {
-                    thread::sleep(Duration::from_millis(100));
-                    slept += 100;
-                }
+                let rest = rest2.load(Ordering::Relaxed);
+                let until_next = next.saturating_duration_since(Instant::now());
+                thread::park_timeout(wait_for(rest, until_next));
             }
         });
+        let thread = handle.thread().clone();
+        drop(handle);
         Sampler {
             snap,
             stop,
             rest,
+            thread,
         }
     }
 
@@ -82,11 +84,23 @@ impl Sampler {
     pub fn stop(&self) {
         // No join: the thread owns what it uses and ends by itself; the window does not wait for `ps`.
         self.stop.store(true, Ordering::Relaxed);
+        self.thread.unpark();
     }
 
     /// Nobody sees the window: measure nothing.
     pub fn set_rest(&self, on: bool) {
-        self.rest.store(on, Ordering::Relaxed);
+        if self.rest.swap(on, Ordering::Relaxed) != on {
+            self.thread.unpark();
+        }
+    }
+}
+
+/// How long the sampler thread sleeps: a minute while the window is hidden, else until the next sample.
+fn wait_for(rest: bool, until_next: Duration) -> Duration {
+    if rest {
+        Duration::from_secs(60)
+    } else {
+        until_next.max(Duration::from_millis(1))
     }
 }
 
@@ -1080,6 +1094,27 @@ en1   1500  <Link#5>                        4000     0   400000     5000     0  
         assert_eq!(human_uptime(0), "0m");
         assert_eq!(human_uptime(3661), "1h 1m");
         assert_eq!(human_uptime(90000), "1d 1h");
+    }
+
+    #[test]
+    fn wait_for_rest_and_next() {
+        assert_eq!(wait_for(true, Duration::from_millis(500)), Duration::from_secs(60));
+        assert_eq!(wait_for(true, Duration::ZERO), Duration::from_secs(60));
+        assert_eq!(wait_for(false, Duration::from_millis(500)), Duration::from_millis(500));
+        assert_eq!(wait_for(false, Duration::ZERO), Duration::from_millis(1));
+    }
+
+    #[test]
+    fn sampler_thread_ends_after_stop() {
+        let s = Sampler::start(500);
+        s.set_rest(true);
+        s.stop();
+        let mut waited = 0u64;
+        while Arc::strong_count(&s.snap) > 1 && waited < 1000 {
+            thread::sleep(Duration::from_millis(20));
+            waited += 20;
+        }
+        assert_eq!(Arc::strong_count(&s.snap), 1, "sampler thread still alive after {} ms", waited);
     }
 
     #[test]

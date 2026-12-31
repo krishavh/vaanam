@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 """Unit checks for the pure-Python modules (no window). Exit code = number of failures."""
 import os, sys, tempfile, json, socket, threading, time, re, shutil, struct
+import tmpbox; tmpbox.use("vaanam-unit")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT)
 os.environ["XDG_CONFIG_HOME"] = tempfile.mkdtemp(prefix="vaanam-unit-")
 fails = []
@@ -1740,7 +1741,12 @@ def t_keymap():
     skip = {"ghost-accept", "ghost-word", "ghost-hide", "plain-english", "goto-tab", "new-window",
             "resolve", "open-link", "word-move", "line-move", "word-delete", "line-delete",
             "starmap", "kolam", "kolam-day", "settings", "complete", "grab", "postcard",
-            "lens", "save-snippet", "update", "cmd-prev", "cmd-next", "copy-output", "peek"}
+            "copy-mode", "lens", "save-snippet", "update", "cmd-prev", "cmd-next", "copy-output",
+            "peek", "pane-zoom", "pane-left", "pane-right", "pane-up", "pane-down", "pane-equal",
+            "pane-swap", "pane-turn", "pane-to-tab", "pane-to-next-tab", "find-tab",
+            "reopen-tab", "tab-window", "tab-to-window", "save-workspace", "colours", "profiles",
+            "scrollback-pager", "output-pager", "scrollback-save", "scrollback-save-plain", "session-log",
+            "next-area", "tab-left", "tab-right", "rename-tab", "teach-shell"}
     missing = [sc.id for sc in keymap.SHORTCUTS
                if sc.id not in skip and ('Action("%s"' % sc.id) not in src]
     ok("keymap: window has actions for every shortcut", not missing, missing)
@@ -1821,6 +1827,69 @@ def t_shortcut_request():
        keymap.get("plain-english").note)
 
 
-which = sys.argv[1:] or ["hosts", "close_guard", "intents", "clusters", "config_local", "config_persist", "suggest", "nl", "routermodel", "ai_router", "focus", "mac", "mac_parsers", "mac_identity", "mac_test_switch", "mac_requests", "methods", "keymap", "shortcut_request", "plainbg"]
+def t_docs_rust_lessons():
+    path = os.path.join(ROOT, "docs", "RUST-LESSONS.md")
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError as exc:
+        ok("docs: rust lessons have one number each", False, "missing file: %s" % exc)
+        return
+    nums = []
+    for line in text.splitlines():
+        m = re.match(r"^(\d+)\. ", line)
+        if m:
+            nums.append(int(m.group(1)))
+    detail = ""
+    for i, n in enumerate(nums, 1):
+        if n != i:
+            detail = str(n)
+            break
+    ok("docs: rust lessons have one number each", detail == "", detail)
+
+
+def _counter_hit(line):
+    cut = None
+    for i, ch in enumerate(line):
+        if ch == "#" and (i == 0 or line[i - 1].isspace()):
+            cut = i
+            break
+    if cut is not None:
+        line = line[:cut]
+    line = re.sub(r"'[^']*'", "", line)
+    line = line.replace("p=$((p+1))", "").replace("f=$((f+1))", "")
+    rx = re.compile(r"(^|[;&|{(]\s*|\bdo\s+|\bthen\s+|\blocal\s+|\bfor\s+)(p|f)(=|\s+in\b)")
+    return bool(rx.search(line))
+
+
+def t_checks_no_counter():
+    hits = ["p=1", "for f in a b; do", "x; f=$(ls)", "local p=3"]
+    misses = ["grep -f=x", "cp=1", "then p=$((p+1)); else f=$((f+1)); fi",
+              "python3 -c 'print([p for p in x])'", "# p=1"]
+    ok("checks: the counter rule knows its examples",
+       all(_counter_hit(x) for x in hits) and not any(_counter_hit(x) for x in misses),
+       ([x for x in hits if not _counter_hit(x)], [x for x in misses if _counter_hit(x)]))
+    d = os.path.join(ROOT, "tools", "checks.d")
+    detail = ""
+    if os.path.isdir(d):
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".sh"):
+                continue
+            path = os.path.join(d, name)
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    lines = fh.readlines()
+            except OSError:
+                continue
+            for lineno, raw in enumerate(lines, 1):
+                if _counter_hit(raw.rstrip("\n")):
+                    detail = "%s:%d" % (name, lineno)
+                    break
+            if detail:
+                break
+    ok("checks: no window check changes the counters of rscheck", detail == "", detail)
+
+
+which = sys.argv[1:] or ["hosts", "close_guard", "intents", "clusters", "config_local", "config_persist", "suggest", "nl", "routermodel", "ai_router", "focus", "mac", "mac_parsers", "mac_identity", "mac_test_switch", "mac_requests", "methods", "keymap", "shortcut_request", "docs_rust_lessons", "checks_no_counter", "plainbg"]
 for n in which: section(n, globals()["t_" + n])
 print("RESULT %d failed" % len(fails)); sys.exit(len(fails))

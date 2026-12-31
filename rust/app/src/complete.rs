@@ -677,8 +677,20 @@ fn finish(mut scored: Vec<(u8, i32, usize, Cand)>, limit: usize) -> Vec<Cand> {
             .then_with(|| short(a).cmp(&short(b)))
             .then_with(|| a.2.cmp(&b.2))
     });
-    scored.truncate(limit);
-    scored.into_iter().map(|(_, _, _, c)| c).collect()
+    let mut out: Vec<Cand> = Vec::new();
+    for (_, _, _, c) in scored {
+        if out.len() >= limit {
+            break;
+        }
+        if let Some(existing) = out.iter_mut().find(|e| e.insert == c.insert && e.what == c.what) {
+            if existing.detail.is_empty() && !c.detail.is_empty() {
+                existing.detail = c.detail;
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn expand_tilde(s: &str, home: &str) -> String {
@@ -2980,5 +2992,17 @@ mod tests {
         // The debug build is slow; the real limit is for the release build.
         // Room for a busy computer: alone it takes 2 to 5 ms.
         assert!(best < if cfg!(debug_assertions) { 200 } else { 40 }, "fastest took {} ms", best);
+    }
+
+    #[test]
+    fn test_subcommands_not_twice() {
+        let mut f = Fake::new();
+        f.tables.insert(
+            "git".to_string(),
+            (vec!["checkout".into(), "switch".into()], vec![], "git".to_string()),
+        );
+        let l = complete("git ch", &f, 20);
+        assert_eq!(l.items.iter().filter(|c| c.text == "checkout").count(), 1);
+        assert_eq!(l.items.iter().filter(|c| c.text == "switch").count(), 1);
     }
 }

@@ -193,10 +193,129 @@ pub(crate) fn ssh_hosts() -> Vec<String> {
     sorted.into_iter().map(|h| h.alias).collect()
 }
 
-pub(crate) fn type_into_terminal(state: &Rc<RefCell<State>>, text: &str) {
-    let s = state.borrow();
-    if let Some(t) = active_tab(&s) {
-        t.panes.active().set_prompt_text(text);
+fn now_ms() -> u64 {
+    (glib::monotonic_time() / 1000).max(0) as u64
+}
+
+fn say_typed(state: &Rc<RefCell<State>>, line: &str, careful: bool) {
+    let short: String = line.chars().take(60).collect();
+    let text = if careful {
+        format!("VOICE \u{00b7} {} \u{00b7} PRESS ENTER TO RUN", short)
+    } else {
+        format!("VOICE \u{00b7} {} \u{00b7} SAY \"RUN IT\" OR PRESS ENTER", short)
+    };
+    toast(state, &text, 6000);
+}
+
+pub(crate) fn type_into_terminal(state: &Rc<RefCell<State>>, text: &str) -> Option<bool> {
+    let line = voiceplan::clean_line(text);
+    if line.is_empty() {
+        toast(state, "NOTHING TO TYPE", 2500);
+        return None;
+    }
+    let term = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.active())
+    };
+    let term = match term {
+        Some(t) => t,
+        None => {
+            toast(state, "NOTHING TO TYPE", 2500);
+            return None;
+        }
+    };
+    if !term.takes_a_line() {
+        toast(
+            state,
+            "A PROGRAM IS RUNNING IN THIS PANE \u{b7} SAY \"NEW TAB\" FIRST",
+            4000,
+        );
+        return None;
+    }
+    let cwd = term.cwd().unwrap_or_default();
+    let home = std::env::var("HOME").unwrap_or_default();
+    let allow = decide::decide_run(&line, &cwd, &home, false).verdict == decide::Verdict::Allow;
+    let careful = voiceplan::needs_key(&line, allow) || !term.at_local_shell();
+    term.set_prompt_text(&line);
+    let panes = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.clone())
+    };
+    if let Some(p) = panes {
+        p.focus_active();
+    }
+    let now = now_ms();
+    state.borrow_mut().voice_pending = Some(voiceplan::Pending {
+        line,
+        at_ms: now,
+        careful,
+    });
+    Some(careful)
+}
+
+pub(crate) fn voice_answer(state: &Rc<RefCell<State>>, res: Result<String, String>) {
+    let askbar = state.borrow().askbar.clone();
+    match res {
+        Err(e) => {
+            if askbar.is_open() {
+                askbar.set_error(&e);
+            } else {
+                toast(state, &e, 6000);
+            }
+            speak_answer(state, "I could not get an answer");
+        }
+        Ok(cmd) => {
+            let trimmed = cmd.trim();
+            if trimmed.is_empty() {
+                if askbar.is_open() {
+                    askbar.set_error("NO ANSWER");
+                } else {
+                    toast(state, "NO ANSWER", 3000);
+                }
+                return;
+            }
+            if cmd.starts_with('#') {
+                if askbar.is_open() {
+                    askbar.set_command(&cmd);
+                } else {
+                    let short: String = cmd.chars().take(60).collect();
+                    toast(state, &short, 6000);
+                }
+                let spoken = voiceplan::spoken_answer(&cmd);
+                speak_answer(state, &spoken);
+                return;
+            }
+            let can_type = {
+                let s = state.borrow();
+                match active_tab(&s) {
+                    Some(t) => t.panes.active().takes_a_line(),
+                    None => true,
+                }
+            };
+            if !can_type {
+                if askbar.is_open() {
+                    askbar.set_command(&cmd);
+                }
+                toast(
+                    state,
+                    "A PROGRAM IS RUNNING IN THIS PANE \u{b7} SAY \"NEW TAB\" FIRST",
+                    4000,
+                );
+                return;
+            }
+            if askbar.is_open() {
+                askbar.close();
+            }
+            if let Some(careful) = type_into_terminal(state, &cmd) {
+                say_typed(state, &cmd, careful);
+                if careful {
+                    speak_answer(state, "This one needs the Enter key.");
+                } else {
+                    let spoken = voiceplan::spoken_answer(&cmd);
+                    speak_answer(state, &spoken);
+                }
+            }
+        }
     }
 }
 
@@ -264,6 +383,122 @@ pub(crate) fn handle_focus_intent(
     }
 }
 
+fn handle_wish(state: &Rc<RefCell<State>>, w: voiceplan::Wish, sentence: &str) {
+    let term = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.active())
+    };
+    match w {
+        voiceplan::Wish::TellWhenDone => {
+            let running = term.as_ref().is_some_and(|t| t.log().running().is_some());
+            if running {
+                if let Some(t) = &term {
+                    state.borrow().voice_tell.set(Some(t.pid()));
+                }
+                toast(state, "I TELL YOU WHEN IT IS DONE", 3000);
+                speak_answer(state, "I will tell you");
+            } else {
+                toast(state, "NOTHING IS RUNNING HERE", 3000);
+                speak_answer(state, "Nothing is running here");
+            }
+        }
+        voiceplan::Wish::DontTell => {
+            state.borrow().voice_tell.set(None);
+            toast(state, "OK", 1500);
+        }
+        voiceplan::Wish::DidItWork => {
+            let running = term.as_ref().and_then(|t| t.log().running().cloned());
+            if let Some(r) = running {
+                let now_secs = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs() as i64)
+                    .unwrap_or(0);
+                let secs = (now_secs - r.started).max(0) as u64;
+                let text = if secs < 1 {
+                    "Still running".to_string()
+                } else {
+                    format!("Still running, for {}", time_words_secs(secs))
+                };
+                toast(state, &text, 3000);
+                speak_answer(state, &text);
+            } else {
+                let last = term.as_ref().and_then(|t| t.log().last().cloned());
+                match last {
+                    Some(r) => {
+                        let secs = (r.ms.max(0) / 1000) as u64;
+                        let text = voiceplan::done_words(&r.line, r.exit, secs);
+                        toast(state, &text, 4000);
+                        speak_answer(state, &text);
+                    }
+                    None => {
+                        toast(state, "I HAVE NOT SEEN A COMMAND HERE YET", 3000);
+                        speak_answer(state, "I have not seen a command here yet");
+                    }
+                }
+            }
+        }
+        voiceplan::Wish::ReadThat => {
+            let output = term
+                .as_ref()
+                .and_then(|t| t.last_output())
+                .unwrap_or_default();
+            let text = voiceplan::readable(&output);
+            let short: String = text.chars().take(80).collect();
+            toast(state, &short, 6000);
+            speak_answer(state, &text);
+        }
+    }
+    note_spoken(state, sentence, format!("{:?}", w));
+}
+
+fn time_words_secs(secs: u64) -> String {
+    if secs < 60 {
+        if secs == 1 {
+            "1 second".to_string()
+        } else {
+            format!("{} seconds", secs)
+        }
+    } else if secs < 3600 {
+        let m = secs / 60;
+        if m == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{} minutes", m)
+        }
+    } else {
+        let h = secs / 3600;
+        let m = (secs % 3600) / 60;
+        let hs = if h == 1 {
+            "1 hour".to_string()
+        } else {
+            format!("{} hours", h)
+        };
+        if m == 0 {
+            hs
+        } else if m == 1 {
+            format!("{} and 1 minute", hs)
+        } else {
+            format!("{} and {} minutes", hs, m)
+        }
+    }
+}
+
+pub(crate) fn voice_command_ended(
+    state: &Rc<RefCell<State>>,
+    pid: i32,
+    line: &str,
+    exit: Option<i32>,
+    secs: u64,
+) {
+    if state.borrow().voice_tell.get() != Some(pid) {
+        return;
+    }
+    state.borrow().voice_tell.set(None);
+    let text = voiceplan::done_words(line, exit, secs);
+    toast(state, &text, 5000);
+    speak_answer(state, &text);
+}
+
 pub(crate) fn handle_fallback(state: &Rc<RefCell<State>>, sentence: &str) {
     let trimmed = sentence.trim();
     if trimmed.is_empty() {
@@ -273,8 +508,9 @@ pub(crate) fn handle_fallback(state: &Rc<RefCell<State>>, sentence: &str) {
     let router = nl::Router::new();
     if let Some(a) = router.resolve(trimmed) {
         if a.confident && !a.command.is_empty() {
-            type_into_terminal(state, &a.command);
-            toast(state, &format!("VOICE \u{00b7} {}", a.command), 2500);
+            if let Some(careful) = type_into_terminal(state, &a.command) {
+                say_typed(state, &a.command, careful);
+            }
             return;
         }
     }
@@ -283,9 +519,23 @@ pub(crate) fn handle_fallback(state: &Rc<RefCell<State>>, sentence: &str) {
         s.ai_client.enabled()
     };
     if ai_on {
-        action_ask_query(state, trimmed);
+        state.borrow().voice_ask.set(true);
+        let askbar = state.borrow().askbar.clone();
+        askbar.open_ask();
+        askbar.submit(trimmed);
+        if state.borrow().voice_ask.get() {
+            state.borrow().voice_ask.set(false);
+            toast(state, "THE AI CARD IS BUSY", 3000);
+        }
     } else {
-        toast(state, &format!("NOT UNDERSTOOD \u{00b7} \"{}\"", trimmed), 3000);
+        toast(
+            state,
+            &format!(
+                "NOT UNDERSTOOD \u{00b7} \"{}\"  \u{00b7}  ASK \"WHAT CAN I SAY\"",
+                trimmed
+            ),
+            3000,
+        );
     }
 }
 
@@ -342,16 +592,98 @@ pub(crate) fn spoken_plan(intent: &intents::Intent, known_action: bool) -> Spoke
     }
 }
 
+fn note_spoken(state: &Rc<RefCell<State>>, sentence: &str, intent: String) {
+    let mut s = state.borrow_mut();
+    s.voice_last = sentence.to_string();
+    s.voice_last_intent = intent;
+}
+
 pub(crate) fn handle_spoken(state: &Rc<RefCell<State>>, sentence: &str) {
+    let sentence = voiceplan::repair(sentence);
+    if voiceplan::is_help(&sentence) {
+        let lines = voiceplan::help_lines();
+        let mut text = String::new();
+        for (i, (said, what)) in lines.iter().enumerate() {
+            if i > 0 {
+                text.push('\n');
+            }
+            text.push_str(&format!("\"{}\"  {}", said, what));
+        }
+        toast(state, &text, 12000);
+        note_spoken(state, &sentence, "Help".to_string());
+        return;
+    }
+    let p = state.borrow().voice_pending.clone();
+    let term = {
+        let s = state.borrow();
+        active_tab(&s).map(|t| t.panes.active())
+    };
+    if let Some(term) = term {
+        let on_prompt = term.typed_line();
+        let follow = voiceplan::follow_up(p.as_ref(), on_prompt.as_deref(), &sentence, now_ms());
+        match follow {
+            voiceplan::FollowUp::Run => {
+                let line = match &p {
+                    Some(p) => p.line.clone(),
+                    None => String::new(),
+                };
+                if !term.at_local_shell() {
+                    toast(state, "THIS ONE NEEDS THE ENTER KEY", 3000);
+                    speak_answer(state, "This one needs the Enter key.");
+                    note_spoken(state, &sentence, format!("{:?}", follow));
+                    return;
+                }
+                if term.check_risk(&line) {
+                    note_spoken(state, &sentence, format!("{:?}", follow));
+                    return;
+                }
+                term.feed_text("\r");
+                toast(state, "VOICE \u{00b7} RUNS", 2500);
+                speak_answer(state, "running");
+                state.borrow_mut().voice_pending = None;
+                note_spoken(state, &sentence, format!("{:?}", follow));
+                return;
+            }
+            voiceplan::FollowUp::Clear => {
+                term.feed_text("\x15");
+                toast(state, "VOICE \u{00b7} CLEARED", 2500);
+                state.borrow_mut().voice_pending = None;
+                note_spoken(state, &sentence, format!("{:?}", follow));
+                return;
+            }
+            voiceplan::FollowUp::NeedsKey => {
+                toast(state, "THIS ONE NEEDS THE ENTER KEY", 3000);
+                speak_answer(state, "This one needs the Enter key.");
+                note_spoken(state, &sentence, format!("{:?}", follow));
+                return;
+            }
+            voiceplan::FollowUp::Changed => {
+                toast(state, "THE LINE HAS CHANGED \u{00b7} PRESS ENTER YOURSELF", 3000);
+                state.borrow_mut().voice_pending = None;
+                note_spoken(state, &sentence, format!("{:?}", follow));
+                return;
+            }
+            voiceplan::FollowUp::NotAnAnswer => {
+                state.borrow_mut().voice_pending = None;
+            }
+        }
+    }
+    if let Some(w) = voiceplan::wish(&sentence) {
+        handle_wish(state, w, &sentence);
+        return;
+    }
+    if let Some(line) = voiceplan::literal(&sentence) {
+        if let Some(careful) = type_into_terminal(state, &line) {
+            say_typed(state, &line, careful);
+        }
+        note_spoken(state, &sentence, "Literal".to_string());
+        return;
+    }
     let clusters: Vec<(String, Vec<String>)> = Vec::new();
     let hosts = ssh_hosts();
     let themes: Vec<String> = themes::choices().into_iter().map(str::to_string).collect();
-    let intent = intents::parse(sentence, &clusters, &hosts, &themes);
-    {
-        let mut s = state.borrow_mut();
-        s.voice_last = sentence.to_string();
-        s.voice_last_intent = format!("{:?}", intent);
-    }
+    let intent = intents::parse(&sentence, &clusters, &hosts, &themes);
+    note_spoken(state, &sentence, format!("{:?}", intent));
     let known = match &intent {
         intents::Intent::Action(id) => keymap::get(id).is_some(),
         _ => false,
@@ -384,8 +716,9 @@ pub(crate) fn handle_spoken(state: &Rc<RefCell<State>>, sentence: &str) {
             speak_answer(state, &format!("ssh {}", host));
         }
         SpokenPlan::TypeLine(line) => {
-            type_into_terminal(state, &line);
-            toast(state, &format!("VOICE \u{00b7} {}", line), 2500);
+            if let Some(careful) = type_into_terminal(state, &line) {
+                say_typed(state, &line, careful);
+            }
         }
         SpokenPlan::Focus { cmd, minutes, text } => {
             handle_focus_intent(state, &cmd, minutes, text.as_deref());

@@ -368,6 +368,7 @@ impl LensView {
         root.set_valign(Align::Center);
         root.set_visible(false);
         root.set_size_request(PANEL_MAX_W, PANEL_MAX_H);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "Lens: the last output as a table");
 
         let top = GtkBox::new(Orientation::Horizontal, 12);
         top.set_hexpand(true);
@@ -383,6 +384,7 @@ impl LensView {
         let count_label = Label::new(None);
         count_label.add_css_class("vaanam-lens-count");
         count_label.set_xalign(1.0);
+        crate::a11y::role(&count_label, gtk4::AccessibleRole::Status);
         top.append(&count_label);
 
         root.append(&top);
@@ -392,6 +394,7 @@ impl LensView {
         filter.set_placeholder_text(Some("Filter: word, column:word, cpu:>5"));
         filter.set_hexpand(true);
         filter.set_has_frame(false);
+        crate::a11y::name(&filter, "Filter the rows");
         root.append(&filter);
 
         let content = GtkBox::new(Orientation::Vertical, 0);
@@ -557,13 +560,20 @@ impl LensView {
                 self.move_selection(PAGE_STEP as i32);
                 true
             }
-            "Enter" => self.activate_selected(),
+            "Enter" | "Space" => self.activate_selected(),
+            "c" => {
+                if self.kind.get() == Kind::Table {
+                    self.copy_selected_row()
+                } else {
+                    false
+                }
+            }
             "Left" => {
                 if self.kind.get() == Kind::Tree {
                     self.tree_move_horizontal(-1);
                     true
                 } else {
-                    false
+                    self.table_move_col(-1)
                 }
             }
             "Right" => {
@@ -571,7 +581,7 @@ impl LensView {
                     self.tree_move_horizontal(1);
                     true
                 } else {
-                    false
+                    self.table_move_col(1)
                 }
             }
             _ => false,
@@ -718,6 +728,8 @@ impl LensView {
                 let text = e.text().to_string();
                 *view.query.borrow_mut() = text;
                 view.refresh();
+                let count = view.count_label.text().to_string();
+                crate::a11y::say(&view.count_label, &count, false);
             }
         });
 });
@@ -739,6 +751,22 @@ impl LensView {
                 }
                 return glib::Propagation::Proceed;
             }
+            if mods.contains(gtk4::gdk::ModifierType::ALT_MASK) {
+                if let Some(ch) = keyval.to_unicode() {
+                    if ('1'..='9').contains(&ch) {
+                        let col = (ch as u8 - b'1') as usize;
+                        view.sort_by(col);
+                        let head = view
+                            .table
+                            .borrow()
+                            .as_ref()
+                            .and_then(|t| t.head.get(col).cloned())
+                            .unwrap_or_default();
+                        crate::a11y::say(&view.root, &format!("Sorted by {}", head), false);
+                        return glib::Propagation::Stop;
+                    }
+                }
+            }
             let name = match keyval {
                 gtk4::gdk::Key::Escape => "Esc",
                 gtk4::gdk::Key::Up => "Up",
@@ -750,9 +778,14 @@ impl LensView {
                 | gtk4::gdk::Key::ISO_Enter => "Enter",
                 gtk4::gdk::Key::Left => "Left",
                 gtk4::gdk::Key::Right => "Right",
+                gtk4::gdk::Key::space => "Space",
+                gtk4::gdk::Key::c | gtk4::gdk::Key::C => "c",
                 _ => return glib::Propagation::Proceed,
             };
-            if view.filter.has_focus() && (name == "Left" || name == "Right") {
+            if view.filter.has_focus() && (name == "Left" || name == "Right" || name == "Space" || name == "c") {
+                return glib::Propagation::Proceed;
+            }
+            if (name == "Space" || name == "c") && !view.content_has_focus() {
                 return glib::Propagation::Proceed;
             }
             if view.key(name) {
@@ -762,6 +795,23 @@ impl LensView {
             }
         }).unwrap_or(glib::Propagation::Proceed));
         self.root.add_controller(key_ctl);
+    }
+
+    fn content_has_focus(&self) -> bool {
+        match self.kind.get() {
+            Kind::Table => self
+                .table_view
+                .borrow()
+                .as_ref()
+                .map(|v| v.has_focus())
+                .unwrap_or(false),
+            Kind::Tree => self
+                .tree_view
+                .borrow()
+                .as_ref()
+                .map(|v| v.has_focus())
+                .unwrap_or(false),
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -802,6 +852,11 @@ impl LensView {
         view.add_css_class("vaanam-lens-table");
         view.set_hexpand(true);
         view.set_vexpand(true);
+        crate::a11y::name(&view, "Rows");
+        crate::a11y::note(
+            &view,
+            "Arrow keys choose a cell, Enter copies it, C copies the row, Alt+1 to 9 sorts by a column.",
+        );
 
         let mut headers = Vec::new();
         for (ci, head) in table.head.iter().enumerate() {
@@ -818,6 +873,8 @@ impl LensView {
                 cell.add_css_class("vaanam-lens-cell");
                 cell.set_hexpand(true);
                 cell.set_valign(Align::Center);
+                crate::a11y::role(&cell, gtk4::AccessibleRole::Presentation);
+                crate::a11y::way(&cell, "Enter");
                 let label = Label::new(None);
                 label.set_xalign(0.0);
                 label.set_hexpand(true);
@@ -1069,6 +1126,7 @@ impl LensView {
         list.add_css_class("vaanam-lens-tree");
         list.set_hexpand(true);
         list.set_vexpand(true);
+        crate::a11y::name(&list, "Rows");
 
         let scroller = ScrolledWindow::new();
         scroller.set_policy(gtk4::PolicyType::Automatic, gtk4::PolicyType::Automatic);
@@ -1099,6 +1157,7 @@ impl LensView {
             let btn = Button::new();
             btn.add_css_class("vaanam-lens-btn");
             btn.set_label(label);
+            crate::a11y::name(&btn, &format!("Copy as {}", label));
             let weak_c = weak.clone();
             let kind_s = kind.to_string();
             btn.connect_clicked(move |_| {
@@ -1285,23 +1344,8 @@ impl LensView {
     fn activate_selected(&self) -> bool {
         match self.kind.get() {
             Kind::Table => {
-                let selection = match self.table_selection.borrow().clone() {
-                    Some(s) => s,
-                    None => return false,
-                };
-                let pos = selection.selected();
-                if pos == gtk4::INVALID_LIST_POSITION {
-                    return false;
-                }
-                let store = match self.table_store.borrow().clone() {
-                    Some(s) => s,
-                    None => return false,
-                };
-                let row_idx = match store
-                    .item(pos)
-                    .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
-                {
-                    Some(so) => so.string().parse::<usize>().unwrap_or(0),
+                let row_idx = match self.selected_row_idx() {
+                    Some(r) => r,
                     None => return false,
                 };
                 let col = self.current_col.get();
@@ -1324,56 +1368,71 @@ impl LensView {
                 if pos == gtk4::INVALID_LIST_POSITION {
                     return false;
                 }
-                let store = match self.tree_store.borrow().clone() {
-                    Some(s) => s,
-                    None => return false,
-                };
-                let line_idx = match store
-                    .item(pos)
-                    .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
-                {
-                    Some(so) => so.string().parse::<usize>().unwrap_or(0),
-                    None => return false,
-                };
-                let line = {
-                    let lines = self.tree_lines.borrow();
-                    lines.get(line_idx).cloned()
-                };
-                let line = match line {
-                    Some(l) => l,
-                    None => return false,
-                };
-                if line.has_children {
-                    self.toggle_tree_path(&line.path);
-                } else {
-                    self.emit_copy(&tree_line_copy_value(&line), "VALUE");
-                }
+                self.tree_click(pos as usize);
                 true
             }
         }
+    }
+
+    fn selected_row_idx(&self) -> Option<usize> {
+        let selection = self.table_selection.borrow().clone()?;
+        let pos = selection.selected();
+        if pos == gtk4::INVALID_LIST_POSITION {
+            return None;
+        }
+        let store = self.table_store.borrow().clone()?;
+        let so = store.item(pos)?.downcast::<gtk4::StringObject>().ok()?;
+        so.string().parse::<usize>().ok()
+    }
+
+    fn table_move_col(&self, delta: i32) -> bool {
+        if self.kind.get() != Kind::Table {
+            return false;
+        }
+        let cols = match self.table.borrow().as_ref() {
+            Some(t) => t.head.len(),
+            None => return false,
+        };
+        if cols == 0 {
+            return false;
+        }
+        let cur = self.current_col.get().min(cols - 1);
+        let next = if delta < 0 {
+            cur.saturating_sub(1)
+        } else {
+            (cur + 1).min(cols - 1)
+        };
+        self.current_col.set(next);
+        let row_idx = self.selected_row_idx();
+        let (head, text) = {
+            let t = self.table.borrow();
+            match t.as_ref() {
+                Some(t) => {
+                    let head = t.head.get(next).cloned().unwrap_or_default();
+                    let text = match row_idx {
+                        Some(r) => cell_text(t, r, next),
+                        None => String::new(),
+                    };
+                    (head, text)
+                }
+                None => (String::new(), String::new()),
+            }
+        };
+        let msg = if text.is_empty() {
+            head
+        } else {
+            format!("{}, {}", head, text)
+        };
+        crate::a11y::say(&self.root, &msg, false);
+        true
     }
 
     fn copy_selected_row(&self) -> bool {
         if self.kind.get() != Kind::Table {
             return false;
         }
-        let selection = match self.table_selection.borrow().clone() {
-            Some(s) => s,
-            None => return false,
-        };
-        let pos = selection.selected();
-        if pos == gtk4::INVALID_LIST_POSITION {
-            return false;
-        }
-        let store = match self.table_store.borrow().clone() {
-            Some(s) => s,
-            None => return false,
-        };
-        let row_idx = match store
-            .item(pos)
-            .and_then(|o| o.downcast::<gtk4::StringObject>().ok())
-        {
-            Some(so) => so.string().parse::<usize>().unwrap_or(0),
+        let row_idx = match self.selected_row_idx() {
+            Some(r) => r,
             None => return false,
         };
         let text = {

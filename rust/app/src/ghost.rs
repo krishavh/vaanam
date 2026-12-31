@@ -233,6 +233,16 @@ fn empty_line_choice(flash_present: bool, offer_present: bool) -> &'static str {
     }
 }
 
+/// The sign of the key that takes the answer: the user's own key when it was changed, "" when it is switched off.
+fn take_sign() -> String {
+    let mac = crate::os::is_mac();
+    if crate::userkeysglue::current().changed.contains("resolve") {
+        crate::keymap::pretty(&crate::keymap::first_key("resolve", mac), mac)
+    } else {
+        crate::os::answer_sign().to_string()
+    }
+}
+
 pub struct Ghost {
     label: Label,
     term: vte4::Terminal,
@@ -695,7 +705,10 @@ impl Ghost {
             self.dismissed.set(false);
             let flash_present = self.flash.borrow().is_some();
             let offer = self.offer.borrow().clone();
-            let offer_ok = offer.is_some() && !remote && !self.dismissed.get();
+            let offer_ok = match &offer {
+                Some(o) => (!remote || o.fix) && !self.dismissed.get(),
+                None => false,
+            };
             match empty_line_choice(flash_present, offer_ok) {
                 "flash" => {
                     self.offer_shown.set(false);
@@ -730,7 +743,7 @@ impl Ghost {
         let mut offer_suffix: Option<String> = None;
         let cur_offer = self.offer.borrow().clone();
         if let Some(o) = cur_offer {
-            if !remote && o.command.starts_with(&typed) && o.command.len() > typed.len() {
+            if (!remote || o.fix) && o.command.starts_with(&typed) && o.command.len() > typed.len() {
                 offer_suffix = Some(o.command[typed.len()..].to_string());
             } else if !o.command.starts_with(&typed) {
                 *self.offer.borrow_mut() = None;
@@ -824,10 +837,13 @@ impl Ghost {
 
     fn build_parts(&self) -> Vec<(String, &'static str)> {
         let mut parts: Vec<(String, &'static str)> = Vec::new();
+        let sign = take_sign();
         let calc_ans = self.calc.borrow().clone();
         if let Some(a) = calc_ans {
             parts.push((format!("   {}", a.text), "a"));
-            parts.push((format!("   {}  copy", crate::os::answer_sign()), "h"));
+            if !sign.is_empty() {
+                parts.push((format!("   {}  copy", sign), "h"));
+            }
         } else {
             if let Some(s) = self.suffix.borrow().clone() {
                 if !s.is_empty() {
@@ -840,12 +856,18 @@ impl Ghost {
                 }
             }
             if let Some(a) = self.ans.borrow().clone() {
-                parts.push((format!("   {}  {}", crate::os::answer_sign(), a.command), "a"));
+                if sign.is_empty() {
+                    parts.push((format!("   {}", a.command), "a"));
+                } else {
+                    parts.push((format!("   {}  {}", sign, a.command), "a"));
+                }
                 if !a.note.is_empty() {
                     parts.push((format!(" ({})", a.note), "h"));
                 }
             } else if self.ask.get() && self.fail.borrow().is_none() {
-                parts.push((format!("   {}  look it up", crate::os::answer_sign()), "h"));
+                if !sign.is_empty() {
+                    parts.push((format!("   {}  look it up", sign), "h"));
+                }
             }
             if let Some((name, _q)) = self.intent.borrow().clone() {
                 if name == "shortcuts" {

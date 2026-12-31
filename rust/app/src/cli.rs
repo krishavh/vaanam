@@ -19,6 +19,8 @@ pub(crate) fn import_source_for(found: &[importer::Found], key: &str) -> String 
             "cursor_blink" => f.cursor_blink.is_some(),
             "shell" => f.shell.is_some(),
             "opacity" => f.opacity.is_some(),
+            "keys" => f.keys.is_some(),
+            "key_prefix" => f.key_prefix.is_some(),
             _ => false,
         };
         if has {
@@ -79,11 +81,26 @@ pub(crate) fn run_import(
     let (new_text, applied, kept) = importer::apply_patch(&old_text, &patch, force);
     let mut out = String::new();
     for key in &applied {
+        let src = import_source_for(&found, key);
+        if key == "keys" {
+            out.push_str(&format!(
+                "set keys = {} (from {})\n",
+                merged.keys_note, src
+            ));
+            if let Some(f) = found
+                .iter()
+                .find(|f| !f.installed_only && f.keys.is_some())
+            {
+                for line in f.keys_skipped.iter().take(10) {
+                    out.push_str(&format!("  left out: {}\n", line));
+                }
+            }
+            continue;
+        }
         let val = patch
             .get(key)
             .map(value_display)
             .unwrap_or_default();
-        let src = import_source_for(&found, key);
         out.push_str(&format!("set {} = {} (from {})\n", key, val, src));
     }
     for key in &kept {

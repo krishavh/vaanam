@@ -210,11 +210,91 @@ fn item_by_key(key: &str) -> Option<&'static Item> {
     settings::items().iter().find(|i| i.key == key)
 }
 
-fn set_accessible_label<W: IsA<gtk4::Widget> + IsA<gtk4::Accessible>>(
-    w: &W,
-    text: &str,
-) {
-    w.update_property(&[gtk4::accessible::Property::Label(text)]);
+fn stops(root: &gtk4::Widget) -> Vec<gtk4::Widget> {
+    let mut out = Vec::new();
+    collect_stops(root, &mut out);
+    out
+}
+
+fn collect_stops(w: &gtk4::Widget, out: &mut Vec<gtk4::Widget>) {
+    if w.is_focusable() && w.is_visible() && w.is_sensitive() {
+        out.push(w.clone());
+    }
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        collect_stops(&c, out);
+        child = c.next_sibling();
+    }
+}
+
+fn is_our_name(w: &gtk4::Widget) -> bool {
+    let name = w.widget_name();
+    let type_name = w.type_().name();
+    name != type_name
+}
+
+/// The widget with the keyboard, when it is inside `area`.
+fn keyboard_in(area: &GtkBox) -> Option<gtk4::Widget> {
+    let f = area.root().and_then(|r| gtk4::prelude::RootExt::focus(&r))?;
+    if f.is_ancestor(area) { Some(f) } else { None }
+}
+
+fn landing(
+    names: &[String],
+    want: Option<&str>,
+    own: bool,
+    undo: Option<&str>,
+    old: usize,
+) -> Option<usize> {
+    if names.is_empty() {
+        return None;
+    }
+    if let Some(u) = undo {
+        if let Some(i) = names.iter().position(|n| n == u) {
+            return Some(i);
+        }
+    }
+    if let Some(w) = want {
+        if names.get(old).map(|n| n.as_str()) == Some(w) {
+            return Some(old);
+        }
+        if own {
+            if let Some(i) = names.iter().position(|n| n == w) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
+/// The family part of a font description: a trailing number after a space is a size.
+fn font_family(font: &str) -> &str {
+    let t = font.trim();
+    if let Some(pos) = t.rfind(' ') {
+        let tail = &t[pos + 1..];
+        if !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit()) {
+            return t[..pos].trim_end();
+        }
+    }
+    t
+}
+
+/// The list for the font dropdown and the index of the current family.
+/// An empty value means the default font. A family that is not in the list goes in front.
+fn font_choice(fonts: &[String], current: &str, default: &str) -> (Vec<String>, usize) {
+    let raw = if current.trim().is_empty() { default } else { current };
+    let family = font_family(raw);
+    if let Some(idx) = fonts.iter().position(|f| f == family) {
+        return (fonts.to_vec(), idx);
+    }
+    let lower = family.to_lowercase();
+    if let Some(idx) = fonts.iter().position(|f| f.to_lowercase() == lower) {
+        return (fonts.to_vec(), idx);
+    }
+    let mut list = Vec::with_capacity(fonts.len() + 1);
+    list.push(family.to_string());
+    list.extend(fonts.iter().cloned());
+    (list, 0)
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +325,7 @@ enum Control {
     Sky {
         buttons: Vec<(String, Button)>,
     },
+    Scheme,
 }
 
 // ---------------------------------------------------------------------------
@@ -262,6 +343,8 @@ pub struct SettingsView {
     controls: RefCell<HashMap<String, Control>>,
     root_value: RefCell<serde_json::Value>,
     skies: RefCell<Vec<(String, String)>>,
+    lists: RefCell<crate::profview::Lists>,
+    back: RefCell<Option<String>>,
     fonts: RefCell<Vec<String>>,
     page: Cell<Page>,
     query: RefCell<String>,
@@ -277,6 +360,8 @@ pub struct SettingsView {
     slider_timers: RefCell<HashMap<String, glib::SourceId>>,
     slider_last: RefCell<HashMap<String, Instant>>,
     slider_pending: RefCell<HashMap<String, f64>>,
+    undo: Cell<Option<&'static str>>,
+    landing: RefCell<Option<(Option<String>, bool, usize)>>,
 }
 
 #[allow(dead_code)] // settings view: wired into the window in the next step
@@ -288,6 +373,7 @@ impl SettingsView {
         root.set_valign(Align::Center);
         root.set_visible(false);
         root.set_size_request(PANEL_MAX_W, PANEL_MAX_H);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "Settings");
 
         let left = GtkBox::new(Orientation::Vertical, 0);
         left.add_css_class("vaanam-settings-left");
@@ -305,7 +391,7 @@ impl SettingsView {
         search.add_css_class("vaanam-settings-search");
         search.set_placeholder_text(Some("Search"));
         search.set_hexpand(true);
-        set_accessible_label(&search, "Search settings");
+        crate::a11y::name(&search, "Search settings");
         left.append(&search);
 
         let pages_box = GtkBox::new(Orientation::Vertical, 2);
@@ -316,7 +402,7 @@ impl SettingsView {
         config_btn.add_css_class("vaanam-settings-config");
         config_btn.set_label("config.json");
         config_btn.set_halign(Align::Start);
-        set_accessible_label(&config_btn, "Open config.json");
+        crate::a11y::name(&config_btn, "Open config.json");
         left.append(&config_btn);
 
         let right_scroll = ScrolledWindow::new();
@@ -353,6 +439,11 @@ impl SettingsView {
             controls: RefCell::new(HashMap::new()),
             root_value: RefCell::new(serde_json::json!({})),
             skies: RefCell::new(Vec::new()),
+            lists: RefCell::new(crate::profview::Lists {
+                schemes: Vec::new(),
+                skies: Vec::new(),
+            }),
+            back: RefCell::new(None),
             fonts: RefCell::new(Vec::new()),
             page: Cell::new(Page::Look),
             query: RefCell::new(String::new()),
@@ -368,6 +459,8 @@ impl SettingsView {
             slider_timers: RefCell::new(HashMap::new()),
             slider_last: RefCell::new(HashMap::new()),
             slider_pending: RefCell::new(HashMap::new()),
+            undo: Cell::new(None),
+            landing: RefCell::new(None),
         });
 
         view.apply_css();
@@ -386,6 +479,18 @@ impl SettingsView {
         self.open.get()
     }
 
+    pub fn set_lists(&self, schemes: Vec<(String, String)>) {
+        self.lists.borrow_mut().schemes = schemes;
+    }
+
+    pub fn set_back(&self, back: Option<String>) {
+        *self.back.borrow_mut() = back;
+    }
+
+    pub fn back_words(&self) -> Option<String> {
+        self.back.borrow().clone()
+    }
+
     pub fn open(
         self: &Rc<Self>,
         root: serde_json::Value,
@@ -397,11 +502,14 @@ impl SettingsView {
         self.win_w.set(win_w);
         self.win_h.set(win_h);
         *self.root_value.borrow_mut() = root;
-        *self.skies.borrow_mut() = skies;
+        *self.skies.borrow_mut() = skies.clone();
+        self.lists.borrow_mut().skies = skies;
         *self.fonts.borrow_mut() = fonts;
         self.page.set(Page::Look);
         *self.query.borrow_mut() = String::new();
         self.open.set(true);
+        *self.back.borrow_mut() = None;
+        crate::profview::clear();
 
         let w = PANEL_MAX_W.min((win_w - 80).max(320));
         let h = PANEL_MAX_H.min((win_h - 80).max(240));
@@ -414,16 +522,20 @@ impl SettingsView {
 
         self.update_page_buttons();
         self.rebuild_right();
+        self.to_top();
         self.search.grab_focus();
     }
 
     pub fn close(&self) {
+        crate::userkeysglue::settings_closed();
         if !self.open.get() {
             return;
         }
         self.open.set(false);
+        *self.back.borrow_mut() = None;
         self.root.set_visible(false);
         self.cancel_slider_timers();
+        crate::profview::clear();
         let cb = self.closed_cb.borrow().clone();
         if let Some(f) = cb {
             f();
@@ -457,6 +569,11 @@ impl SettingsView {
     pub fn key(&self, name: &str) -> bool {
         match name {
             "Esc" => {
+                if crate::profview::esc() {
+                    self.rebuild();
+                    return true;
+                }
+                crate::userkeysglue::settings_closed();
                 if !self.query.borrow().is_empty() {
                     self.set_query("");
                 } else {
@@ -468,11 +585,19 @@ impl SettingsView {
         }
     }
 
-    pub fn show_page(&self, name: &str) -> bool {
-        let page = match page_from_name(name) {
-            Some(p) => p,
-            None => return false,
-        };
+    fn to_top(&self) {
+        self.right_scroll.vadjustment().set_value(0.0);
+        let weak = self.weak.borrow().clone();
+        crate::timers::timeout_add_local_once(Duration::from_millis(15), move || {
+            if let Some(view) = weak.upgrade() {
+                view.right_scroll.vadjustment().set_value(0.0);
+            }
+        });
+    }
+
+    fn go(&self, page: Page) {
+        crate::userkeysglue::settings_closed();
+        crate::profview::clear();
         self.page.set(page);
         *self.query.borrow_mut() = String::new();
         self.suppress.set(true);
@@ -480,15 +605,27 @@ impl SettingsView {
         self.suppress.set(false);
         self.update_page_buttons();
         self.rebuild_right();
+        self.to_top();
+    }
+
+    pub fn show_page(&self, name: &str) -> bool {
+        let page = match page_from_name(name) {
+            Some(p) => p,
+            None => return false,
+        };
+        self.go(page);
         true
     }
 
     pub fn set_query(&self, q: &str) {
+        crate::userkeysglue::settings_closed();
+        crate::profview::clear();
         *self.query.borrow_mut() = q.to_string();
         self.suppress.set(true);
         self.search.set_text(q);
         self.suppress.set(false);
         self.rebuild_right();
+        self.to_top();
     }
 
     pub fn set_value(&self, key: &str, v: serde_json::Value) -> bool {
@@ -514,7 +651,55 @@ impl SettingsView {
         let query = self.query.borrow().clone();
         let rows = visible_items(self.page.get(), &query).len();
         let sky = sky_theme_name(&root);
-        state_line_parts(self.open.get(), page, rows, &query, &sky)
+        let scroll = self.right_scroll.vadjustment().value().round() as i64;
+        format!(
+            "{} scroll={}",
+            state_line_parts(self.open.get(), page, rows, &query, &sky),
+            scroll
+        )
+    }
+
+    pub fn scroll_end(&self) {
+        let adj = self.right_scroll.vadjustment();
+        let end = (adj.upper() - adj.page_size()).max(0.0);
+        adj.set_value(end);
+    }
+
+    pub fn click_page(&self, name: &str) -> bool {
+        let page = match page_from_name(name) {
+            Some(p) => p,
+            None => return false,
+        };
+        let btn = self
+            .page_buttons
+            .borrow()
+            .iter()
+            .find(|(p, _)| *p == page)
+            .map(|(_, b)| b.clone());
+        match btn {
+            Some(b) => {
+                b.emit_clicked();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Build the right side again and keep the scroll position.
+    pub fn rebuild(&self) {
+        if !self.open.get() {
+            return;
+        }
+        let scroll = self.right_scroll.vadjustment().value();
+        self.suppress.set(true);
+        self.rebuild_right();
+        self.suppress.set(false);
+        let weak = self.weak.borrow().clone();
+        crate::timers::timeout_add_local_once(Duration::from_millis(10), move || {
+            if let Some(view) = weak.upgrade() {
+                view.right_scroll.vadjustment().set_value(scroll);
+            }
+        });
     }
 
     // -----------------------------------------------------------------------
@@ -577,6 +762,7 @@ impl SettingsView {
             accent,
             accent
         );
+        let css = format!("{}{}{}", css, crate::keysview::CSS, crate::profview::CSS);
         crate::omarchy::style(&self.css, &css);
     }
 
@@ -600,19 +786,14 @@ impl SettingsView {
             row.append(&sign_label);
             row.append(&title_label);
             btn.set_child(Some(&row));
-            set_accessible_label(&btn, title);
+            crate::a11y::name(&btn, title);
+            crate::a11y::note(&btn, "Page");
             let weak = self.weak.borrow().clone();
             let p = *page;
             btn.connect_clicked(move |_| {
  crate::crash::guard("clicked", || {
                 if let Some(view) = weak.upgrade() {
-                    view.page.set(p);
-                    *view.query.borrow_mut() = String::new();
-                    view.suppress.set(true);
-                    view.search.set_text("");
-                    view.suppress.set(false);
-                    view.update_page_buttons();
-                    view.rebuild_right();
+                    view.go(p);
                 }
             });
 });
@@ -626,11 +807,13 @@ impl SettingsView {
         let current = self.page.get();
         let buttons = self.page_buttons.borrow();
         for (page, btn) in buttons.iter() {
-            if *page == current {
+            let active = *page == current;
+            if active {
                 btn.add_css_class("vaanam-settings-page-active");
             } else {
                 btn.remove_css_class("vaanam-settings-page-active");
             }
+            crate::a11y::pressed(btn, active);
         }
     }
 
@@ -642,9 +825,12 @@ impl SettingsView {
                 if view.suppress.get() {
                     return;
                 }
+                crate::userkeysglue::settings_closed();
+                crate::profview::clear();
                 let text = e.text().to_string();
                 *view.query.borrow_mut() = text;
                 view.rebuild_right();
+                view.to_top();
             }
         });
 });
@@ -666,6 +852,64 @@ impl SettingsView {
     // -----------------------------------------------------------------------
 
     fn rebuild_right(&self) {
+        // GTK moves the keyboard to the first part of the page when its widget goes away,
+        // and one change builds the page up to three times: only the first place counts.
+        if self.landing.borrow().is_none() {
+            if let Some(f) = keyboard_in(&self.right_box) {
+                let list = stops(self.right_box.upcast_ref::<gtk4::Widget>());
+                let mut found: Option<usize> = None;
+                let mut cur = Some(f.clone());
+                while let Some(c) = cur {
+                    if let Some(i) = list.iter().position(|w| w == &c) {
+                        found = Some(i);
+                        break;
+                    }
+                    cur = c.parent();
+                }
+                let old = found.unwrap_or(0);
+                let (want, own) = match found.and_then(|i| list.get(i)) {
+                    Some(w) => (Some(w.widget_name().to_string()), is_our_name(w)),
+                    None => (Some(f.widget_name().to_string()), is_our_name(&f)),
+                };
+                *self.landing.borrow_mut() = Some((want, own, old));
+                let weak = self.weak.borrow().clone();
+                crate::timers::timeout_add_local_once(Duration::from_millis(20), move || {
+                    if let Some(view) = weak.upgrade() {
+                        view.land();
+                    }
+                });
+            }
+        }
+        self.fill_right();
+    }
+
+    fn land(&self) {
+        let place = self.landing.borrow_mut().take();
+        let undo = self.undo.take();
+        let Some((want, own, old)) = place else { return };
+        // A form gives the keyboard to its own field.
+        if !self.open.get() || crate::profview::has_form() || crate::wsview::has_form() {
+            return;
+        }
+        let list = stops(self.right_box.upcast_ref::<gtk4::Widget>());
+        let names: Vec<String> = list.iter().map(|w| w.widget_name().to_string()).collect();
+        if let Some(w) = landing(&names, want.as_deref(), own, undo, old).and_then(|i| list.get(i)) {
+            w.grab_focus();
+            return;
+        }
+        let page = self.page.get();
+        let btn = self
+            .page_buttons
+            .borrow()
+            .iter()
+            .find(|(p, _)| *p == page)
+            .map(|(_, b)| b.clone());
+        if let Some(b) = btn {
+            b.grab_focus();
+        }
+    }
+
+    fn fill_right(&self) {
         self.cancel_slider_timers();
         self.controls.borrow_mut().clear();
 
@@ -676,20 +920,74 @@ impl SettingsView {
         let query = self.query.borrow().clone();
         let page = self.page.get();
         let items = visible_items(page, &query);
+        let q = query.trim();
 
-        if !query.trim().is_empty() {
+        if !q.is_empty() {
             let title = Label::new(Some("Search"));
             title.add_css_class("vaanam-settings-page-title");
             title.set_xalign(0.0);
+            crate::a11y::role(&title, gtk4::AccessibleRole::Heading);
             self.right_box.append(&title);
         } else {
             let title = Label::new(Some(page_title(page)));
             title.add_css_class("vaanam-settings-page-title");
             title.set_xalign(0.0);
+            crate::a11y::role(&title, gtk4::AccessibleRole::Heading);
             self.right_box.append(&title);
         }
 
-        if items.is_empty() {
+        let show_keys = (page == Page::Keys && q.is_empty())
+            || (!q.is_empty() && q.chars().count() >= 2);
+        let keys_box = if show_keys {
+            let weak = self.weak.borrow().clone();
+            let emit: Rc<dyn Fn(&str, &str)> = Rc::new(move |what: &str, id: &str| {
+                if let Some(view) = weak.upgrade() {
+                    view.emit_change(what, serde_json::json!(id));
+                }
+            });
+            crate::keysview::build(q, emit)
+        } else {
+            None
+        };
+
+        let show_profiles = (page == Page::Profiles && q.is_empty()) || q.chars().count() >= 2;
+        let (profiles_box, workspaces_box) = if show_profiles {
+            let root = self.root_value.borrow().clone();
+            let lists = self.lists.borrow().clone();
+            let back = self.back.borrow().clone();
+            let weak = self.weak.borrow().clone();
+            let emit: Rc<dyn Fn(&str, serde_json::Value)> =
+                Rc::new(move |what: &str, value: serde_json::Value| {
+                    if let Some(view) = weak.upgrade() {
+                        if what == "@prof:redraw" {
+                            let weak2 = Rc::downgrade(&view);
+                            crate::timers::idle_add_local_once(move || {
+                                if let Some(v) = weak2.upgrade() {
+                                    v.rebuild();
+                                }
+                            });
+                        } else {
+                            view.emit_change(what, value);
+                        }
+                    }
+                });
+            let pb = crate::profview::build(&root, &query, &lists, back, emit.clone());
+            let wb = crate::wsview::build(
+                &crate::wsglue::items(),
+                crate::wsglue::undo_name(),
+                &query,
+                emit,
+            );
+            (pb, wb)
+        } else {
+            (None, None)
+        };
+
+        if items.is_empty()
+            && keys_box.is_none()
+            && profiles_box.is_none()
+            && workspaces_box.is_none()
+        {
             let nothing = Label::new(Some("Nothing found"));
             nothing.add_css_class("vaanam-settings-nothing");
             nothing.set_xalign(0.0);
@@ -702,6 +1000,7 @@ impl SettingsView {
             let group_title = Label::new(Some(&group_name.to_uppercase()));
             group_title.add_css_class("vaanam-settings-group-title");
             group_title.set_xalign(0.0);
+            crate::a11y::role(&group_title, gtk4::AccessibleRole::Heading);
             self.right_box.append(&group_title);
 
             let card = GtkBox::new(Orientation::Vertical, 0);
@@ -712,6 +1011,16 @@ impl SettingsView {
                 card.append(&row);
             }
             self.right_box.append(&card);
+        }
+
+        if let Some(kb) = keys_box {
+            self.right_box.append(&kb);
+        }
+        if let Some(pb) = profiles_box {
+            self.right_box.append(&pb);
+        }
+        if let Some(wb) = workspaces_box {
+            self.right_box.append(&wb);
         }
     }
 
@@ -760,7 +1069,7 @@ impl SettingsView {
             let reset = Button::new();
             reset.add_css_class("vaanam-settings-reset");
             reset.set_label("\u{21ba}");
-            set_accessible_label(&reset, &format!("Reset {}", item.label));
+            crate::a11y::name(&reset, &format!("Reset {}", item.label));
             let weak = self.weak.borrow().clone();
             let key = item.key;
             reset.connect_clicked(move |_| {
@@ -787,7 +1096,7 @@ impl SettingsView {
             Kind::Switch => {
                 let sw = Switch::new();
                 sw.set_active(shown.as_bool().unwrap_or(false));
-                set_accessible_label(&sw, item.label);
+                crate::a11y::name(&sw, item.label);
                 let weak = self.weak.borrow().clone();
                 let key = item.key;
                 sw.connect_active_notify(move |s| {
@@ -815,12 +1124,14 @@ impl SettingsView {
                 scale.set_hexpand(false);
                 let val = shown.as_f64().unwrap_or(*min);
                 scale.set_value(val);
-                set_accessible_label(&scale, item.label);
+                crate::a11y::name(&scale, item.label);
 
                 let value_label = Label::new(Some(&slider_text(item, shown)));
                 value_label.add_css_class("vaanam-settings-value");
                 value_label.set_xalign(0.0);
                 value_label.set_size_request(64, -1);
+                let shown_text = slider_text(item, shown);
+                scale.update_property(&[gtk4::accessible::Property::ValueText(&shown_text)]);
 
                 let weak = self.weak.borrow().clone();
                 let key = item.key;
@@ -835,6 +1146,7 @@ impl SettingsView {
                         let v = s.value();
                         let text = slider_text(item_ref, &serde_json::json!(v));
                         value_label_c.set_text(&text);
+                        s.update_property(&[gtk4::accessible::Property::ValueText(&text)]);
                         view.queue_slider_change(key, v);
                     }
                 });
@@ -865,7 +1177,8 @@ impl SettingsView {
                     if val == current {
                         btn.add_css_class("vaanam-settings-choice-active");
                     }
-                    set_accessible_label(&btn, label);
+                    crate::a11y::name(&btn, &format!("{}: {}", item.label, label));
+                    crate::a11y::pressed(&btn, val == current);
                     let weak = self.weak.borrow().clone();
                     let key = item.key;
                     let val_s = val.to_string();
@@ -893,7 +1206,7 @@ impl SettingsView {
                 entry.add_css_class("vaanam-settings-text");
                 entry.set_size_request(TEXT_W, -1);
                 entry.set_text(shown.as_str().unwrap_or(""));
-                set_accessible_label(&entry, item.label);
+                crate::a11y::name(&entry, item.label);
                 let weak = self.weak.borrow().clone();
                 let key = item.key;
                 let entry_c = entry.clone();
@@ -932,15 +1245,14 @@ impl SettingsView {
             }
             Kind::Font => {
                 let fonts = self.fonts.borrow().clone();
-                let refs: Vec<&str> = fonts.iter().map(|s| s.as_str()).collect();
+                let current = shown.as_str().unwrap_or("");
+                let (list, idx) = font_choice(&fonts, current, crate::os::default_font());
+                let refs: Vec<&str> = list.iter().map(|s| s.as_str()).collect();
                 let dropdown = DropDown::from_strings(&refs);
                 dropdown.set_enable_search(true);
                 dropdown.set_size_request(TEXT_W, -1);
-                let current = shown.as_str().unwrap_or("");
-                if let Some(idx) = fonts.iter().position(|f| f == current) {
-                    dropdown.set_selected(idx as u32);
-                }
-                set_accessible_label(&dropdown, item.label);
+                dropdown.set_selected(idx as u32);
+                crate::a11y::drop_name(&dropdown, item.label);
 
                 let preview = Label::new(None);
                 preview.add_css_class("vaanam-settings-font-preview");
@@ -949,7 +1261,7 @@ impl SettingsView {
 
                 let weak = self.weak.borrow().clone();
                 let key = item.key;
-                let fonts_c = fonts.clone();
+                let fonts_c = list.clone();
                 let preview_c = preview.clone();
                 dropdown.connect_selected_notify(move |d| {
  crate::crash::guard("selected_notify", || {
@@ -974,7 +1286,7 @@ impl SettingsView {
                     Control::Font {
                         dropdown: dropdown.clone(),
                         preview: preview.clone(),
-                        fonts,
+                        fonts: list,
                     },
                 );
                 col_box.upcast()
@@ -1004,6 +1316,36 @@ impl SettingsView {
                 );
                 flow.upcast()
             }
+            Kind::Scheme => {
+                let current = shown.as_str().unwrap_or("");
+                let first = if item.key == "colours" {
+                    "Colours of the sky"
+                } else {
+                    "The same as always"
+                };
+                let schemes = self.lists.borrow().schemes.clone();
+                let weak = self.weak.borrow().clone();
+                let key = item.key;
+                let on_pick: Rc<dyn Fn(&str)> = Rc::new(move |id: &str| {
+                    if let Some(view) = weak.upgrade() {
+                        if view.suppress.get() {
+                            return;
+                        }
+                        view.emit_change(key, serde_json::json!(id));
+                    }
+                });
+                let box_widget = crate::profview::scheme_choice(
+                    current,
+                    first,
+                    &schemes,
+                    item.label,
+                    on_pick,
+                );
+                self.controls
+                    .borrow_mut()
+                    .insert(item.key.to_string(), Control::Scheme);
+                box_widget.upcast()
+            }
         }
     }
 
@@ -1014,7 +1356,8 @@ impl SettingsView {
             btn.add_css_class("vaanam-settings-sky-current");
         }
         btn.set_size_request(SKY_CARD_W + 8, SKY_CARD_H + 28);
-        set_accessible_label(&btn, label);
+        crate::a11y::name(&btn, &format!("Sky: {}", label));
+        crate::a11y::pressed(&btn, current);
 
         let content = GtkBox::new(Orientation::Vertical, 4);
         content.set_halign(Align::Center);
@@ -1112,14 +1455,60 @@ impl SettingsView {
         if self.suppress.get() {
             return;
         }
-        {
+        if !key.starts_with('@') {
             let mut root = self.root_value.borrow_mut();
             let _ = settings::set(&mut root, key, value.clone());
         }
+        let undo = if key == "@ws:delete" {
+            Some("undo-workspace")
+        } else if key.ends_with(":delete") {
+            Some("undo-profile")
+        } else {
+            None
+        };
+        self.undo.set(undo);
         let cb = self.change_cb.borrow().clone();
         if let Some(f) = cb {
             f(key, value);
         }
+    }
+
+    pub fn focus_name(&self) -> String {
+        match keyboard_in(&self.right_box) {
+            Some(f) => f.widget_name().to_string(),
+            None => "-".to_string(),
+        }
+    }
+
+    pub fn focus_on(&self, name: &str) -> bool {
+        let list = stops(self.right_box.upcast_ref::<gtk4::Widget>());
+        for w in list {
+            if w.widget_name() == name {
+                w.grab_focus();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn press_focus(&self) -> bool {
+        let f = match keyboard_in(&self.right_box) {
+            Some(f) => f,
+            None => return false,
+        };
+        let list = stops(self.right_box.upcast_ref::<gtk4::Widget>());
+        let mut cur: Option<gtk4::Widget> = Some(f);
+        while let Some(c) = cur {
+            if list.iter().any(|w| w == &c) {
+                if let Ok(btn) = c.downcast::<Button>() {
+                    btn.activate();
+                    return true;
+                }
+                return false;
+            }
+            cur = c.parent();
+        }
+        false
     }
 
     fn apply_control_value(&self, item: &'static Item, value: &serde_json::Value) {
@@ -1139,16 +1528,20 @@ impl SettingsView {
             } => {
                 let v = value.as_f64().unwrap_or(0.0);
                 scale.set_value(v);
-                value_label.set_text(&slider_text(item_ref, value));
+                let text = slider_text(item_ref, value);
+                value_label.set_text(&text);
+                scale.update_property(&[gtk4::accessible::Property::ValueText(&text)]);
             }
             Control::Choice { buttons } => {
                 let current = value.as_str().unwrap_or("");
                 for (val, btn) in buttons.iter() {
-                    if val == current {
+                    let active = val == current;
+                    if active {
                         btn.add_css_class("vaanam-settings-choice-active");
                     } else {
                         btn.remove_css_class("vaanam-settings-choice-active");
                     }
+                    crate::a11y::pressed(btn, active);
                 }
             }
             Control::Text { entry } => {
@@ -1160,21 +1553,35 @@ impl SettingsView {
                 fonts,
             } => {
                 let current = value.as_str().unwrap_or("");
-                if let Some(idx) = fonts.iter().position(|f| f == current) {
-                    dropdown.set_selected(idx as u32);
+                let raw = if current.trim().is_empty() {
+                    crate::os::default_font()
+                } else {
+                    current
+                };
+                let family = font_family(raw);
+                let lower = family.to_lowercase();
+                let idx = fonts
+                    .iter()
+                    .position(|f| f == family)
+                    .or_else(|| fonts.iter().position(|f| f.to_lowercase() == lower));
+                if let Some(i) = idx {
+                    dropdown.set_selected(i as u32);
                 }
                 preview.set_markup(&font_preview_markup(current));
             }
             Control::Sky { buttons } => {
                 let current = value.as_str().unwrap_or("sky");
                 for (name, btn) in buttons.iter() {
-                    if name == current {
+                    let active = name == current;
+                    if active {
                         btn.add_css_class("vaanam-settings-sky-current");
                     } else {
                         btn.remove_css_class("vaanam-settings-sky-current");
                     }
+                    crate::a11y::pressed(btn, active);
                 }
             }
+            Control::Scheme => {}
         }
     }
 
@@ -1328,5 +1735,89 @@ mod tests {
         let root = json!({});
         let v = normalize_value(&root, "fps", json!(9999)).unwrap();
         assert_eq!(v, json!(60));
+    }
+
+    #[test]
+    fn landing_finds_a_moved_rule_by_name() {
+        let names = vec![
+            "Up".to_string(),
+            "Change".to_string(),
+            "Delete".to_string(),
+        ];
+        assert_eq!(landing(&names, Some("Up"), true, None, 2), Some(0));
+    }
+
+    #[test]
+    fn landing_gone_own_name_is_none() {
+        let names = vec!["A".to_string(), "B".to_string(), "C".to_string()];
+        assert_eq!(landing(&names, Some("gone"), true, None, 1), None);
+    }
+
+    #[test]
+    fn landing_type_name_at_same_number_stays() {
+        let names = vec!["GtkText".to_string(), "B".to_string()];
+        assert_eq!(landing(&names, Some("GtkText"), false, None, 0), Some(0));
+    }
+
+    #[test]
+    fn landing_type_name_moved_away_is_none() {
+        let names = vec!["B".to_string(), "GtkText".to_string()];
+        assert_eq!(landing(&names, Some("GtkText"), false, None, 0), None);
+    }
+
+    #[test]
+    fn landing_own_name_that_moved_is_found() {
+        let names = vec!["B".to_string(), "A".to_string()];
+        assert_eq!(landing(&names, Some("A"), true, None, 0), Some(1));
+    }
+
+    #[test]
+    fn landing_prefers_undo_after_a_delete() {
+        let names = vec!["A".to_string(), "undo-profile".to_string(), "B".to_string()];
+        assert_eq!(landing(&names, Some("B"), true, Some("undo-profile"), 2), Some(1));
+    }
+
+    #[test]
+    fn landing_prefers_the_undo_of_the_right_kind() {
+        let names = vec![
+            "undo-profile".to_string(),
+            "undo-workspace".to_string(),
+            "A".to_string(),
+        ];
+        assert_eq!(
+            landing(&names, Some("A"), true, Some("undo-workspace"), 2),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn landing_of_an_empty_list_is_none() {
+        assert_eq!(landing(&[], Some("A"), true, None, 0), None);
+        assert_eq!(landing(&[], None, false, Some("undo-profile"), 0), None);
+    }
+
+    #[test]
+    fn font_choice_finds_family() {
+        let fonts = vec!["Ubuntu Mono".to_string(), "Hack".to_string()];
+        let (list, idx) = font_choice(&fonts, "Ubuntu Mono 13", "Ubuntu Mono 13");
+        assert_eq!(idx, 0);
+        assert_eq!(list, fonts);
+        let (list, idx) = font_choice(&fonts, "", "Ubuntu Mono 13");
+        assert_eq!(idx, 0);
+        assert_eq!(list, fonts);
+        let (list, idx) = font_choice(&fonts, "ubuntu mono", "Ubuntu Mono 13");
+        assert_eq!(idx, 0);
+        assert_eq!(list, fonts);
+        let (list, idx) = font_choice(&fonts, "Hack", "Ubuntu Mono 13");
+        assert_eq!(idx, 1);
+        assert_eq!(list, fonts);
+    }
+
+    #[test]
+    fn font_choice_prepends_unknown() {
+        let fonts = vec!["Ubuntu Mono".to_string()];
+        let (list, idx) = font_choice(&fonts, "Fira Code 12", "Ubuntu Mono 13");
+        assert_eq!(idx, 0);
+        assert_eq!(list, vec!["Fira Code".to_string(), "Ubuntu Mono".to_string()]);
     }
 }

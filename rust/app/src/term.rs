@@ -13,7 +13,6 @@ use gtk4::{gdk, pango};
 use vte4::prelude::*;
 
 const PCRE2_MULTILINE: u32 = 0x00000400;
-const PCRE2_CASELESS: u32 = 0x00000008;
 const URL_PATTERN: &str = r#"(?:https?|file)://[^\s<>"'`]+"#;
 
 use crate::badges::Badges;
@@ -22,6 +21,7 @@ use crate::config::Config;
 use crate::decide::{self, Verdict};
 use crate::dropin;
 use crate::ghost::Ghost;
+use crate::place;
 use crate::shellint;
 use crate::suggest::SuggestEngine;
 use crate::themes;
@@ -67,13 +67,19 @@ pub struct Term {
     #[allow(dead_code)]
     last_activity: Rc<Cell<f64>>,
     pid: Rc<Cell<i32>>,
-    start_dir: RefCell<Option<String>>,
+    start_dir: Rc<RefCell<Option<String>>>,
+    track: Rc<RefCell<crate::place::Track>>,
+    far_pid: Rc<Cell<i32>>,
     #[allow(dead_code)]
     refresh_pending: Rc<Cell<bool>>,
     spawned: Rc<Cell<bool>>,
     closed: Rc<Cell<bool>>,
-    /// The last folder that the shell named, and if it is a folder on this machine.
-    dir_known: RefCell<Option<(String, bool)>>,
+    /// The pty of a shell that was lent to another window.
+    lent: RefCell<Option<vte4::Pty>>,
+    /// The real pty of a shell that was lent while the relay was on.
+    lent_real: RefCell<Option<std::os::fd::OwnedFd>>,
+    /// What the relay still held when the shell was lent.
+    lent_carry: RefCell<crate::carry::Carry>,
     key_buf: Rc<RefCell<Option<String>>>,
     log: Rc<RefCell<cmdlog::Log>>,
     shell_cbs: Rc<RefCell<Vec<Box<dyn Fn(&ShellEv)>>>>,
@@ -87,8 +93,19 @@ pub struct Term {
     paste_guard: Rc<RefCell<dropin::PasteGuard>>,
     paste_guard_enabled: Cell<bool>,
     hooked: Rc<Cell<bool>>,
+    taught: Rc<Cell<bool>>,
     jump_gen: Rc<Cell<u64>>,
     jump_tick: Rc<RefCell<Option<gtk4::TickCallbackId>>>,
+    dress: crate::textlook::Dress,
+    lines: Cell<i64>,
+    spare_on: Cell<[bool; 2]>,
+    wire: Rc<crate::proglue::Wire>,
+    /// The spawn that waits for the window to be mapped, so that the shell can start before that.
+    start_now: RefCell<Option<Rc<dyn Fn()>>>,
+    titles: Rc<RefCell<crate::progtitle::Titles>>,
+    titles_on: Cell<bool>,
+    own_program: Rc<Cell<bool>>,
+    _alive: crate::timers::Alive,
 }
 
 #[derive(Clone)]
@@ -111,6 +128,7 @@ struct SpawnCtx {
     closed: Rc<Cell<bool>>,
     term: vte4::Terminal,
     key: usize,
+    wire: Rc<crate::proglue::Wire>,
 }
 
 static HOOKS_FAILED: AtomicBool = AtomicBool::new(false);
@@ -132,7 +150,9 @@ fn spawn_async(
     dir: &str,
     hooked: bool,
     restart: Option<Restart>,
+    wire: &Rc<crate::proglue::Wire>,
 ) {
+    crate::startline::once("shell process asked for");
     let key = term.as_ptr() as usize;
     SPAWN_INFO.with(|m| {
         m.borrow_mut().insert(
@@ -151,6 +171,7 @@ fn spawn_async(
         closed: closed.clone(),
         term: term.clone(),
         key,
+        wire: wire.clone(),
     });
     use glib::translate::{IntoGlib, ToGlibPtr};
     let argv_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
@@ -213,9 +234,10 @@ unsafe extern "C" fn spawn_cb(
             .map(|info| info.argv)
             .unwrap_or_default();
         let text = format!(
-            "[vaanam] the shell could not start: {}. Command: {}\r\n[vaanam] close this tab with Ctrl+Shift+W\r\n",
-            msg, argv
+            "[vaanam] the shell could not start: {}. Command: {}\r\n{}",
+            msg, argv, close_hint()
         );
+        ctx.wire.feed_first(&ctx.term);
         ctx.term.feed(text.as_bytes());
         return;
     }
@@ -224,8 +246,12 @@ unsafe extern "C" fn spawn_cb(
         return;
     }
     ctx.pid.set(pid as i32);
+    crate::startline::once("shell process runs");
     if let Some(pty) = ctx.term.pty() {
         crate::anchor::hold(pid as i32, pty.fd());
+        ctx.wire.engage(&ctx.term, pty.fd());
+    } else {
+        ctx.wire.feed_first(&ctx.term);
     }
 }
 
@@ -246,14 +272,76 @@ fn hang_up(pid: i32) {
     }
 }
 
-fn transparent() -> gdk::RGBA {
-    gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
+/// The place of a pane: local folder or a far host, from the process tree and the terminal's folder.
+fn place_now(
+    term: &vte4::Terminal,
+    pid: i32,
+    track: &RefCell<place::Track>,
+    far_pid: &Cell<i32>,
+    start_dir: Option<String>,
+    typed: Option<&str>,
+) -> place::Place {
+    let scan = place::scan(pid, typed);
+    far_pid.set(scan.front.as_ref().map_or(0, |f| f.pid));
+    let uri = term.current_directory_uri().map(|u| u.to_string());
+    let shell_dir = crate::os::pid_cwd(pid);
+    let inner_dir = crate::os::pid_cwd(scan.inner).filter(|s| !s.is_empty());
+    let names = [glib::host_name().to_string()];
+    let is_dir = |p: &str| crate::disk::is_dir(p);
+    let real = |p: &str| {
+        crate::disk::ask(p, |q| {
+            std::fs::canonicalize(q)
+                .ok()
+                .and_then(|p| p.to_str().map(str::to_string))
+        })
+        .flatten()
+    };
+    let facts = place::Facts {
+        scan: &scan,
+        uri: uri.as_deref(),
+        shell_dir,
+        inner_dir,
+        start_dir,
+        names: &names[..],
+        is_dir: &is_dir,
+        real: &real,
+    };
+    track.borrow_mut().place(&facts)
 }
 
-/// The colour of the ground, but clear, so the sky stays visible. VTE writes inverted text (status bars) in this
-/// colour: without it that text was black, hard to read on a light theme.
-fn clear_ground(bg: [f32; 3]) -> gdk::RGBA {
-    gdk::RGBA::new(bg[0], bg[1], bg[2], 0.0)
+/// True when the pane shows a full-screen program: the second screen, or a program
+/// that draws the screen itself (raw mode, one page of scrollback, a command runs).
+fn away(term: &vte4::Terminal, wire: &crate::proglue::Wire, log: &RefCell<cmdlog::Log>) -> bool {
+    if wire.second_screen() {
+        return true;
+    }
+    if wire.has_relay() {
+        return false;
+    }
+    if log.borrow().at_prompt() {
+        return false;
+    }
+    if !wire.raw(term) {
+        return false;
+    }
+    let (lo, upper) = rows_total(term);
+    let page = page_rows(term);
+    upper - lo <= page + 0.5
+}
+
+/// The line that tells how to close the tab, or nothing when the action has no key.
+fn close_hint() -> String {
+    let mac = crate::os::is_mac();
+    let close_key = crate::keymap::pretty(&crate::keymap::first_key("close-pane", mac), mac);
+    if close_key.is_empty() {
+        String::new()
+    } else {
+        format!("[vaanam] close this tab with {}\r\n", close_key)
+    }
+}
+
+fn transparent() -> gdk::RGBA {
+    gdk::RGBA::new(0.0, 0.0, 0.0, 0.0)
 }
 
 /// True when VTE counts the vadjustment in pixels (scroll-unit-is-pixels).
@@ -354,6 +442,11 @@ fn base_row(t: &vte4::Terminal) -> i64 {
     base
 }
 
+/// First row that is still in the scrollback, in the same count as the cursor row.
+pub fn first_row(t: &vte4::Terminal) -> i64 {
+    base_row(t)
+}
+
 /// First visible row as a fraction, in the same count as the cursor row.
 pub fn top_row(t: &vte4::Terminal) -> f64 {
     adj_rows(t).map_or(0.0, |(v, _, _)| v + base_row(t) as f64)
@@ -389,6 +482,27 @@ pub fn page_rows(t: &vte4::Terminal) -> f64 {
     } else {
         p
     }
+}
+
+/// First row of a line that VTE wrapped: go up while the row above flows into this one.
+fn line_start(term: &vte4::Terminal, row: i64) -> i64 {
+    let cols = term.column_count();
+    if cols <= 0 {
+        return row;
+    }
+    let floor = rows_total(term).0 as i64;
+    let mut r = row;
+    let mut steps = 0;
+    while r > floor && steps < 60 {
+        let (text, _len) = term.text_range_format(vte4::Format::Text, r - 1, 0, r, 1);
+        let s = text.map(|t| t.to_string()).unwrap_or_default();
+        if s.contains('\n') {
+            break;
+        }
+        r -= 1;
+        steps += 1;
+    }
+    r
 }
 
 /// The width changed and VTE wrapped the text anew: look for the prompts again in the last rows.
@@ -547,11 +661,6 @@ pub fn last_link_in(text: &str) -> Option<String> {
     last
 }
 
-fn rgba(hex: &str) -> gdk::RGBA {
-    let c = themes::hex_rgb(hex);
-    gdk::RGBA::new(c[0], c[1], c[2], 1.0)
-}
-
 fn hex_val(b: u8) -> Option<u8> {
     match b {
         b'0'..=b'9' => Some(b - b'0'),
@@ -635,6 +744,41 @@ fn risk_gate(
     match pending {
         Some((prev, age)) if prev == line && age <= 6.0 => false,
         _ => true,
+    }
+}
+
+/// The stricter of two decisions: Block beats Confirm beats Allow, and a
+/// higher level wins inside one verdict.
+fn stricter(a: decide::Decision, b: decide::Decision) -> decide::Decision {
+    let rank = |d: &decide::Decision| match d.verdict {
+        Verdict::Block => 2,
+        Verdict::Confirm => 1,
+        Verdict::Allow => 0,
+    };
+    let (ra, rb) = (rank(&a), rank(&b));
+    if ra != rb {
+        return if ra > rb { a } else { b };
+    }
+    if a.level >= b.level {
+        a
+    } else {
+        b
+    }
+}
+
+/// The label and folder of a far place for the log: host with `>hop`, or
+/// "this computer" for a local place (root shell after `sudo -s`).
+fn far_label_folder(place: &place::Place) -> (String, Option<String>) {
+    match place {
+        place::Place::Far(f) => {
+            let mut label = f.host.clone();
+            if let Some(hop) = &f.hop {
+                label.push('>');
+                label.push_str(hop);
+            }
+            (label, f.path.clone())
+        }
+        place::Place::Local(p) => ("this computer".to_string(), p.clone()),
     }
 }
 
@@ -728,6 +872,8 @@ impl Term {
         engine: Rc<RefCell<SuggestEngine>>,
     ) -> Rc<Term> {
         let term = vte4::Terminal::new();
+        let alive = crate::timers::one("vte");
+        term.add_weak_ref_notify_local(move || drop(alive));
         term.set_hexpand(true);
         term.set_vexpand(true);
 
@@ -752,13 +898,10 @@ impl Term {
             term.set_audible_bell(false);
         }));
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_bold_is_bright(false);
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            term.set_cell_height_scale(if crate::omarchy::here() { 1.0 } else { 1.12 });
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_enable_bidi(false);
+        }));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            term.set_word_char_exceptions(crate::textglue::WORD_CHARS);
         }));
         if term.find_property("scroll-unit-is-pixels").is_some() {
             let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -768,6 +911,14 @@ impl Term {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             term.set_enable_fallback_scrolling(true);
         }));
+
+        let wire = crate::proglue::Wire::new(cfg);
+        wire.attach_keys(&term);
+
+        let pid = Rc::new(Cell::new(0));
+        let track: Rc<RefCell<place::Track>> = Rc::new(RefCell::new(place::Track::default()));
+        let far_pid: Rc<Cell<i32>> = Rc::new(Cell::new(0));
+        let start_dir: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
 
         match vte4::Regex::for_match(URL_PATTERN, PCRE2_MULTILINE) {
             Ok(re) => {
@@ -780,22 +931,32 @@ impl Term {
         }
 
         {
-            let term_c = term.clone();
+            let term_w = term.downgrade();
+            let pid_c = pid.clone();
+            let track_c = track.clone();
+            let far_pid_c = far_pid.clone();
+            let start_dir_c = start_dir.clone();
             let click = gtk4::GestureClick::new();
             click.set_button(1);
             click.set_propagation_phase(gtk4::PropagationPhase::Capture);
-            click.connect_pressed(move |gesture, _n_press, x, y| {
+            click.connect_pressed(move |gesture, n_press, x, y| {
  crate::crash::guard("pressed", || {
+                let Some(term_c) = term_w.upgrade() else { return; };
                 let state = gesture
                     .current_event()
                     .map(|e| e.modifier_state())
                     .unwrap_or(gdk::ModifierType::empty());
-                let mac = crate::os::is_mac();
                 let ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
                 let cmd = state.contains(gdk::ModifierType::SUPER_MASK)
                     || state.contains(gdk::ModifierType::META_MASK);
-                let open = if mac { cmd } else { ctrl };
+                let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+                let alt = state.contains(gdk::ModifierType::ALT_MASK);
+                let open = crate::userkeysglue::opens_link(ctrl, shift, alt, cmd);
                 if !open {
+                    let shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+                    if !ctrl && !shift && !cmd {
+                        crate::textglue::before_word_click(&term_c, n_press, x, y);
+                    }
                     return;
                 }
                 let mut uri: Option<String> = None;
@@ -815,16 +976,27 @@ impl Term {
                         }
                     }
                 }
+                let place = place_now(
+                    &term_c,
+                    pid_c.get(),
+                    &track_c,
+                    &far_pid_c,
+                    start_dir_c.borrow().clone(),
+                    None,
+                );
+                let is_far = place.far().is_some();
                 if let Some(u) = uri {
                     let u = trim_link(&u).to_string();
-                    if u.starts_with("http://")
-                        || u.starts_with("https://")
-                        || u.starts_with("file://")
-                    {
+                    let is_http = u.starts_with("http://") || u.starts_with("https://");
+                    let is_file = u.starts_with("file://");
+                    if is_http || (is_file && !is_far) {
                         gesture.set_state(gtk4::EventSequenceState::Claimed);
                         open_uri(&term_c, &u);
                         return;
                     }
+                }
+                if is_far {
+                    return;
                 }
                 // No link under the pointer: try a file name.
                 let cols = term_c.column_count();
@@ -855,10 +1027,7 @@ impl Term {
                 if cands.is_empty() {
                     return;
                 }
-                let cwd = term_c
-                    .current_directory_uri()
-                    .and_then(|u| uri_to_path(&u.to_string()))
-                    .unwrap_or_default();
+                let cwd = place.local().unwrap_or("").to_string();
                 let home = std::env::var("HOME").unwrap_or_default();
                 let path = match crate::peek::resolve(&cands, &cwd, &home) {
                     Some(p) => p,
@@ -938,11 +1107,12 @@ impl Term {
         let risk_last: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
 
         // Contents changed -> Output activity, throttled to 50 ms.
-        let out_cbs = activity_cbs.clone();
+        let out_cbs = Rc::downgrade(&activity_cbs);
         let last_activity = Rc::new(Cell::new(0.0f64));
         let last_activity_cb = last_activity.clone();
         term.connect_contents_changed(move |_t| {
  crate::crash::guard("contents_changed", || {
+            let Some(out_cbs) = out_cbs.upgrade() else { return; };
             let now = glib::monotonic_time() as f64 / 1_000_000.0;
             if now - last_activity_cb.get() < 0.05 {
                 return;
@@ -955,22 +1125,25 @@ impl Term {
 });
 
         // Bell.
-        let bell_cbs = activity_cbs.clone();
+        let bell_cbs = Rc::downgrade(&activity_cbs);
         term.connect_bell(move |_t| {
  crate::crash::guard("bell", || {
+            let Some(bell_cbs) = bell_cbs.upgrade() else { return; };
             for cb in bell_cbs.borrow().iter() {
                 cb(Activity::Bell);
             }
         });
 });
 
-        let pid = Rc::new(Cell::new(0));
+        let titles = Rc::new(RefCell::new(crate::progtitle::Titles::default()));
+        let own_program = Rc::new(Cell::new(false));
 
         // Child exited.
-        let exit_cbs = exited_cbs.clone();
+        let exit_cbs = Rc::downgrade(&exited_cbs);
         let pid_c = pid.clone();
         let closed = Rc::new(Cell::new(false));
         let closed_c = closed.clone();
+        let wire_exit = Rc::downgrade(&wire);
         term.connect_child_exited(move |t, status| {
  crate::crash::guard("child_exited", || {
             let key = t.as_ptr() as usize;
@@ -989,13 +1162,15 @@ impl Term {
                     let already = info.restart.is_none();
                     if restart_without_hooks(info.hooked, elapsed, status, already) {
                         if let Some(r) = info.restart {
-                            eprintln!(
-                                "vaanam-rs: shell hooks failed (status {}), started without them",
-                                status
-                            );
-                            HOOKS_FAILED.store(true, Ordering::Relaxed);
-                            spawn_async(t, &pid_c, &closed_c, &r.argv, &r.env, &r.dir, false, None);
-                            return;
+                            if let Some(wire_exit) = wire_exit.upgrade() {
+                                eprintln!(
+                                    "vaanam-rs: shell hooks failed (status {}), started without them",
+                                    status
+                                );
+                                HOOKS_FAILED.store(true, Ordering::Relaxed);
+                                spawn_async(t, &pid_c, &closed_c, &r.argv, &r.env, &r.dir, false, None, &wire_exit);
+                                return;
+                            }
                         }
                     }
                     // A program of `-e` may be short; then the window closes, unless it did not start (126, 127).
@@ -1006,21 +1181,36 @@ impl Term {
                             elapsed, status
                         );
                         let text = format!(
-                            "[vaanam] the shell ended at once (status {}). Command: {}\r\n[vaanam] close this tab with Ctrl+Shift+W\r\n",
-                            status, info.argv
+                            "[vaanam] the shell ended at once (status {}). Command: {}\r\n{}",
+                            status, info.argv, close_hint()
                         );
                         t.feed(text.as_bytes());
                         return;
                     }
                 }
             }
-            for cb in exit_cbs.borrow().iter() {
-                cb();
+            if let Some(exit_cbs) = exit_cbs.upgrade() {
+                for cb in exit_cbs.borrow().iter() {
+                    cb();
+                }
             }
         });
 });
 
-        // Title changes are not needed for stage 1 beyond title() polling.
+        {
+            let titles_c = titles.clone();
+            let own_c = own_program.clone();
+            let pid_c = pid.clone();
+            term.connect_window_title_changed(move |t| {
+                crate::crash::guard("window_title", || {
+                    let raw = t.window_title().map(|s| s.to_string()).unwrap_or_default();
+                    let pid = pid_c.get();
+                    let by_shell = !own_c.get()
+                        && (pid <= 0 || crate::os::foreground_pid(pid) == Some(pid));
+                    titles_c.borrow_mut().changed(&raw, by_shell);
+                });
+            });
+        }
 
         let ghost = Ghost::new(&term, engine, pid.clone());
 
@@ -1036,11 +1226,14 @@ impl Term {
         key_ctl.set_propagation_phase(gtk4::PropagationPhase::Capture);
         let key_buf: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(Some(String::new())));
         {
-            let ghost_key = ghost.clone();
+            let ghost_key = Rc::downgrade(&ghost);
             let buf_key = key_buf.clone();
             let pending_key = risk_pending.clone();
             let typed_key = typed_at_enter.clone();
+            let key_cbs = Rc::downgrade(&key_cbs);
             key_ctl.connect_key_pressed(move |_ctl, keyval, _keycode, state| crate::crash::guard("key_pressed", || {
+                let Some(ghost_key) = ghost_key.upgrade() else { return glib::Propagation::Proceed; };
+                let Some(key_cbs) = key_cbs.upgrade() else { return glib::Propagation::Proceed; };
                 for cb in key_cbs.borrow().iter() {
                     cb(Activity::Key);
                 }
@@ -1089,17 +1282,47 @@ impl Term {
         let badges = Badges::new(&term);
         badges.set_enabled(cfg.badges);
         badges.set_colors(theme.fg, theme.accent);
+        {
+            let term_w = term.downgrade();
+            let wire_w = Rc::downgrade(&wire);
+            let log_w = Rc::downgrade(&log);
+            badges.set_away(move || {
+                let term = match term_w.upgrade() {
+                    Some(t) => t,
+                    None => return false,
+                };
+                let wire = match wire_w.upgrade() {
+                    Some(w) => w,
+                    None => return false,
+                };
+                let log = match log_w.upgrade() {
+                    Some(l) => l,
+                    None => return false,
+                };
+                away(&term, &wire, &log)
+            });
+        }
+        {
+            let badges_w = Rc::downgrade(&badges);
+            wire.connect_screen(move || {
+                if let Some(b) = badges_w.upgrade() {
+                    b.place_soon();
+                }
+            });
+        }
 
         let hooked: Rc<Cell<bool>> = Rc::new(Cell::new(false));
+        let taught: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let prompt_seen: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let no_events_started: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         {
             let hooked_c = hooked.clone();
             let prompt_c = prompt_seen.clone();
             let started_c = no_events_started.clone();
-            let ghost_c = ghost.clone();
+            let ghost_c = Rc::downgrade(&ghost);
             term.connect_contents_changed(move |_t| {
  crate::crash::guard("contents_changed", || {
+                let Some(ghost_c) = ghost_c.upgrade() else { return; };
                 if !hooked_c.get() || started_c.get() {
                     return;
                 }
@@ -1128,25 +1351,72 @@ impl Term {
         scroller.set_hexpand(true);
         scroller.set_vexpand(true);
         scroller.set_child(Some(&term));
+        // The ScrolledWindow gives the terminal a new adjustment: listen to that one.
+        badges.follow_scroll();
 
         let overlay = gtk4::Overlay::new();
         overlay.set_hexpand(true);
         overlay.set_vexpand(true);
-        overlay.set_child(Some(&scroller));
+        let layer = crate::piclayer::Layer::new(&term);
+        overlay.set_child(Some(layer.below()));
+        overlay.add_overlay(&scroller);
+        overlay.set_measure_overlay(&scroller, true);
+        overlay.add_overlay(layer.widget());
+        wire.set_layer(layer);
         overlay.add_overlay(badges.sizer());
         overlay.add_overlay(badges.widget());
         overlay.add_overlay(ghost.label());
 
-        let refresh_pending = Rc::new(Cell::new(false));
         {
-            let ghost_c = ghost.clone();
+            let wire_w = Rc::downgrade(&wire);
+            badges.sizer().connect_resize(move |_w, _width, _height| {
+                crate::crash::guard("sizer resize", || {
+                    if let Some(w) = wire_w.upgrade() {
+                        if let Some(l) = w.layer() {
+                            l.settle_width();
+                        }
+                        w.size_changed();
+                    }
+                    let w2 = wire_w.clone();
+                    crate::timers::idle_add_local_once(move || {
+                        if let Some(w) = w2.upgrade() {
+                            w.size_changed();
+                        }
+                    });
+                });
+            });
+        }
+        {
+            let wire_w = Rc::downgrade(&wire);
+            term.connect_char_size_changed(move |_t, _w, _h| {
+                crate::crash::guard("char size", || {
+                    let w2 = wire_w.clone();
+                    crate::timers::idle_add_local_once(move || {
+                        if let Some(w) = w2.upgrade() {
+                            w.size_changed();
+                        }
+                    });
+                });
+            });
+        }
+
+        let refresh_pending = Rc::new(Cell::new(false));
+        let last_away = Rc::new(Cell::new(false));
+        let last_cursor = Rc::new(Cell::new(-1i64));
+        {
+            let ghost_c = Rc::downgrade(&ghost);
             let pending = refresh_pending.clone();
             let log_c = log.clone();
             let last_cols_c = last_cols.clone();
             let term_w = term.downgrade();
-            let badges_r = badges.clone();
+            let badges_r = Rc::downgrade(&badges);
+            let wire_w = Rc::downgrade(&wire);
+            let away_c = last_away.clone();
+            let last_cursor_c = last_cursor.clone();
             term.connect_contents_changed(move |_t| {
  crate::crash::guard("contents_changed", || {
+                let Some(ghost_c) = ghost_c.upgrade() else { return; };
+                let Some(badges_r) = badges_r.upgrade() else { return; };
                 if pending.get() {
                     return;
                 }
@@ -1157,15 +1427,23 @@ impl Term {
                 let lc = last_cols_c.clone();
                 let tw = term_w.clone();
                 let bd = badges_r.clone();
+                let ww = wire_w.clone();
+                let la = away_c.clone();
+                let lcur = last_cursor_c.clone();
                 crate::timers::timeout_add_local_once(Duration::from_millis(14), move || {
                     p.set(false);
                     if let Some(tc) = tw.upgrade() {
+                        let cur = tc.cursor_position().1;
+                        if cur != lcur.get() {
+                            lcur.set(cur);
+                            bd.place_soon();
+                        }
                         let cols = tc.column_count();
                         if cols != lc.get() {
                             lc.set(cols);
                             l.borrow_mut().forget_rows();
-                            if l.borrow().running().is_none() {
-                                let row = tc.cursor_position().1;
+                            if l.borrow().at_prompt() {
+                                let row = line_start(&tc, tc.cursor_position().1);
                                 l.borrow_mut().set_prompt_row(row);
                                 let recs_n = l.borrow().recs().len();
                                 let prompts_n = l.borrow().prompt_rows_len();
@@ -1177,14 +1455,14 @@ impl Term {
                                     move || {
                                         if let Some(tc2) = tw2.upgrade() {
                                             let lg = l2.borrow();
-                                            if lg.running().is_some()
+                                            if !lg.at_prompt()
                                                 || lg.recs().len() != recs_n
                                                 || lg.prompt_rows_len() != prompts_n
                                             {
                                                 return;
                                             }
                                             drop(lg);
-                                            let row2 = tc2.cursor_position().1;
+                                            let row2 = line_start(&tc2, tc2.cursor_position().1);
                                             l2.borrow_mut().set_prompt_row(row2);
                                             find_prompts_again(&tc2, &l2);
                                             refresh_badges_now(&tc2, &l2, &bd2);
@@ -1194,16 +1472,28 @@ impl Term {
                             }
                         }
                     }
+                    if let Some(w) = ww.upgrade() {
+                        if !w.has_relay() {
+                            if let Some(tc) = tw.upgrade() {
+                                let now_away = away(&tc, &w, &l);
+                                if now_away != la.get() {
+                                    la.set(now_away);
+                                    bd.place_soon();
+                                }
+                            }
+                        }
+                    }
                     g.on_change();
                 });
             });
 });
         }
         {
-            let ghost_c = ghost.clone();
+            let ghost_c = Rc::downgrade(&ghost);
             let pending = refresh_pending.clone();
             term.connect_cursor_moved(move |_t| {
  crate::crash::guard("cursor_moved", || {
+                let Some(ghost_c) = ghost_c.upgrade() else { return; };
                 if pending.get() {
                     return;
                 }
@@ -1220,15 +1510,68 @@ impl Term {
 
         if vteprops::available() {
             let log_c = log.clone();
-            let ghost_vi = ghost.clone();
-            let cbs_c = shell_cbs.clone();
+            let ghost_vi = Rc::downgrade(&ghost);
+            let cbs_c = Rc::downgrade(&shell_cbs);
             let typed_c = typed_at_enter.clone();
             let pid_c = pid.clone();
             let last_cols_c = last_cols.clone();
             let term_w = term.downgrade();
-            let badges_c = badges.clone();
+            let badges_c = Rc::downgrade(&badges);
             let prompt_seen_c = prompt_seen.clone();
+            let taught_c = taught.clone();
+            let wire_c = Rc::downgrade(&wire);
+            let track_c = track.clone();
+            let far_pid_c = far_pid.clone();
+            let start_dir_c = start_dir.clone();
+            let titles_c = titles.clone();
             vteprops::connect(&term, move |name| {
+                let Some(ghost_vi) = ghost_vi.upgrade() else { return; };
+                let Some(cbs_c) = cbs_c.upgrade() else { return; };
+                let Some(badges_c) = badges_c.upgrade() else { return; };
+                let Some(wire_c) = wire_c.upgrade() else { return; };
+                if name == shellint::PROP_WAIT {
+                    let tc = match term_w.upgrade() {
+                        Some(t) => t,
+                        None => return,
+                    };
+                    let val = match vteprops::string(&tc, name) {
+                        Some(v) => v,
+                        None => return,
+                    };
+                    if let Ok(n) = val.parse::<u64>() {
+                        wire_c.placed(n);
+                    }
+                    return;
+                }
+                if name == shellint::PROP_FED {
+                    wire_c.fed();
+                    return;
+                }
+                if name == crate::rowgate::PROP_ROW {
+                    let tc = match term_w.upgrade() {
+                        Some(t) => t,
+                        None => return,
+                    };
+                    let val = match vteprops::string(&tc, name) {
+                        Some(v) => v,
+                        None => return,
+                    };
+                    let n = match val.parse::<u64>() {
+                        Ok(n) => n,
+                        Err(_) => return,
+                    };
+                    let row = line_start(&tc, tc.cursor_position().1);
+                    let before = log_c.borrow().prev_prompt(i64::MAX);
+                    if log_c.borrow().at_prompt() {
+                        log_c.borrow_mut().set_prompt_row(row);
+                    }
+                    let after = log_c.borrow().prev_prompt(i64::MAX);
+                    if before != after {
+                        refresh_badges_now(&tc, &log_c, &badges_c);
+                    }
+                    wire_c.row_seen(n);
+                    return;
+                }
                 // VTE also emits termprop-changed for its own properties of
                 // other types (vte.shell.precmd, vte.progress.value, ...).
                 // Reading those as strings makes VTE print a CRITICAL, so
@@ -1247,54 +1590,164 @@ impl Term {
                     Some(v) => v,
                     None => return,
                 };
-                // Only the start of a command may use the typed text, and only once. What a person
-                // types later goes to the program, and it can be a password.
-                let typed = if name == shellint::PROP_PROMPT { None } else { typed_c.borrow_mut().take() };
-                let typed_ref = typed.as_deref().filter(|_| name == shellint::PROP_PRE);
                 let pid = pid_c.get();
-                let cwd = if pid > 0 { crate::os::pid_cwd(pid) } else { None };
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
                 let mut ev: Option<ShellEv> = None;
-                {
-                    let mut lg = log_c.borrow_mut();
-                    if name == shellint::PROP_PROMPT {
-                        ghost_vi.set_vi(val.ends_with("|vi"));
-                        prompt_seen_c.set(true);
-                        let row = tc.cursor_position().1;
-                        lg.on_prompt(row);
-                        ev = Some(ShellEv::Prompt);
-                    } else if name == shellint::PROP_PRE {
-                        if let Some(p) = shellint::parse_pre(&val) {
-                            lg.on_pre(p.n, &p.line, typed_ref, cwd.as_deref(), now);
+                if val.starts_with('~') {
+                    // A far shell that was taught to send its events.
+                    let ok = taught_c.get()
+                        || place::scan(pid, None)
+                            .front
+                            .is_some_and(|f| f.argv.iter().any(|a| a.contains("VAANAM_HOOK")));
+                    if !ok {
+                        return;
+                    }
+                    let far_ev = match shellint::parse_far(name, &val) {
+                        Some(e) => e,
+                        None => return,
+                    };
+                    if name == shellint::PROP_PRE || name == shellint::PROP_POST {
+                        let _ = typed_c.borrow_mut().take();
+                    }
+                    match far_ev {
+                        shellint::FarEv::Prompt { tag: _, host, folder } => {
+                            track_c.borrow_mut().far_prompt(&host, &folder);
+                            wire_c.keys_calm();
+                            let place = place_now(
+                                &tc,
+                                pid,
+                                &track_c,
+                                &far_pid_c,
+                                start_dir_c.borrow().clone(),
+                                None,
+                            );
+                            let row = line_start(&tc, tc.cursor_position().1);
+                            log_c.borrow_mut().on_far_prompt(row);
+                            let _ = place;
+                            ev = Some(ShellEv::Prompt);
+                        }
+                        shellint::FarEv::Pre { tag, n, line } => {
+                            let place = place_now(
+                                &tc,
+                                pid,
+                                &track_c,
+                                &far_pid_c,
+                                start_dir_c.borrow().clone(),
+                                None,
+                            );
+                            let (label, folder) = far_label_folder(&place);
+                            let mut lg = log_c.borrow_mut();
+                            lg.on_far_pre(tag, n, &line, &label, folder.as_deref(), now);
                             if let Some(r) = lg.recs().last() {
                                 ev = Some(ShellEv::Start(r.clone()));
                             }
                         }
-                    } else if name == shellint::PROP_POST {
-                        if let Some(p) = shellint::parse_post(&val) {
-                            if let Some(r) = lg.on_post(
-                                p.n,
-                                p.exit,
-                                p.ms,
-                                &p.line,
-                                typed_ref,
-                                cwd.as_deref(),
+                        shellint::FarEv::Post { tag, n, exit, ms, line } => {
+                            let place = place_now(
+                                &tc,
+                                pid,
+                                &track_c,
+                                &far_pid_c,
+                                start_dir_c.borrow().clone(),
+                                None,
+                            );
+                            let (label, folder) = far_label_folder(&place);
+                            let mut lg = log_c.borrow_mut();
+                            if let Some(r) = lg.on_far_post(
+                                tag,
+                                n,
+                                exit,
+                                ms,
+                                &line,
+                                &label,
+                                folder.as_deref(),
                                 now,
                             ) {
+                                let need = r.prompt_row.is_none();
                                 ev = Some(ShellEv::End(r));
+                                drop(lg);
+                                if need {
+                                    find_prompts_again(&tc, &log_c);
+                                }
                             }
                         }
+                    }
+                } else {
+                    // A local event. When the ssh of the pane still runs, its far side
+                    // printed this event to look like the local shell: ignore it.
+                    let running = log_c.borrow().running().is_some();
+                    let scan = place::scan(pid, None);
+                    let front_pid = scan.front.as_ref().map(|f| f.pid);
+                    if place::forged(front_pid, far_pid_c.get(), pid, running) {
+                        if let Some(p) = front_pid {
+                            far_pid_c.set(p);
+                        }
+                        return;
+                    }
+                    // Only the start of a command may use the typed text, and only once. What a person
+                    // types later goes to the program, and it can be a password.
+                    let typed = if name == shellint::PROP_PROMPT { None } else { typed_c.borrow_mut().take() };
+                    let typed_ref = typed.as_deref().filter(|_| name == shellint::PROP_PRE);
+                    let cwd = if pid > 0 { crate::os::pid_cwd(pid) } else { None };
+                    {
+                        let mut lg = log_c.borrow_mut();
+                        if name == shellint::PROP_PROMPT {
+                            ghost_vi.set_vi(val.ends_with("|vi"));
+                            prompt_seen_c.set(true);
+                            let row = line_start(&tc, tc.cursor_position().1);
+                            lg.on_prompt(row);
+                            ev = Some(ShellEv::Prompt);
+                            crate::startline::once("first prompt");
+                            wire_c.clear_progress();
+                            titles_c.borrow_mut().prompt();
+                            if !crate::os::foreground_name(pid)
+                                .is_some_and(|n| n.trim_start_matches('-') == "fish")
+                            {
+                                wire_c.keys_reset();
+                            }
+                        } else if name == shellint::PROP_PRE {
+                            if let Some(p) = shellint::parse_pre(&val) {
+                                lg.on_pre(p.n, &p.line, typed_ref, cwd.as_deref(), now);
+                                if let Some(r) = lg.recs().last() {
+                                    ev = Some(ShellEv::Start(r.clone()));
+                                }
+                            }
+                        } else if name == shellint::PROP_POST {
+                            if let Some(p) = shellint::parse_post(&val) {
+                                if let Some(r) = lg.on_post(
+                                    p.n,
+                                    p.exit,
+                                    p.ms,
+                                    &p.line,
+                                    typed_ref,
+                                    cwd.as_deref(),
+                                    now,
+                                ) {
+                                    let need = r.prompt_row.is_none();
+                                    ev = Some(ShellEv::End(r));
+                                    drop(lg);
+                                    if need {
+                                        find_prompts_again(&tc, &log_c);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if name == shellint::PROP_PROMPT || name == shellint::PROP_PRE {
+                        let uri = tc.current_directory_uri().map(|u| u.to_string());
+                        track_c.borrow_mut().local_event(uri.as_deref());
+                        taught_c.set(false);
                     }
                 }
                 let cols = tc.column_count();
                 if cols != last_cols_c.get() {
                     last_cols_c.set(cols);
                     log_c.borrow_mut().forget_rows();
-                    if log_c.borrow().running().is_none() {
-                        let row = tc.cursor_position().1;
+                    if log_c.borrow().at_prompt() {
+                        let row = line_start(&tc, tc.cursor_position().1);
                         log_c.borrow_mut().set_prompt_row(row);
                         let recs_n = log_c.borrow().recs().len();
                         let prompts_n = log_c.borrow().prompt_rows_len();
@@ -1305,14 +1758,14 @@ impl Term {
                             move || {
                                 if let Some(tc2) = tw2.upgrade() {
                                     let lg = l2.borrow();
-                                    if lg.running().is_some()
+                                    if !lg.at_prompt()
                                         || lg.recs().len() != recs_n
                                         || lg.prompt_rows_len() != prompts_n
                                     {
                                         return;
                                     }
                                     drop(lg);
-                                    let row2 = tc2.cursor_position().1;
+                                    let row2 = line_start(&tc2, tc2.cursor_position().1);
                                     l2.borrow_mut().set_prompt_row(row2);
                                 }
                             },
@@ -1376,6 +1829,7 @@ impl Term {
             });
         }
 
+        let dress = crate::textlook::Dress::new(&cfg.text);
         let t = Rc::new(Term {
             term,
             overlay,
@@ -1392,11 +1846,15 @@ impl Term {
             font_scale: Cell::new(font_scale),
             last_activity,
             pid,
-            start_dir: RefCell::new(None),
+            start_dir,
+            track,
+            far_pid,
             refresh_pending,
             spawned: Rc::new(Cell::new(false)),
             closed,
-            dir_known: RefCell::new(None),
+            lent: RefCell::new(None),
+            lent_real: RefCell::new(None),
+            lent_carry: RefCell::new(crate::carry::Carry::default()),
             key_buf,
             log,
             shell_cbs,
@@ -1410,8 +1868,18 @@ impl Term {
             paste_guard: Rc::new(RefCell::new(dropin::PasteGuard::new())),
             paste_guard_enabled: Cell::new(cfg.paste_guard),
             hooked,
+            taught,
             jump_gen: Rc::new(Cell::new(0)),
             jump_tick: Rc::new(RefCell::new(None)),
+            dress,
+            lines: Cell::new(10000),
+            spare_on: Cell::new([false, false]),
+            wire,
+            start_now: RefCell::new(None),
+            titles,
+            titles_on: Cell::new(cfg.program_titles),
+            own_program,
+            _alive: crate::timers::one("term"),
         });
 
         {
@@ -1436,9 +1904,9 @@ impl Term {
     }
 
     pub fn apply_config(&self, cfg: &Config) {
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_scrollback_lines(cfg.scrollback);
-        }));
+        self.dress.set_look(&cfg.text);
+        self.lines.set(cfg.scrollback);
+        self.fit_lines();
         let shape = cfg.cursor_shape.to_lowercase();
         let cursor_shape = match shape.as_str() {
             "block" => vte4::CursorShape::Block,
@@ -1456,16 +1924,43 @@ impl Term {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_cursor_blink_mode(blink);
         }));
-        let base = pango::FontDescription::from_string(&cfg.font);
+        let base = self.dress.font(&pango::FontDescription::from_string(&cfg.font));
         *self.base_font.borrow_mut() = base;
         self.font_scale.set(cfg.font_scale);
         let scaled = Self::scaled_font(&self.base_font.borrow(), cfg.font_scale);
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.set_font(Some(&scaled));
         }));
+        self.dress.shape(&self.term);
         self.badges_enabled.set(cfg.badges);
         self.badges.set_enabled(cfg.badges);
         self.paste_guard_enabled.set(cfg.paste_guard);
+        self.titles_on.set(cfg.program_titles);
+        self.wire.set_config(cfg);
+    }
+
+    /// The number of lines for VTE: the setting, and 200000 more while copy mode (who 0) or the session log (who 1) needs them.
+    fn fit_lines(&self) {
+        let n = if self.spare_on.get().contains(&true) {
+            crate::scrollval::with_spare(self.lines.get(), 200_000)
+        } else {
+            self.lines.get()
+        };
+        // compare first: VTE does work for each call
+        if self.term.scrollback_lines() != n {
+            self.term.set_scrollback_lines(n);
+        }
+    }
+
+    /// Turn the extra lines on or off for copy mode (who 0) or the session log (who 1).
+    pub fn spare(&self, who: usize, on: bool) {
+        if who > 1 {
+            return;
+        }
+        let mut s = self.spare_on.get();
+        s[who] = on;
+        self.spare_on.set(s);
+        self.fit_lines();
     }
 
     fn scaled_font(base: &pango::FontDescription, scale: f64) -> pango::FontDescription {
@@ -1481,6 +1976,25 @@ impl Term {
         &self.term
     }
 
+    pub(crate) fn vte(&self) -> vte4::Terminal {
+        self.term.clone()
+    }
+
+    /// Start the shell that waits for the window, with this many columns and rows. False: nothing waits.
+    pub(crate) fn start_early(&self, cols: i64, rows: i64) -> bool {
+        let start = self.start_now.borrow_mut().take();
+        let start = match start {
+            Some(f) => f,
+            None => return false,
+        };
+        if self.spawned.get() || cols < 2 || rows < 1 {
+            return false;
+        }
+        self.term.set_size(cols, rows);
+        start();
+        true
+    }
+
     pub fn root(&self) -> &gtk4::Overlay {
         &self.overlay
     }
@@ -1489,8 +2003,116 @@ impl Term {
         &self.ghost
     }
 
+    pub fn dress(&self) -> &crate::textlook::Dress {
+        &self.dress
+    }
+
+    /// Set the base font again from `cfg.font` through the dress, keeping the
+    /// present scale. Used when a profile is put on after `new`.
+    pub fn refresh_font(&self, cfg: &Config) {
+        let base = self.dress.font(&pango::FontDescription::from_string(&cfg.font));
+        *self.base_font.borrow_mut() = base;
+        let scaled = Self::scaled_font(&self.base_font.borrow(), self.font_scale.get());
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.term.set_font(Some(&scaled));
+        }));
+    }
+
+    pub fn wire(&self) -> &Rc<crate::proglue::Wire> {
+        &self.wire
+    }
+
+    /// Ask the relay to stop at a clean place before the shell is lent.
+    pub fn settle(&self, done: Box<dyn FnOnce(bool)>) {
+        self.wire.freeze(done);
+    }
+
+    /// Let the relay go on after a settle that did not lead to a lend.
+    pub fn unsettle(&self) {
+        self.wire.thaw();
+    }
+
     pub fn pid(&self) -> i32 {
         self.pid.get()
+    }
+
+    /// The place of this pane: a local folder or a far host.
+    pub fn place(&self) -> crate::place::Place {
+        let typed = self.log.borrow().running().map(|r| r.line.clone());
+        place_now(
+            &self.term,
+            self.pid.get(),
+            &self.track,
+            &self.far_pid,
+            self.start_dir.borrow().clone(),
+            typed.as_deref(),
+        )
+    }
+
+    /// What stands on the prompt as far as the window knows.
+    pub fn typed_line(&self) -> Option<String> {
+        self.ghost
+            .typed()
+            .or_else(|| (*self.key_buf.borrow()).clone())
+    }
+
+    /// True when the pane can take a typed line: a shell, a program that reads
+    /// lines like a shell (ssh, tmux, ...), or a program we do not know.
+    pub fn takes_a_line(&self) -> bool {
+        let pid = self.pid.get();
+        if pid <= 0 {
+            return false;
+        }
+        match crate::os::foreground_name(pid) {
+            Some(name) => {
+                let base = name.trim_start_matches('-');
+                matches!(
+                    base,
+                    "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh"
+                        | "ssh" | "mosh" | "mosh-client" | "tmux" | "tmux: client"
+                        | "screen" | "su" | "sudo"
+                )
+            }
+            None => true,
+        }
+    }
+
+    /// True when the pane shows a full-screen program: the second screen, or a program
+    /// that draws the screen itself.
+    pub fn full_screen(&self) -> bool {
+        away(&self.term, &self.wire, &self.log)
+    }
+
+    /// True when a command runs that draws the screen itself (raw mode, not a far one).
+    pub fn draws_itself(&self) -> bool {
+        let lg = self.log.borrow();
+        if lg.at_prompt() {
+            return false;
+        }
+        let running = match lg.running() {
+            Some(r) => r,
+            None => return false,
+        };
+        if running.far.is_some() {
+            return false;
+        }
+        drop(lg);
+        self.wire.raw(&self.term)
+    }
+
+    /// True when the foreground program of this pane is a local shell.
+    pub fn at_local_shell(&self) -> bool {
+        let pid = self.pid.get();
+        if pid <= 0 {
+            return false;
+        }
+        match crate::os::foreground_name(pid) {
+            Some(name) => {
+                let base = name.trim_start_matches('-');
+                matches!(base, "bash" | "zsh" | "fish" | "sh" | "dash" | "ksh")
+            }
+            None => false,
+        }
     }
 
     pub fn feed_raw(&self, bytes: &[u8]) {
@@ -1549,8 +2171,12 @@ impl Term {
     }
 
     pub fn spawn(&self, cwd: Option<&str>, exec: Option<&str>) {
+        let profile = self.dress.profile();
         let mac = crate::os::is_mac();
-        let set = self.shell.clone();
+        let set = profile
+            .as_ref()
+            .and_then(|p| p.shell.clone())
+            .or_else(|| self.shell.clone());
         if let Some(name) = set.as_deref().filter(|n| !crate::os::has_program(n)) {
             eprintln!("vaanam-rs: the shell of the settings does not exist: {}", name);
         }
@@ -1605,6 +2231,17 @@ impl Term {
         if mac && !has_lang {
             envv.push("LANG=en_US.UTF-8".to_string());
         }
+        if let Some(p) = profile.as_ref() {
+            for (k, v) in &p.env {
+                let entry = format!("{}={}", k, v);
+                let prefix = format!("{}=", k);
+                if let Some(pos) = envv.iter().position(|e| e.starts_with(&prefix)) {
+                    envv[pos] = entry;
+                } else {
+                    envv.push(entry);
+                }
+            }
+        }
 
         let pre_argv = argv.clone();
         let pre_envv = envv.clone();
@@ -1649,15 +2286,17 @@ impl Term {
         }
 
         self.hooked.set(hooked);
+        self.own_program.set(exec.is_some());
         *self.start_dir.borrow_mut() = Some(workdir.clone());
 
         let argv_owned = argv.clone();
         let envv_owned = envv.clone();
         let workdir_owned = workdir.clone();
         let spawned = self.spawned.clone();
-        let term = self.term.clone();
+        let term_w = self.term.downgrade();
         let pid = self.pid.clone();
         let closed = self.closed.clone();
+        let wire_w = Rc::downgrade(&self.wire);
         let restart = if hooked {
             Some(Restart {
                 argv: pre_argv,
@@ -1672,6 +2311,8 @@ impl Term {
             if spawned.get() {
                 return;
             }
+            let Some(term) = term_w.upgrade() else { return; };
+            let Some(wire) = wire_w.upgrade() else { return; };
             spawned.set(true);
             spawn_async(
                 &term,
@@ -1682,6 +2323,7 @@ impl Term {
                 &workdir_owned,
                 hooked,
                 restart.clone(),
+                &wire,
             );
         };
 
@@ -1690,6 +2332,7 @@ impl Term {
             return;
         }
 
+        *self.start_now.borrow_mut() = Some(Rc::new(do_spawn.clone()));
         let do_spawn_map = do_spawn.clone();
         let term_map = self.term.clone();
         let spawned_map = self.spawned.clone();
@@ -1712,12 +2355,18 @@ impl Term {
         map_id.set(Some(handler));
         let do_spawn_timeout = do_spawn.clone();
         let spawned_timeout = self.spawned.clone();
-        let term_timeout = self.term.clone();
+        let term_timeout = self.term.downgrade();
         let started = std::time::Instant::now();
         crate::timers::timeout_add_local(Duration::from_millis(100), move || {
             if spawned_timeout.get() {
+                if let Some(id) = map_id_c.take() {
+                    if let Some(t) = term_timeout.upgrade() {
+                        t.disconnect(id);
+                    }
+                }
                 return glib::ControlFlow::Break;
             }
+            let Some(term_timeout) = term_timeout.upgrade() else { return glib::ControlFlow::Break; };
             let w = term_timeout.width();
             let elapsed = started.elapsed();
             if w >= 2 || elapsed >= Duration::from_secs(5) {
@@ -1732,50 +2381,17 @@ impl Term {
     }
 
     pub fn apply_theme(&self, theme: &'static themes::Theme) {
-        self.badges.set_colors(theme.fg, theme.accent);
-        let fg = rgba(theme.fg);
-        let bg = clear_ground(theme.bg);
-        let palette_owned: Vec<gdk::RGBA> = theme
-            .palette
-            .iter()
-            .map(|h| rgba(h))
-            .collect();
-        let palette: Vec<&gdk::RGBA> = palette_owned.iter().collect();
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_colors(Some(&fg), Some(&bg), &palette);
-        }));
-        let cursor = rgba(theme.cursor);
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_cursor(Some(&cursor));
-        }));
-        let look = crate::omarchy::look(theme);
-        let cursor_fg = if look.is_some() { rgba(theme.palette[0]) } else { rgba("#05060a") };
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_cursor_foreground(Some(&cursor_fg));
-        }));
-        let highlight = rgba(look.map_or(theme.accent, |l| l.selection.0));
-        let highlight_fg = look.map(|l| rgba(l.selection.1));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_highlight(Some(&highlight));
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_highlight_foreground(highlight_fg.as_ref());
-        }));
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.term.set_color_bold(None);
-        }));
-        self.ghost.set_fg(theme.fg);
-        self.ghost.set_accent(theme.accent);
+        self.dress.paint(&self.term, &self.overlay, &self.ghost, &self.badges, theme);
     }
 
-    fn folder_name(&self) -> String {
-        if let Some(cwd) = self.cwd() {
+    fn folder_name(&self, place: &crate::place::Place) -> String {
+        if let Some(cwd) = place.local() {
             if let Ok(home) = std::env::var("HOME") {
-                if !home.is_empty() && cwd == home {
+                if !home.is_empty() && cwd == home.as_str() {
                     return "~".to_string();
                 }
             }
-            let base = std::path::Path::new(&cwd)
+            let base = std::path::Path::new(cwd)
                 .file_name()
                 .and_then(|n| n.to_str())
                 .unwrap_or("");
@@ -1799,8 +2415,22 @@ impl Term {
     }
 
     pub fn title(&self) -> String {
-        let folder = self.folder_name();
+        let place = self.place();
+        if let Some(far) = place.far() {
+            return crate::place::title(far);
+        }
+        let folder = self.folder_name(&place);
         let pid = self.pid.get();
+        if self.titles_on.get() {
+            let program_runs = self.own_program.get()
+                || (pid > 0 && crate::os::foreground_pid(pid).is_some_and(|p| p != pid));
+            if program_runs {
+                let shown = self.titles.borrow().shown().map(|s| s.to_string());
+                if let Some(t) = shown {
+                    return t;
+                }
+            }
+        }
         if pid > 0 {
             if let Some(name) = crate::os::foreground_name(pid) {
                 let base = name.trim_start_matches('-');
@@ -1827,7 +2457,11 @@ impl Term {
         self.pid.set(pid);
         self.hooked.set(true);
         crate::anchor::hold(pid, pty.fd());
-        self.term.set_pty(Some(&pty));
+        self.wire.set_carry(crate::carry::take(pid));
+        if !self.wire.engage(&self.term, pty.fd()) {
+            self.term.set_pty(Some(&pty));
+            self.wire.feed_carry(&self.term);
+        }
         // The shell is no child of this process: watch it by its pid.
         let me = Rc::downgrade(self);
         let mut round = 0;
@@ -1851,9 +2485,95 @@ impl Term {
                 let (rows, cols) = (t.term.row_count() as i32, t.term.column_count() as i32);
                 let _ = pty.set_size(rows, if round == 3 { cols - 1 } else { cols });
             }
+            if round == 5 && !t.log.borrow().active() {
+                let front = crate::os::foreground_pid(pid);
+                if front == Some(pid) {
+                    let row = line_start(&t.term, t.term.cursor_position().1);
+                    t.log.borrow_mut().adopted_at_prompt(row);
+                }
+            }
             glib::ControlFlow::Continue
         });
         true
+    }
+
+    /// Hand the shell to another window: return its pid, a second handle of the pty master
+    /// and what the relay still held. This window stops reading the pty, so no output is lost.
+    pub fn lend(&self) -> Option<(i32, std::os::fd::OwnedFd, crate::carry::Carry)> {
+        let pid = self.pid.get();
+        if pid <= 0 {
+            return None;
+        }
+        let relay_real = self.wire.real();
+        let had_relay = relay_real.is_some();
+        let (fd, old_pty) = match &relay_real {
+            Some(real) => (real.try_clone().ok()?, None),
+            None => {
+                let pty = self.term.pty()?;
+                let fd = pty.fd().try_clone_to_owned().ok()?;
+                (fd, Some(pty))
+            }
+        };
+        // set_pty(None) crashes in libvte 0.84 (it reads the null pointer): give it an empty pty.
+        let empty = match vte4::Pty::new_sync(vte4::PtyFlags::DEFAULT, gtk4::gio::Cancellable::NONE) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("vaanam-rs: empty pty: {}", e);
+                return None;
+            }
+        };
+        let carry = if had_relay {
+            let c = self.wire.leave().unwrap_or_default();
+            *self.lent_carry.borrow_mut() = c.clone();
+            c
+        } else {
+            crate::carry::Carry::default()
+        };
+        if let Some(real) = relay_real {
+            *self.lent_real.borrow_mut() = Some(real);
+        } else if let Some(pty) = old_pty {
+            *self.lent.borrow_mut() = Some(pty);
+        }
+        self.term.set_pty(Some(&empty));
+        Some((pid, fd, carry))
+    }
+
+    /// Take the pty back after a lend that did not happen.
+    pub fn give_back(&self) {
+        let real = self.lent_real.borrow_mut().take();
+        if let Some(real) = real {
+            match vte4::Pty::foreign_sync(real, gtk4::gio::Cancellable::NONE) {
+                Ok(pty) => {
+                    self.wire.set_carry(self.lent_carry.take());
+                    if !self.wire.engage(&self.term, pty.fd()) {
+                        self.term.set_pty(Some(&pty));
+                        self.wire.feed_carry(&self.term);
+                    }
+                }
+                Err(e) => eprintln!("vaanam-rs: a held shell: {}", e),
+            }
+            return;
+        }
+        let pty = self.lent.borrow_mut().take();
+        if let Some(pty) = pty {
+            self.term.set_pty(Some(&pty));
+        }
+    }
+
+    /// The shell belongs to another window now. No signal to any process.
+    pub fn let_go(&self) {
+        self.closed.set(true);
+        self.spawned.set(true);
+        crate::anchor::release(self.pid.get());
+        self.pid.set(0);
+        *self.lent.borrow_mut() = None;
+        *self.lent_real.borrow_mut() = None;
+        *self.lent_carry.borrow_mut() = crate::carry::Carry::default();
+        self.term.set_scrollback_lines(0);
+        self.term.reset(true, true);
+        // VTE sends SIGHUP to the child it watches when the terminal object is finalized.
+        // Leak one reference on purpose so the shell in the other window is not ended.
+        std::mem::forget(self.term.clone());
     }
 
     /// The tab or pane closes: end its shell now. The widget itself can live longer than the pane.
@@ -1862,34 +2582,27 @@ impl Term {
         self.spawned.set(true); // a shell that did not start yet stays unborn
         crate::anchor::release(self.pid.get());
         hang_up(self.pid.replace(0));
+        self.wire.stop();
     }
 
+    /// A folder on this computer, or None when the pane is on another one.
     pub fn cwd(&self) -> Option<String> {
-        if let Some(uri) = self.term.current_directory_uri() {
-            let s = uri.to_string();
-            if let Some(path) = uri_to_path(&s) {
-                // Ask the disk once per folder: this runs twice a second, and a dead network
-                // folder answers after minutes.
-                let known = self.dir_known.borrow().as_ref().filter(|(p, _)| *p == path).map(|(_, ok)| *ok);
-                let ok = known.unwrap_or_else(|| {
-                    let ok = crate::disk::is_dir(&path);
-                    *self.dir_known.borrow_mut() = Some((path.clone(), ok));
-                    ok
-                });
-                if ok {
-                    return Some(path);
-                }
+        self.place().local().map(|s| s.to_string())
+    }
+
+    /// The folder for a new local shell: the local folder, or for a far place
+    /// the folder of the local shell, else the start folder.
+    pub fn base_dir(&self) -> Option<String> {
+        match self.place() {
+            crate::place::Place::Local(d) => d,
+            crate::place::Place::Far(_) => {
+                let pid = self.pid.get();
+                let shell = if pid > 0 { crate::os::pid_cwd(pid) } else { None };
+                shell
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| self.start_dir.borrow().clone())
             }
         }
-        let pid = self.pid.get();
-        if pid > 0 {
-            if let Some(s) = crate::os::pid_cwd(pid) {
-                if !s.is_empty() {
-                    return Some(s);
-                }
-            }
-        }
-        self.start_dir.borrow().clone()
     }
 
     /// Top-left pixel of the cursor cell in widget coordinates.
@@ -1966,10 +2679,37 @@ impl Term {
         if !self.confirm_risky || line.is_empty() {
             return false;
         }
-        let cwd = self.cwd().unwrap_or_default();
         let home = std::env::var("HOME").unwrap_or_default();
-        let d = crate::crash::guard("command check", || decide::decide_run(line, &cwd, &home, false))
-            .unwrap_or_else(|| decide::Decision::check_failed());
+        let place = self.place();
+        let d = match place.far() {
+            Some(far) => {
+                let far_dir = far.path.clone().unwrap_or_default();
+                let local_dir = {
+                    let pid = self.pid.get();
+                    if pid > 0 {
+                        crate::os::pid_cwd(pid).unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
+                };
+                let d_far = crate::crash::guard("command check", || {
+                    decide::decide_run(line, &far_dir, &home, false)
+                })
+                .unwrap_or_else(|| decide::Decision::check_failed());
+                let d_local = crate::crash::guard("command check", || {
+                    decide::decide_run(line, &local_dir, &home, false)
+                })
+                .unwrap_or_else(|| decide::Decision::check_failed());
+                stricter(d_far, d_local)
+            }
+            None => {
+                let cwd = place.local().unwrap_or("").to_string();
+                crate::crash::guard("command check", || {
+                    decide::decide_run(line, &cwd, &home, false)
+                })
+                .unwrap_or_else(|| decide::Decision::check_failed())
+            }
+        };
         if d.verdict != Verdict::Confirm || d.level < 2 {
             return false;
         }
@@ -2006,6 +2746,9 @@ impl Term {
     }
 
     pub fn copy(&self) {
+        if crate::textglue::copy_clean(&self.term) {
+            return;
+        }
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.term.copy_clipboard_format(vte4::Format::Text);
         }));
@@ -2068,13 +2811,18 @@ impl Term {
         }
     }
 
+    /// Forget a paste that waits for a second try.
+    pub fn forget_paste(&self) {
+        *self.paste_guard.borrow_mut() = dropin::PasteGuard::new();
+    }
+
     pub fn paste_check(&self, text: &str) -> Result<(), String> {
         if !self.paste_guard_enabled.get() {
             self.paste_text_enabled(text);
             return Ok(());
         }
         let at_prompt = self.ghost.prompt_text().is_some()
-            && self.log.borrow().running().is_none();
+            && self.log.borrow().at_prompt();
         let now = glib::monotonic_time() / 1000;
         let res = self.paste_guard.borrow_mut().check(text, at_prompt, now);
         match res {
@@ -2102,6 +2850,9 @@ impl Term {
         self.font_scale.set(scale);
         let base = self.base_font.borrow();
         let fd = Self::scaled_font(&base, scale);
+        if let Some(l) = self.wire().layer() {
+            l.before_wrap();
+        }
         self.term.set_font(Some(&fd));
     }
 
@@ -2109,6 +2860,9 @@ impl Term {
         self.font_scale.set(1.0);
         let base = self.base_font.borrow();
         let fd = Self::scaled_font(&base, 1.0);
+        if let Some(l) = self.wire().layer() {
+            l.before_wrap();
+        }
         self.term.set_font(Some(&fd));
     }
 
@@ -2118,46 +2872,35 @@ impl Term {
         }));
     }
 
-    pub fn search_set(&self, text: &str) -> bool {
-        if text.is_empty() {
-            self.search_clear();
-            return true;
-        }
-        let mut flags = PCRE2_MULTILINE;
-        if !text.chars().any(|c| c.is_uppercase()) {
-            flags |= PCRE2_CASELESS;
-        }
-        let pattern = regex::escape(text);
-        match vte4::Regex::for_search(&pattern, flags) {
-            Ok(re) => {
-                self.term.search_set_regex(Some(&re), 0);
-                self.term.search_set_wrap_around(true);
-                true
-            }
-            Err(e) => {
-                eprintln!("vaanam-rs: search regex: {}", e);
-                false
-            }
-        }
-    }
-
-    pub fn search_prev(&self) -> bool {
-        self.term.search_find_previous()
-    }
-
-    pub fn search_next(&self) -> bool {
-        self.term.search_find_next()
-    }
-
-    pub fn search_clear(&self) {
-        self.term.search_set_regex(None, 0);
-        self.term.unselect_all();
+    /// The user taught this shell to send its events: marks from a far side count now.
+    pub fn set_taught(&self) {
+        self.taught.set(true);
     }
 
     pub fn selection_text(&self) -> Option<String> {
         self.term
             .text_selected(vte4::Format::Text)
             .map(|s| s.to_string())
+    }
+
+    /// Text of one row of the terminal, trimmed at the end, at most 80 letters, quotes as '.
+    pub fn row_text(&self, row: i64) -> String {
+        let cols = self.term.column_count();
+        if cols <= 0 || row < 0 {
+            return String::new();
+        }
+        let (text, _len) = self.term.text_range_format(vte4::Format::Text, row, 0, row, cols);
+        let s = text.map(|t| t.to_string()).unwrap_or_default();
+        let trimmed = s.trim_end();
+        let mut out = String::new();
+        for c in trimmed.chars().take(80) {
+            if c == '"' {
+                out.push('\'');
+            } else {
+                out.push(c);
+            }
+        }
+        out
     }
 
     pub fn recent_text(&self, lines: usize) -> String {
@@ -2238,7 +2981,9 @@ impl Term {
         }
         payload.push_str(&crate::session::banner_line(banner));
         payload.push_str("\x1b[0m\r\n");
-        self.term.feed(payload.as_bytes());
+        if !self.wire.keep_first(payload.as_bytes()) {
+            self.term.feed(payload.as_bytes());
+        }
     }
 
     pub fn last_link(&self) -> Option<String> {

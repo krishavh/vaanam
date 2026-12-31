@@ -41,4 +41,8 @@ package() {
   install -Dm644 data/vaanam.svg -t "$pkgdir/usr/share/icons/hicolor/scalable/apps"
   install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/$pkgname"
   install -Dm644 README.md docs/GUIDE.md docs/OMARCHY.md -t "$pkgdir/usr/share/doc/$pkgname"
+  "$pkgdir/usr/bin/vaanam" --completions bash | install -Dm644 /dev/stdin "$pkgdir/usr/share/bash-completion/completions/vaanam"
+  "$pkgdir/usr/bin/vaanam" --completions zsh | install -Dm644 /dev/stdin "$pkgdir/usr/share/zsh/site-functions/_vaanam"
+  "$pkgdir/usr/bin/vaanam" --completions fish | install -Dm644 /dev/stdin "$pkgdir/usr/share/fish/vendor_completions.d/vaanam.fish"
+  "$pkgdir/usr/bin/vaanam" --man | install -Dm644 /dev/stdin "$pkgdir/usr/share/man/man1/vaanam.1"
 }

@@ -11,6 +11,7 @@ use gtk4::glib;
 use gtk4::graphene;
 use gtk4::prelude::*;
 
+use crate::a11y;
 use crate::sysinfo::{self, Sampler, Snapshot};
 use crate::themes::{self, Theme};
 
@@ -489,6 +490,7 @@ impl Hud {
         ring_num.set_size_request(64, -1);
         ring_num.set_valign(gtk4::Align::Center);
         ring_num.set_markup(Some(&ring_markup(0.0)));
+        a11y::name(&ring_num, "Processor 0 percent");
         ring_overlay.set_child(Some(&ring_area));
         ring_overlay.add_overlay(&ring_num);
         sys_row.append(&ring_overlay);
@@ -559,6 +561,7 @@ impl Hud {
         let rx_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let rx_arrow = gtk4::Label::new(Some("\u{2193}"));
         rx_arrow.add_css_class("vhud-arrow");
+        a11y::name(&rx_arrow, "Download");
         let rx_val = value("vhud-net", "0 B/s", 0.0);
         rx_val.set_hexpand(true);
         rx_row.append(&rx_arrow);
@@ -568,6 +571,7 @@ impl Hud {
         let tx_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 4);
         let tx_arrow = gtk4::Label::new(Some("\u{2191}"));
         tx_arrow.add_css_class("vhud-arrow");
+        a11y::name(&tx_arrow, "Upload");
         let tx_val = value("vhud-net", "0 B/s", 0.0);
         tx_val.set_hexpand(true);
         tx_row.append(&tx_arrow);
@@ -665,6 +669,26 @@ impl Hud {
         outer.set_vexpand(true);
         outer.set_valign(gtk4::Align::Fill);
         outer.set_visible(false); // set_shown(true) shows it
+        outer.set_focusable(true);
+        a11y::role(&outer, gtk4::AccessibleRole::Region);
+        a11y::name(&outer, "Side panel");
+        a11y::note(
+            &outer,
+            "System, memory, disk, network and the busiest programs",
+        );
+        for pic in [
+            &ring_area,
+            &cores_area,
+            &cpu_spark,
+            &mem_bar,
+            &disk_bar,
+            &net_spark,
+        ] {
+            a11y::silent(pic);
+        }
+        for row in &top_rows {
+            a11y::silent(&row.bar);
+        }
 
         let hud = Rc::new_cyclic(|weak| Hud {
             outer,
@@ -983,6 +1007,10 @@ fn tick(hud: &Rc<Hud>) -> glib::ControlFlow {
         hud.cpu.set(cpu);
         hud.render_ring();
         hud.ring_num.set_markup(Some(&ring_markup(cpu * 100.0)));
+        a11y::name(
+            &hud.ring_num,
+            &format!("Processor {} percent", (cpu * 100.0).round() as i32),
+        );
     }
 
     // cores

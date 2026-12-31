@@ -90,6 +90,86 @@
    "note": ""
   },
   {
+   "id": "pane-zoom",
+   "group": "Tabs and panes",
+   "label": "Zoom one pane and back",
+   "keys": "Ctrl+Alt+Z",
+   "mac_keys": "Cmd+Shift+Enter",
+   "note": "The other panes go on behind it."
+  },
+  {
+   "id": "pane-left",
+   "group": "Tabs and panes",
+   "label": "Move the pane border left",
+   "keys": "Alt+Shift+Left",
+   "mac_keys": "Ctrl+Cmd+Left",
+   "note": ""
+  },
+  {
+   "id": "pane-right",
+   "group": "Tabs and panes",
+   "label": "Move the pane border right",
+   "keys": "Alt+Shift+Right",
+   "mac_keys": "Ctrl+Cmd+Right",
+   "note": ""
+  },
+  {
+   "id": "pane-up",
+   "group": "Tabs and panes",
+   "label": "Move the pane border up",
+   "keys": "Alt+Shift+Up",
+   "mac_keys": "Ctrl+Cmd+Up",
+   "note": ""
+  },
+  {
+   "id": "pane-down",
+   "group": "Tabs and panes",
+   "label": "Move the pane border down",
+   "keys": "Alt+Shift+Down",
+   "mac_keys": "Ctrl+Cmd+Down",
+   "note": ""
+  },
+  {
+   "id": "pane-equal",
+   "group": "Tabs and panes",
+   "label": "Make all panes the same size",
+   "keys": "Ctrl+Alt+E",
+   "mac_keys": "Ctrl+Cmd+E",
+   "note": ""
+  },
+  {
+   "id": "pane-swap",
+   "group": "Tabs and panes",
+   "label": "Swap with the next pane",
+   "keys": "Ctrl+Alt+X",
+   "mac_keys": "Ctrl+Cmd+X",
+   "note": ""
+  },
+  {
+   "id": "pane-turn",
+   "group": "Tabs and panes",
+   "label": "Turn the layout",
+   "keys": "Ctrl+Alt+R",
+   "mac_keys": "Ctrl+Cmd+R",
+   "note": "Side by side becomes one above the other."
+  },
+  {
+   "id": "pane-to-tab",
+   "group": "Tabs and panes",
+   "label": "Move the pane to a new tab",
+   "keys": "Ctrl+Alt+N",
+   "mac_keys": "Ctrl+Cmd+N",
+   "note": "Its program goes on."
+  },
+  {
+   "id": "pane-to-next-tab",
+   "group": "Tabs and panes",
+   "label": "Move the pane to the next tab",
+   "keys": "Ctrl+Alt+M",
+   "mac_keys": "Ctrl+Cmd+M",
+   "note": ""
+  },
+  {
    "id": "next-tab",
    "group": "Tabs and panes",
    "label": "Next tab",
@@ -106,12 +186,84 @@
    "note": ""
   },
   {
+   "id": "next-area",
+   "group": "Tabs and panes",
+   "label": "Go to the top row and back",
+   "keys": "Ctrl+F6 or F6",
+   "mac_keys": "Cmd+F6 or F6",
+   "note": "F6 alone works when no program runs in the pane. Tab and arrows move there, Esc goes back."
+  },
+  {
+   "id": "tab-left",
+   "group": "Tabs and panes",
+   "label": "Move the tab to the left",
+   "keys": "Ctrl+Shift+PageUp",
+   "mac_keys": "Cmd+Shift+Left",
+   "note": ""
+  },
+  {
+   "id": "tab-right",
+   "group": "Tabs and panes",
+   "label": "Move the tab to the right",
+   "keys": "Ctrl+Shift+PageDown",
+   "mac_keys": "Cmd+Shift+Right",
+   "note": ""
+  },
+  {
+   "id": "rename-tab",
+   "group": "Tabs and panes",
+   "label": "Give the tab a name",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Or F2 on the tab in the top row."
+  },
+  {
    "id": "goto-tab",
    "group": "Tabs and panes",
    "label": "Go to tab 1 to 9",
    "keys": "Alt+1..9",
    "mac_keys": "Cmd+1..9 or Alt+1..9",
    "note": ""
+  },
+  {
+   "id": "find-tab",
+   "group": "Tabs and panes",
+   "label": "Find a tab",
+   "keys": "Ctrl+Alt+G",
+   "mac_keys": "Cmd+Shift+A",
+   "note": "By title, folder or running program."
+  },
+  {
+   "id": "reopen-tab",
+   "group": "Tabs and panes",
+   "label": "Reopen the last closed tab or pane",
+   "keys": "Ctrl+Alt+U",
+   "mac_keys": "Cmd+Shift+T",
+   "note": "Folder and text, not the program."
+  },
+  {
+   "id": "tab-window",
+   "group": "Tabs and panes",
+   "label": "Move the tab to its own window",
+   "keys": "Ctrl+Alt+W",
+   "mac_keys": "Ctrl+Cmd+W",
+   "note": "Or drag it out of the window."
+  },
+  {
+   "id": "tab-to-window",
+   "group": "Tabs and panes",
+   "label": "Move the tab to the next window",
+   "keys": "Ctrl+Alt+J",
+   "mac_keys": "Ctrl+Cmd+J",
+   "note": "Or drag it onto the tabs there."
+  },
+  {
+   "id": "save-workspace",
+   "group": "Tabs and panes",
+   "label": "Save all windows as a workspace",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Open it again from the one bar."
   },
   {
    "id": "cmd-prev",
@@ -136,6 +288,14 @@
    "keys": "Ctrl+Shift+N",
    "mac_keys": "Cmd+N",
    "note": ""
+  },
+  {
+   "id": "profiles",
+   "group": "Tabs and panes",
+   "label": "Start a profile",
+   "keys": "Ctrl+Alt+.",
+   "mac_keys": "Ctrl+Cmd+.",
+   "note": "Shell, folder, colours and more from config.json."
   },
   {
    "id": "settings",
@@ -168,6 +328,14 @@
    "keys": "Ctrl+Shift+R",
    "mac_keys": "Cmd+J",
    "note": "Links, paths, hashes, numbers. With Shift the text goes on the line."
+  },
+  {
+   "id": "copy-mode",
+   "group": "Copy, find, zoom",
+   "label": "Copy mode: select text with keys",
+   "keys": "Ctrl+Alt+C",
+   "mac_keys": "Cmd+Shift+X",
+   "note": "Keys of vi or arrows; v selects, y copies, / searches, Esc leaves."
   },
   {
    "id": "postcard",
@@ -314,6 +482,46 @@
    "note": ""
   },
   {
+   "id": "scrollback-pager",
+   "group": "Copy, find, zoom",
+   "label": "Open the scrollback in a pager",
+   "keys": "Ctrl+Alt+S",
+   "mac_keys": "Ctrl+Cmd+S",
+   "note": "less, or the program in scrollback_command."
+  },
+  {
+   "id": "output-pager",
+   "group": "Copy, find, zoom",
+   "label": "Open the last output in a pager",
+   "keys": "",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "scrollback-save",
+   "group": "Copy, find, zoom",
+   "label": "Save the scrollback as a file",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Secrets are hidden."
+  },
+  {
+   "id": "scrollback-save-plain",
+   "group": "Copy, find, zoom",
+   "label": "Save the scrollback with secrets",
+   "keys": "",
+   "mac_keys": "",
+   "note": ""
+  },
+  {
+   "id": "session-log",
+   "group": "Copy, find, zoom",
+   "label": "Session log of this tab on or off",
+   "keys": "",
+   "mac_keys": "",
+   "note": "Text only, secrets are hidden."
+  },
+  {
    "id": "open-link",
    "group": "Copy, find, zoom",
    "label": "Open a link",
@@ -368,6 +576,14 @@
    "keys": "Ctrl+Alt+K",
    "mac_keys": "Cmd+Shift+K",
    "note": "Press again to go back to your sky."
+  },
+  {
+   "id": "colours",
+   "group": "Look",
+   "label": "Text colours, with a live preview",
+   "keys": "Ctrl+Alt+,",
+   "mac_keys": "Ctrl+Cmd+,",
+   "note": "The sky stays; only the text changes."
   },
   {
    "id": "starmap",
@@ -432,6 +648,14 @@
    "keys": "Ctrl+Shift+S",
    "mac_keys": "",
    "note": ""
+  },
+  {
+   "id": "teach-shell",
+   "group": "Remote and voice",
+   "label": "Teach this shell (ssh, box, sudo)",
+   "keys": "Ctrl+Alt+A",
+   "mac_keys": "Ctrl+Cmd+A",
+   "note": "Writes one line; Enter loads it."
   },
   {
    "id": "broadcast",

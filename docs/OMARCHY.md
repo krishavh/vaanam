@@ -122,7 +122,7 @@ As in the other terminals of Omarchy: `Ctrl+Insert` and `Shift+Insert` copy and 
   clipboard until tmux calls `wl-copy` itself:
   `bind -T copy-mode-vi y send -X copy-pipe-and-cancel wl-copy` in `~/.config/tmux/tmux.conf`. In Neovim the
   clipboard works, because it calls `wl-copy`.
-- **No kitty keyboard protocol.** Only `Shift+Return` and `Alt+Shift+Return` have their own codes.
+- **The kitty keyboard protocol works in the Rust window, all five flags.** The Python window has only own codes for `Shift+Return` and `Alt+Shift+Return`.
 - **It is heavier than foot.** On our test machine (Intel Iris Xe, busy) a window took about half a second to open
   and 83 MB of memory; foot took a tenth of a second and 8 MB. While you type the GPU draws 30 pictures a second (3 % of one
   core), after 8 seconds without a key 12 (1 %), after three minutes none. `"fps"`, `"calm_fps"` and `"still_after"`

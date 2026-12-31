@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 
 use gtk4::glib;
 use gtk4::prelude::*;
-use gtk4::{pango, Align, Box as GtkBox, Button, Entry, Label, Orientation};
+use gtk4::{pango, AccessibleRole, Align, Box as GtkBox, Button, Entry, Label, Orientation};
 
+use crate::a11y;
 use crate::omni;
 
 #[allow(dead_code)] // omni API: used by tests and the palette
@@ -28,9 +29,39 @@ const SLOW_MS: f64 = 8.0;
 #[allow(dead_code)] // omni API: used by tests and the palette
 const DELAY_MS: u64 = 40;
 
+const PLACEHOLDER_ALL: &str = "Search everything \u{00b7} > actions \u{00b7} $ commands \u{00b7} @ hosts \u{00b7} ~ folders \u{00b7} : skies";
+const PLACEHOLDER_TABS: &str = "Find a tab: type a part of its name or folder";
+const NAME_ALL: &str = "Search everything";
+const NAME_TABS: &str = "Find a tab";
+const HINT_TABS: &str = "\u{23ce} go to the tab \u{00b7} esc";
+
+fn hint_all() -> String {
+    let alt = if crate::os::is_mac() {
+        "\u{2325}\u{23ce}"
+    } else {
+        "Alt+\u{23ce}"
+    };
+    format!("\u{23ce} take \u{00b7} {} run in a new tab \u{00b7} esc", alt)
+}
+
 // ---------------------------------------------------------------------------
 // Pure helpers
 // ---------------------------------------------------------------------------
+
+/// Simple word for the kind of an entry, used in the row name.
+fn kind_word(what: omni::What) -> &'static str {
+    match what {
+        omni::What::Action => "action",
+        omni::What::Command => "command",
+        omni::What::Host => "host",
+        omni::What::Folder => "folder",
+        omni::What::Sky => "sky",
+        omni::What::Snippet => "snippet",
+        omni::What::Tab => "tab",
+        omni::What::Answer => "answer",
+        omni::What::Task => "task",
+    }
+}
 
 /// Sign shown in the 26 px column for each kind of entry.
 #[allow(dead_code)] // omni API: used by tests and the palette
@@ -249,6 +280,8 @@ pub struct OmniView {
     last_search_ms: Cell<f64>,
     delay_source: RefCell<Option<glib::SourceId>>,
     weak: RefCell<Weak<OmniView>>,
+    last_said: RefCell<String>,
+    kind_tabs: Cell<bool>,
 }
 
 #[allow(dead_code)] // omni API: used by tests and the palette
@@ -261,11 +294,11 @@ impl OmniView {
         root.set_margin_top(80);
         root.set_size_request(640, -1);
         root.set_visible(false);
+        a11y::part(&root, AccessibleRole::Dialog, "Search everything");
 
         let entry = Entry::new();
-        entry.set_placeholder_text(Some(
-            "Search everything \u{00b7} > actions \u{00b7} $ commands \u{00b7} @ hosts \u{00b7} ~ folders \u{00b7} : skies",
-        ));
+        a11y::name(&entry, NAME_ALL);
+        entry.set_placeholder_text(Some(PLACEHOLDER_ALL));
         entry.set_has_frame(false);
         entry.set_hexpand(true);
         entry.add_css_class("vaanam-omni-entry");
@@ -273,18 +306,11 @@ impl OmniView {
 
         let list = GtkBox::new(Orientation::Vertical, 2);
         list.set_hexpand(true);
+        a11y::role(&list, AccessibleRole::List);
+        a11y::name(&list, "Results");
         root.append(&list);
 
-        let alt = if cfg!(target_os = "macos") {
-            "\u{2325}\u{23ce}"
-        } else {
-            "Alt+\u{23ce}"
-        };
-        let hint_text = format!(
-            "\u{23ce} take \u{00b7} {} run in a new tab \u{00b7} esc",
-            alt
-        );
-        let hint = Label::new(Some(&hint_text));
+        let hint = Label::new(Some(&hint_all()));
         hint.add_css_class("vaanam-omni-hint");
         hint.set_xalign(0.0);
         hint.set_ellipsize(pango::EllipsizeMode::End);
@@ -336,6 +362,8 @@ impl OmniView {
                 hbox.append(&title);
                 hbox.append(&detail);
                 button.set_child(Some(&hbox));
+                a11y::role(&button, AccessibleRole::ListItem);
+                a11y::silent(&sign);
 
                 let weak_c = weak.clone();
                 button.connect_clicked(move |_| {
@@ -375,6 +403,8 @@ impl OmniView {
                 last_search_ms: Cell::new(0.0),
                 delay_source: RefCell::new(None),
                 weak: RefCell::new(weak.clone()),
+                last_said: RefCell::new(String::new()),
+                kind_tabs: Cell::new(false),
             }
         });
 
@@ -456,10 +486,31 @@ impl OmniView {
     }
 
     pub fn open(&self, entries: Vec<omni::Entry>, now: i64, query: &str) {
+        self.open_with(entries, now, query, false);
+    }
+
+    pub fn open_tabs(&self, entries: Vec<omni::Entry>, now: i64) {
+        self.open_with(entries, now, "", true);
+    }
+
+    fn open_with(&self, entries: Vec<omni::Entry>, now: i64, query: &str, tabs: bool) {
         self.cancel_delay();
         *self.entries.borrow_mut() = Rc::new(entries);
         self.now.set(now);
         self.open.set(true);
+        self.kind_tabs.set(tabs);
+
+        if tabs {
+            self.entry.set_placeholder_text(Some(PLACEHOLDER_TABS));
+            a11y::name(&self.entry, NAME_TABS);
+            a11y::name(&self.root, NAME_TABS);
+            self.hint.set_text(HINT_TABS);
+        } else {
+            self.entry.set_placeholder_text(Some(PLACEHOLDER_ALL));
+            a11y::name(&self.entry, NAME_ALL);
+            a11y::name(&self.root, NAME_ALL);
+            self.hint.set_text(&hint_all());
+        }
 
         // Size and position against the window.
         if let Some(root) = self.root.root() {
@@ -481,6 +532,7 @@ impl OmniView {
 
         self.root.set_visible(true);
         self.entry.grab_focus();
+        self.last_said.borrow_mut().clear();
         self.run_search(query);
     }
 
@@ -581,14 +633,20 @@ impl OmniView {
         let entries = self.entries.borrow().clone();
         let hits = self.hits.borrow().clone();
         let answer = self.answer.borrow().clone();
-        state_line_with_answer(
+        let mut s = state_line_with_answer(
             self.open.get(),
             &self.entry.text(),
             &hits,
             &entries,
             self.selected.get(),
             answer.as_ref(),
-        )
+        );
+        s.push_str(if self.kind_tabs.get() {
+            " kind=tabs"
+        } else {
+            " kind=all"
+        });
+        s
     }
 
     // -----------------------------------------------------------------------
@@ -647,6 +705,7 @@ impl OmniView {
         self.selected.set(if n > 0 { Some(0) } else { None });
         self.rebuild_rows();
         self.apply_selection();
+        self.announce_selection();
     }
 
     fn rebuild_rows(&self) {
@@ -657,6 +716,7 @@ impl OmniView {
         let rows = self.rows.borrow();
         let mut row_idx = 0usize;
 
+        let total = self.row_count();
         if let Some((title, value)) = &answer {
             if row_idx < rows.len() {
                 let r = &rows[row_idx];
@@ -665,6 +725,10 @@ impl OmniView {
                 r.title.set_markup(esc.as_str());
                 r.detail.set_text(value);
                 r.button.set_visible(true);
+                let detail = format!("answer, {}", value);
+                let words = a11y::row_words(title, &detail, row_idx + 1, total);
+                a11y::name(&r.button, &words);
+                a11y::place(&r.button, row_idx + 1, total);
                 row_idx += 1;
             }
         }
@@ -683,6 +747,14 @@ impl OmniView {
             r.title.set_markup(&markup);
             r.detail.set_text(&e.detail);
             r.button.set_visible(true);
+            let detail = if e.detail.is_empty() {
+                kind_word(e.what).to_string()
+            } else {
+                format!("{}, {}", kind_word(e.what), e.detail)
+            };
+            let words = a11y::row_words(&e.title, &detail, row_idx + 1, total);
+            a11y::name(&r.button, &words);
+            a11y::place(&r.button, row_idx + 1, total);
             row_idx += 1;
         }
 
@@ -697,10 +769,63 @@ impl OmniView {
         for (i, r) in rows.iter().enumerate() {
             if Some(i) == sel {
                 r.button.add_css_class("vaanam-omni-sel");
+                a11y::chosen(&r.button, true);
             } else {
                 r.button.remove_css_class("vaanam-omni-sel");
+                a11y::chosen(&r.button, false);
             }
         }
+    }
+
+    fn announce_selection(&self) {
+        if !self.open.get() {
+            return;
+        }
+        let sel = match self.selected.get() {
+            Some(i) => i,
+            None => {
+                let mut last = self.last_said.borrow_mut();
+                if last.as_str() != "Nothing found" {
+                    *last = "Nothing found".to_string();
+                    drop(last);
+                    a11y::say(&self.entry, "Nothing found", false);
+                }
+                return;
+            }
+        };
+        let answer = self.answer.borrow().clone();
+        let hits = self.hits.borrow().clone();
+        let entries = self.entries.borrow().clone();
+        let has_answer = answer.is_some();
+        let (title, detail) = if has_answer && sel == 0 {
+            match &answer {
+                Some((t, v)) => (t.clone(), format!("answer, {}", v)),
+                None => return,
+            }
+        } else {
+            let hi = if has_answer { sel - 1 } else { sel };
+            match hits.get(hi).and_then(|h| entries.get(h.entry)) {
+                Some(e) => {
+                    let d = if e.detail.is_empty() {
+                        kind_word(e.what).to_string()
+                    } else {
+                        format!("{}, {}", kind_word(e.what), e.detail)
+                    };
+                    (e.title.clone(), d)
+                }
+                None => return,
+            }
+        };
+        let total = self.row_count();
+        let words = a11y::row_words(&title, &detail, sel + 1, total);
+        {
+            let mut last = self.last_said.borrow_mut();
+            if last.as_str() == words.as_str() {
+                return;
+            }
+            *last = words.clone();
+        }
+        a11y::say(&self.entry, &words, false);
     }
 
     fn move_selection(&self, delta: i32) {
@@ -715,6 +840,7 @@ impl OmniView {
         }
         self.selected.set(next);
         self.apply_selection();
+        self.announce_selection();
     }
 
     fn activate(&self, alt: bool) {

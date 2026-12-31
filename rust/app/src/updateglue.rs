@@ -218,8 +218,15 @@ pub(crate) fn press(state: &Rc<RefCell<State>>) {
     }
 }
 
+thread_local! {
+    static WAITING: Cell<bool> = Cell::new(false);
+}
+
 /// End this window and start the new version. The anchor keeps the shells in between.
 pub(crate) fn restart(state: &Rc<RefCell<State>>) {
+    if WAITING.with(|c| c.get()) {
+        return;
+    }
     let exe = match os::exe() {
         Ok(p) => p,
         Err(e) => {
@@ -236,26 +243,79 @@ pub(crate) fn restart(state: &Rc<RefCell<State>>) {
         close_tab_by_id(state, id);
     }
     let live = anchor::on();
+    let terms = all_terms(state);
     if !live {
         // Without the anchor the shells end: the same question as for closing the window.
-        let terms = all_terms(state);
         if !close_guard(state, "restart".to_string(), &terms) {
             return;
         }
     }
+    if terms.is_empty() {
+        restart_now(state, &exe, live, &terms);
+        return;
+    }
+    WAITING.with(|c| c.set(true));
+    let decided = Rc::new(Cell::new(false));
+    let answered = Rc::new(Cell::new(0usize));
+    let total = terms.len();
+    let st = state.clone();
+    let exe_c = exe.clone();
+    let terms_c = terms.clone();
+    let finish = move || {
+        if decided.replace(true) {
+            return;
+        }
+        restart_now(&st, &exe_c, live, &terms_c);
+        WAITING.with(|c| c.set(false));
+    };
+    let finish = Rc::new(finish);
+    for term in &terms {
+        let f = finish.clone();
+        let answered_c = answered.clone();
+        term.settle(Box::new(move |_ok| {
+            crate::crash::guard("restart", || {
+                let n = answered_c.get() + 1;
+                answered_c.set(n);
+                if n == total {
+                    f();
+                }
+            });
+        }));
+    }
+    let f_timeout = finish.clone();
+    crate::timers::timeout_add_local_once(Duration::from_millis(800), move || {
+        crate::crash::guard("restart", || {
+            f_timeout();
+        });
+    });
+}
+
+fn restart_now(
+    state: &Rc<RefCell<State>>,
+    exe: &std::path::Path,
+    live: bool,
+    terms: &[Rc<Term>],
+) {
     if owns_session(state) {
         save_session(state);
     }
     state.borrow().focus.borrow_mut().save();
     let _ = std::fs::write(update::mark_path(), env!("CARGO_PKG_VERSION"));
-    if let Err(e) = update::start_after_us(&exe) {
+    if let Err(e) = update::start_after_us(exe) {
+        for term in terms {
+            term.unsettle();
+        }
         eprintln!("vaanam-rs: restart: {}", e);
         toast(state, "COULD NOT START THE NEW VERSION  \u{00b7}  THIS WINDOW STAYS", 4000);
         return;
     }
     if !live {
         anchor::bye();
+    } else {
+        crate::logglue::bye();
     }
+    crate::handoff::remove_own();
+    crate::ctlsock::remove_own();
     // No BYE and no exit handlers: for the anchor the window is gone, and it keeps the shells.
     // SAFETY: ends this process.
     unsafe { libc::_exit(0) }

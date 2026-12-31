@@ -26,6 +26,25 @@ fn without_deleted(path: &Path) -> Option<std::path::PathBuf> {
     path.to_str()?.strip_suffix(" (deleted)").map(Into::into)
 }
 
+/// glibc makes one memory arena for each thread, and each tab has a relay thread: 20 tabs took 5 MB more.
+/// Ask glibc for at most 2 arenas. Does nothing when the user set MALLOC_ARENA_MAX, and on a libc without `mallopt`.
+pub fn few_arenas() {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return;
+    }
+    // SAFETY: dlsym with a valid handle and a NUL-terminated name; the symbol is only called with the
+    // documented mallopt signature.
+    let sym = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"mallopt".as_ptr()) };
+    if sym.is_null() {
+        return;
+    }
+    // SAFETY: sym is a non-null pointer to mallopt, which takes two ints and returns an int.
+    let f: extern "C" fn(libc::c_int, libc::c_int) -> libc::c_int =
+        unsafe { std::mem::transmute(sym) };
+    // M_ARENA_MAX is -8, the value 2 is the number of arenas.
+    f(-8, 2);
+}
+
 pub fn default_font() -> &'static str {
     if is_mac() {
         "Menlo 13"
@@ -309,6 +328,23 @@ pub fn foreground_name(shell_pid: i32) -> Option<String> {
     }
 }
 
+/// True when the terminal behind `fd` is in raw mode (ICANON off).
+/// `tcgetattr` on the master of a pty gives the settings of its other side.
+pub fn raw_mode(fd: std::os::fd::RawFd) -> bool {
+    if fd < 0 {
+        return false;
+    }
+    let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: tcgetattr writes into the provided termios struct.
+    let rc = unsafe { libc::tcgetattr(fd, t.as_mut_ptr()) };
+    if rc != 0 {
+        return false;
+    }
+    // SAFETY: tcgetattr succeeded, so t is initialized.
+    let t = unsafe { t.assume_init() };
+    (t.c_lflag & libc::ICANON) == 0
+}
+
 /// The key that takes the answer for plain words (and asks the AI): Ctrl+Enter, on a Mac Cmd+Enter.
 /// Shift+Enter on a Mac is the second way; it goes to the program when there is nothing to take.
 pub fn takes_answer(mac: bool, ctrl: bool, shift: bool, alt: bool, cmd: bool) -> bool {
@@ -474,6 +510,12 @@ mod tests {
     #[test]
     fn default_font_nonempty() {
         assert!(!default_font().is_empty());
+    }
+
+    #[test]
+    fn few_arenas_twice_does_not_crash() {
+        few_arenas();
+        few_arenas();
     }
 
     #[test]
@@ -724,6 +766,39 @@ mod tests {
     fn clamp_nofile_linux_none() {
         if !is_mac() {
             assert_eq!(clamp_nofile(), None);
+        }
+    }
+
+    #[test]
+    fn raw_mode_pty() {
+        let mut master: c_int = -1;
+        let mut slave: c_int = -1;
+        // SAFETY: openpty fills the two descriptors.
+        let rc = unsafe {
+            libc::openpty(
+                &mut master,
+                &mut slave,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0);
+        assert!(!raw_mode(master));
+        let mut t = std::mem::MaybeUninit::<libc::termios>::uninit();
+        // SAFETY: tcgetattr writes into t.
+        assert_eq!(unsafe { libc::tcgetattr(slave, t.as_mut_ptr()) }, 0);
+        let mut t = unsafe { t.assume_init() };
+        // SAFETY: cfmakeraw modifies the struct.
+        unsafe { libc::cfmakeraw(&mut t) };
+        // SAFETY: tcsetattr reads the struct.
+        assert_eq!(unsafe { libc::tcsetattr(slave, libc::TCSANOW, &t) }, 0);
+        assert!(raw_mode(master));
+        assert!(!raw_mode(-1));
+        // SAFETY: closing the descriptors we opened.
+        unsafe {
+            libc::close(master);
+            libc::close(slave);
         }
     }
 

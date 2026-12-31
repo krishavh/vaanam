@@ -693,6 +693,7 @@ impl PeekCard {
         root.set_halign(Align::Start);
         root.set_valign(Align::Start);
         root.set_visible(false);
+        crate::a11y::part(&root, gtk4::AccessibleRole::Dialog, "File card");
 
         let header = GtkBox::new(Orientation::Horizontal, 8);
         header.set_can_target(false);
@@ -863,6 +864,16 @@ impl PeekCard {
             }
         };
         *self.kind.borrow_mut() = kind.to_string();
+
+        let mut spoken = format!("{} {} {}", p.name, kind, p.size);
+        if let Look::Text { head, .. } = &p.look {
+            let first: String = head.chars().take(200).collect();
+            if !first.is_empty() {
+                spoken.push_str(". ");
+                spoken.push_str(&first);
+            }
+        }
+        crate::a11y::say(&self.root, &spoken, false);
 
         let (card_w, card_h) = match known {
             Some((cw, ch)) => (cw.min(520), ch.min(420)),

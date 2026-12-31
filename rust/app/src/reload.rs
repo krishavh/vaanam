@@ -56,6 +56,14 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.one_bar != new.one_bar { out.push("one_bar"); }
     if old.badges != new.badges { out.push("badges"); }
     if old.paste_guard != new.paste_guard { out.push("paste_guard"); }
+    if old.control != new.control { out.push("control"); }
+    if old.control_text != new.control_text { out.push("control_text"); }
+    if old.relay != new.relay { out.push("relay"); }
+    if old.program_clipboard != new.program_clipboard { out.push("program_clipboard"); }
+    if old.program_notes != new.program_notes { out.push("program_notes"); }
+    if old.program_keys != new.program_keys { out.push("program_keys"); }
+    if old.program_pictures != new.program_pictures { out.push("program_pictures"); }
+    if old.program_titles != new.program_titles { out.push("program_titles"); }
     if old.peek != new.peek { out.push("peek"); }
     if old.recap != new.recap { out.push("recap"); }
     if old.sky_stars != new.sky_stars { out.push("sky_stars"); }
@@ -65,11 +73,43 @@ pub(crate) fn config_diff(old: &config::Config, new: &config::Config) -> Vec<&'s
     if old.meteor_every != new.meteor_every { out.push("meteor_every"); }
     if old.update_check != new.update_check { out.push("update_check"); }
     if old.sticky != new.sticky { out.push("sticky"); }
+    if old.dim_panes != new.dim_panes { out.push("dim_panes"); }
+    if old.pane_titles != new.pane_titles { out.push("pane_titles"); }
+    if old.quick_key != new.quick_key { out.push("quick_key"); }
+    if old.quick_hide != new.quick_hide { out.push("quick_hide"); }
+    if old.quick_size != new.quick_size { out.push("quick_size"); }
     if old.cursor_trail != new.cursor_trail { out.push("cursor_trail"); }
     if old.expected_time != new.expected_time { out.push("expected_time"); }
     if old.kolam_turn != new.kolam_turn { out.push("kolam_turn"); }
     if old.top_row != new.top_row { out.push("top_row"); }
+    if old.reduce_motion != new.reduce_motion { out.push("reduce_motion"); }
+    if old.high_contrast != new.high_contrast { out.push("high_contrast"); }
+    if old.keys != new.keys { out.push("keys"); }
+    if old.key_set != new.key_set { out.push("key_set"); }
+    if old.key_prefix != new.key_prefix { out.push("key_prefix"); }
+    if old.tab_keeps_profile != new.tab_keeps_profile { out.push("tab_keeps_profile"); }
+    if old.session_log != new.session_log { out.push("session_log"); }
+    if old.session_log_mb != new.session_log_mb { out.push("session_log_mb"); }
+    if old.session_log_days != new.session_log_days { out.push("session_log_days"); }
+    if old.scrollback_command != new.scrollback_command { out.push("scrollback_command"); }
+    if old.keep_shells != new.keep_shells { out.push("keep_shells"); }
+    if old.voice != new.voice { out.push("voice"); }
+    if old.text != new.text { out.push("colours"); }
+    if old.profiles != new.profiles { out.push("profiles"); }
+    if old.colour_rules != new.colour_rules { out.push("colour_rules"); }
     out
+}
+
+/// The calm settings changed: reload the style sheets, the text colours and the sky.
+pub(crate) fn calm_changed(state: &Rc<RefCell<State>>) {
+    crate::omarchy::again();
+    crate::colourglue::repaint_all(state);
+    let sky = state.borrow().sky.clone();
+    if let Some(sky) = sky {
+        sky.set_quiet(crate::calm::still());
+    }
+    let settings = state.borrow().settings.clone();
+    settings.rebuild();
 }
 
 pub(crate) fn schedule_config_reload(state: &Rc<RefCell<State>>) {
@@ -128,6 +168,14 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
     for t in &terms {
         t.apply_config(&new_rc);
     }
+    if changed.contains(&"keys")
+        || changed.contains(&"key_set")
+        || changed.contains(&"key_prefix")
+        || changed.contains(&"profiles")
+    {
+        crate::userkeysglue::reload(state);
+    }
+    crate::colourglue::reload(state, &changed);
     if changed.contains(&"theme") {
         apply_theme_by_name(state, &new_rc.theme, false);
     }
@@ -140,11 +188,21 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
     if changed.contains(&"top_row") {
         update_tab_strip(&mut state.borrow_mut());
     }
+    if changed.contains(&"quick_key") {
+        crate::quickglue::reload_key(state);
+    }
+    if changed.contains(&"reduce_motion") || changed.contains(&"high_contrast") {
+        crate::calm::set_modes(&new_rc.reduce_motion, &new_rc.high_contrast);
+        calm_changed(state);
+    }
     if changed.contains(&"confirm_close") {
         state.borrow_mut().confirm_close = new_rc.confirm_close;
     }
     if changed.contains(&"kolam_day") || changed.contains(&"my_kolam") {
         crate::kolamglue::refresh(state);
+    }
+    if changed.contains(&"dim_panes") || changed.contains(&"pane_titles") {
+        crate::paneglue::apply_look(state);
     }
     if changed.contains(&"sky_stars") {
         let ds = state.borrow().daysky.clone();
@@ -165,17 +223,30 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
         "hud", "fps", "calm_fps", "calm_after", "still_after", "dim", "reactive",
         "confirm_close", "restore_scrollback", "shell_integration", "restore_lines",
         "mac_text_keys", "kolam_day", "my_kolam", "sky_moments", "day_stars", "next_step", "fix_it",
-        "one_bar", "badges", "paste_guard", "peek", "recap", "sky_stars",
+        "one_bar", "badges", "paste_guard", "control", "control_text", "relay", "program_clipboard", "program_notes",
+        "program_keys", "program_pictures", "program_titles", "peek", "recap", "sky_stars",
         "reading_light", "meteor_every", "update_check", "sticky",
+        "dim_panes", "pane_titles",
+        "quick_key", "quick_hide", "quick_size",
         "cursor_trail", "expected_time", "kolam_turn",
+        "reduce_motion", "high_contrast",
+        "keys", "key_set", "key_prefix",
+        "tab_keeps_profile", "session_log", "session_log_mb", "session_log_days",
+        "scrollback_command",
+        "colours", "profiles", "colour_rules",
     ];
     let restart: Vec<&str> = changed
         .iter()
         .filter(|k| !live.contains(k))
         .cloned()
         .collect();
+    let keys_changed = changed.contains(&"keys")
+        || changed.contains(&"key_set")
+        || changed.contains(&"key_prefix");
     if restart.is_empty() {
-        toast(state, "CONFIG RELOADED", 2000);
+        if !(keys_changed && crate::userkeysglue::wrong_count() > 0) {
+            toast(state, "CONFIG RELOADED", 2000);
+        }
     } else {
         let keys = restart.join(", ");
         toast(
@@ -183,6 +254,9 @@ pub(crate) fn reload_config(state: &Rc<RefCell<State>>) {
             &format!("CONFIG RELOADED \u{00b7} RESTART FOR: {}", keys),
             2500,
         );
+    }
+    if changed.contains(&"control") {
+        ctlglue::apply(state);
     }
 }
 

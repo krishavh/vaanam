@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
 ```
 
 It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
-`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.9.5_amd64.deb`.
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.10.0_amd64.deb`.
 
 **Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
@@ -47,8 +47,8 @@ brew install gtk4 vte3 rust
 git clone https://github.com/krishavh/vaanam && cd vaanam && ./install-mac.sh
 ```
 
-Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. The skies, windows and
-keys that are new since 0.7.0 are not tested on a Mac yet.
+Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. What is new since
+0.7.0 is not tested on a Mac yet; 0.10.0 is tested on Linux only.
 
 **Update**: `vaanam --update`, or *Update Vaanam* in the one bar. It installs the newest release in place, while your
 windows stay open. It asks GitHub only when you do this.
@@ -82,8 +82,20 @@ The sky steps back by itself where text is, so everything stays readable.
 Also: suggestions while you type, a letter on every link and path to pick it, a postcard of a command and
 its output, plain English to commands ("what is using port 8080"), peek at a file by resting the pointer on its name, splits and tabs that come back after a restart, an ssh picker, a
 question before a destructive command runs, a focus mode made for ADHD, voice, and your own local AI
-server if you have one. The [guide](docs/GUIDE.md) has all of it.
+server if you have one. `vaanam --quick`: one window that comes and goes with one key. The [guide](docs/GUIDE.md) has all of it.
 
+## A full terminal
+
+| | |
+| --- | --- |
+| **Panes** | Zoom one pane with `Ctrl+Alt+Z`, move a border, make all panes the same size, swap or turn the layout, or move a pane to a tab of its own. |
+| **Tabs** | Find a tab by title, folder or program with `Ctrl+Alt+G`, open the last closed tab or pane again with `Ctrl+Alt+U`, and move a tab to another window by key or by dragging. |
+| **Workspaces and profiles** | Save all windows under a name and open them again later. A profile sets colours, folder, shell and text size; a rule changes the colours by host or folder. |
+| **Copy mode and search** | `Ctrl+Alt+C` selects text with keys; `Ctrl+Shift+F` searches the whole scrollback and all tabs. |
+| **Scrollback without a limit** | Open it in a pager with `Ctrl+Alt+S`, save it as a file, or turn on a log for each tab. |
+| **Colours and keys** | 28 text colour schemes with a live preview (`Ctrl+Alt+,`), your own keys, and a tmux-style key set. |
+| **Programs** | Pictures by sixel, kitty and iTerm2 codes; exact keys by the kitty keyboard protocol; notes and progress. A program can write to the clipboard and a note says so, it can never read it; `"program_clipboard": false` turns it off. On a Mac: off until you set `"relay": true`. |
+| **Control from scripts** | `vaanam ctl` lists panes, reads text, opens tabs and types; it is off until you switch it on. |
 
 ## Make it yours
 
