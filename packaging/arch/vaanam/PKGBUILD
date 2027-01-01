@@ -1,6 +1,6 @@
 # Maintainer: Vaanam project <support@genwhy.ai>
 pkgname=vaanam
-pkgver=0.10.0
+pkgver=0.10.1
 pkgrel=1
 pkgdesc='Terminal with a living kolam behind the text; follows the theme on Omarchy'
 arch=('x86_64' 'aarch64')
@@ -11,7 +11,7 @@ makedepends=('cargo')
 optdepends=('ttf-jetbrains-mono-nerd: icons in the prompt and in terminal programs')
 options=('!debug')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('e5daa4010a05532e55cd7c1571f12de078937ca13b7846eb479f5322730800d0')
+sha256sums=('7336ddfde58ae0f532be002864c308bf9b64958486752b7d90090298304f635e')
 
 prepare() {
   cd "$pkgname-$pkgver/rust/app"
