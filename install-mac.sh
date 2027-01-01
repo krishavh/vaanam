@@ -445,6 +445,12 @@ EOF
     rm -rf -- "$APP_BUNDLE"
     mv -- "$app" "$APP_BUNDLE" || { step_fail "could not move the new app to $APP_BUNDLE"; exit 1; }
     step_ok "app bundle at $APP_BUNDLE"
+    # After two crashes in a row macOS holds the next start with its own question about old windows. Vaanam brings back its own session, so that question is switched off for this app only.
+    if defaults write net.hd.vaanam ApplePersistenceIgnoreState -bool YES 2>/dev/null; then
+        step_ok "macOS does not ask about old windows after a crash"
+    else
+        step_note "could not switch off the macOS question about old windows"
+    fi
 }
 
 write_rs_launcher() {
@@ -530,6 +536,7 @@ do_check_rs() {
     step_ok "cargo at $CARGO_BIN"
     echo "check: would build rust/app with $CARGO_BIN"
     echo "check: would create $APP_BUNDLE"
+    echo "check: would switch off the macOS question about old windows for Vaanam"
     echo "check: would write launcher $LAUNCHER"
     if [ "$NO_IMPORT" -eq 0 ]; then
         echo "check: would run $APP_BUNDLE/Contents/MacOS/Vaanam --import-terminals"
@@ -609,6 +616,7 @@ do_uninstall() {
     if [ "$removed" -eq 0 ]; then
         echo "nothing to remove"
     fi
+    defaults delete net.hd.vaanam ApplePersistenceIgnoreState >/dev/null 2>&1 || true
     echo "Vaanam uninstalled."
 }
 

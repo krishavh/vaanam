@@ -33,6 +33,38 @@ fn announce_fn() -> Option<AnnounceFn> {
     })
 }
 
+/// What can be done with a spoken line. It depends on the accessibility backend that GTK runs with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Voice {
+    /// The backend speaks it: `gtk_accessible_announce`.
+    Announce,
+    /// A screen reader may listen, but this backend is not known to announce: change the name.
+    Rename,
+    /// Nobody listens.
+    Nobody,
+}
+
+/// `gtk_accessible_announce` calls the backend's `announce` without asking if it has one, and GtkATContext gives no
+/// default. The Homebrew GTK 4 has no real backend and runs with GtkTestATContext, which has none: a call to
+/// address 0. So the symbol alone proves nothing; only a backend that is known to announce is called.
+fn voice(backend: Option<&str>) -> Voice {
+    match backend {
+        Some("GtkAtSpiContext") => Voice::Announce,
+        None | Some("GtkTestATContext") => Voice::Nobody,
+        Some(_) => Voice::Rename,
+    }
+}
+
+/// The type name of the accessibility backend of a widget. `AccessibleExt::at_context` promises that there is one, but
+/// GTK gives NULL with GTK_A11Y=none, so ask GTK itself.
+fn backend(w: &gtk4::Widget) -> Option<&'static str> {
+    use gtk4::glib::translate::{from_glib_full, ToGlibPtr};
+    let accessible: &gtk4::Accessible = w.upcast_ref();
+    let context: Option<gtk4::ATContext> =
+        unsafe { from_glib_full(gtk4::ffi::gtk_accessible_get_at_context(accessible.to_glib_none().0)) };
+    context.map(|c| c.type_().name())
+}
+
 #[allow(dead_code)] // wired in later jobs
 pub fn name(w: &impl IsA<gtk4::Accessible>, text: &str) {
     w.reset_relation(gtk4::AccessibleRelation::LabelledBy);
@@ -233,7 +265,11 @@ pub fn say(w: &(impl IsA<gtk4::Accessible> + IsA<gtk4::Widget>), text: &str, urg
         return;
     };
 
-    if let Some(func) = announce_fn() {
+    let voice = voice(backend(&target));
+    if voice == Voice::Nobody {
+        return;
+    }
+    if let Some(func) = announce_fn().filter(|_| voice == Voice::Announce) {
         let priority: c_int = if urgent { 2 } else { 1 };
         let msg = match std::ffi::CString::new(clean) {
             Ok(s) => s,
@@ -634,6 +670,16 @@ fn is_row_role(widget: &gtk4::Widget) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_backend_that_can_announce_is_called() {
+        assert_eq!(voice(Some("GtkAtSpiContext")), Voice::Announce);
+        // Homebrew on macOS, and GTK_A11Y=test on Linux: announce is a null pointer there.
+        assert_eq!(voice(Some("GtkTestATContext")), Voice::Nobody);
+        assert_eq!(voice(None), Voice::Nobody);
+        assert_eq!(voice(Some("GtkAccessKitContext")), Voice::Rename);
+        assert_eq!(voice(Some("GtkSomeNewContext")), Voice::Rename);
+    }
 
     #[test]
     fn spoken_zen() {

@@ -27,7 +27,7 @@ curl -fsSL https://raw.githubusercontent.com/krishavh/vaanam/main/get.sh | bash
 ```
 
 It takes the newest [release](https://github.com/krishavh/vaanam/releases), checks its checksum and puts Vaanam into
-`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.10.0_amd64.deb`.
+`~/.local`, without `sudo`. On Debian and Ubuntu there is a `.deb` too: `sudo apt install ./vaanam_0.10.1_amd64.deb`.
 
 **Linux, from source** (Rust 1.92 or newer from [rustup.rs](https://rustup.rs)):
 
@@ -47,8 +47,8 @@ brew install gtk4 vte3 rust
 git clone https://github.com/krishavh/vaanam && cd vaanam && ./install-mac.sh
 ```
 
-Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. What is new since
-0.7.0 is not tested on a Mac yet; 0.10.0 is tested on Linux only.
+Then start **Vaanam** from your applications, or type `vaanam`. Press **F1** for all keys. 0.10.1
+repairs a crash at the start on a Mac. Most of what is new since 0.7.0 is tested on Linux only.
 
 **Update**: `vaanam --update`, or *Update Vaanam* in the one bar. It installs the newest release in place, while your
 windows stay open. It asks GitHub only when you do this.

@@ -12,6 +12,11 @@ version, the Python window (`vaanam/`: GTK 3, Linux only), stays in the reposito
 
 ![Vaanam: a terminal with an aurora sky, a grey suggestion after the cursor and a side panel](../site/img/hero.png)
 
+## New in 0.10.1: a repair for the Mac
+
+- On a Mac, 0.10.0 ended about two seconds after the start, at its first note. That is repaired.
+- After two crashes in a row macOS asks about old windows and holds the start. The Mac installer now switches that question off for Vaanam only; `./install-mac.sh --uninstall` takes the setting away again.
+
 ## New in 0.10.0: a full terminal
 
 - Zoom one pane with Ctrl+Alt+Z, move a border, make all panes the same size, swap or turn the layout, or move a pane to a tab of its own. See [Tabs, panes and workspaces](#tabs-panes-and-workspaces).

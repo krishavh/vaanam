@@ -56,11 +56,17 @@ chk access-tab-order-2 "$t2" "^2$"
 
 # 5. said
 o=$(R "$B" --theme aurora --script "ready;act:zen;wait:200;said?;quit")
-chk access-said-zen "$o" "SAID Zen"
+chk access-said-zen "$o" "SAID Z[Ee][Nn]"
 o=$(R "$B" --theme aurora --script "ready;keys:echo needle;press:Enter;until:needle;find:needle;wait:300;said?;quit")
 chk access-said-find "$o" "SAID 2 of 2"
 o=$(R "$B" --theme aurora --exec "sleep 30" --script "wait:1200;act:close-pane;wait:200;said?;quit")
 chk access-said-guard "$o" "SAID Sleep is running"
+# The GTK of Homebrew has only the test backend, and that one cannot announce. Every note ended the window on a Mac.
+for a in test none; do
+  o=$(R env GTK_A11Y=$a "$B" --theme aurora --script "ready;act:zen;wait:300;said?;state;quit")
+  chk access-said-backend-$a "$o" "SAID Z[Ee][Nn]"
+  chk access-alive-backend-$a "$o" "^STATE "
+done
 
 # 6. still
 printf '{"hud": false, "cursor_blink": false}\n' > "$T/config.json"
